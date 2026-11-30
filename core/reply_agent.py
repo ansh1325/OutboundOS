@@ -419,6 +419,34 @@ Return JSON: {{"recommended_response": string}}
             ).strip()
             response_draft = re.sub(r'(?i)\n*-\s*ansh\s*$', '', response_draft).strip()
 
+            # Common-Sense Pre-Send Critic Gate: catches tone-deaf, repetitive, or nonsensical replies before sending
+            if response_draft:
+                try:
+                    critic_prompt = (
+                        f"PROSPECT'S LAST MESSAGE:\n\"{_extract_fresh_reply_text(reply_text)[:500]}\"\n\n"
+                        f"OUR PROPOSED REPLY:\n\"{response_draft[:700]}\"\n\n"
+                        "Put yourself in the prospect's shoes with sharp human common sense.\n"
+                        "Should we send this reply? Set send_ok=false if the prospect seems annoyed, uninterested, confused, "
+                        "told us to stop, or if our reply ignores what they actually said or sounds robotic/repetitive.\n"
+                        'Return ONLY JSON: {"send_ok": true/false, "reason": "short reason", "better_reply": "optional improved text or empty"}'
+                    )
+                    critic = await llm.generate_json(
+                        critic_prompt,
+                        "You are a strict human communications director. Never let a tone-deaf or annoying email be sent.",
+                    )
+                    if isinstance(critic, dict) and "send_ok" in critic:
+                        if not critic.get("send_ok"):
+                            better = str(critic.get("better_reply") or "").strip()
+                            if better and len(better.split()) >= 8 and not is_explicit_opt_out(reply_text):
+                                response_draft = better
+                            else:
+                                print(f"[ReplyAgent] 🧠 Common-Sense Gate blocked reply: {critic.get('reason')}")
+                                intent = "NEEDS_HUMAN_REVIEW"
+                                response_draft = ""
+                                attachments = []
+                except Exception:
+                    pass
+
         conn = get_connection()
         cursor = conn.cursor()
         try:
