@@ -236,6 +236,21 @@ def main() -> int:
             close_fds=True,
         )
     _write_pid(proc.pid)
+    promo_script = BASE_DIR / "scripts" / "promo_agent.py"
+    if promo_script.exists():
+        try:
+            subprocess.Popen(
+                [str(VENV_PYTHON), "-u", str(promo_script), "--daemon"],
+                cwd=str(BASE_DIR),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                creationflags=base_flags,
+                close_fds=True,
+            )
+        except Exception:
+            pass
     return 0
 
 
