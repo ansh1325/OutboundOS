@@ -8,6 +8,8 @@ Built with Python, FastAPI, and SQLite (WAL mode). Clone it, paste your free LLM
 
 ## 📸 Workspace Preview
 
+![OutboundOS Live Walkthrough](static/screenshots/outboundos-demo.gif)
+
 | Antigravity-Style Targeting Chat (`/chat`) | Bulk Connect 1–100+ Domains & Warmup Math |
 |---|---|
 | ![OutboundOS Targeting Chat](static/screenshots/chat-workspace.png) | ![Bulk Domain Onboarding](static/screenshots/connect-domains.png) |
