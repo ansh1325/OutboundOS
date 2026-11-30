@@ -60,8 +60,10 @@ The AI Strategist will ask smart follow-ups until you both agree on the exact cu
 ## 🔥 What Just Dropped
 
 - **💬 Antigravity-Style Targeting Workspace (`/chat` & `python chat.py`):**
-  - Configure your **LLM API key** (Groq, Zhipu GLM, Google Gemini, OpenRouter, or local Ollama) directly in the UI—no manual file editing required.
+  - Configure **any LLM API key** (**OpenAI ChatGPT**, **Anthropic Claude**, **Google Gemini**, **Groq**, **OpenRouter**, **Zhipu GLM**, or **Local Llama via Ollama**) directly in the UI with **Auto-Fallback** across configured keys — plus optional **Anymail Finder** enrichment.
   - Talk to the **AI Targeting Strategist** like ChatGPT/Claude: start vague (*"plumbers"* or *"SaaS"*), let the agent push back, refine niche/location/decision-maker together, and confirm in plain English (*"looks good, start targeting"*) to launch immediately.
+- **🎯 5-Engine Lead Discovery & Nominative Enrichment:**
+  - Combines **Web SERP + LLM Page Intelligence**, **Catch-All-Safe Nominative Email Permutation (`first.last@domain` via SMTP `RCPT TO`)**, **"Hiring Now" Job Intent Scraping**, and **Instagram / X / Skool Bio Extraction**.
 - **🌐 1 to 100+ Bulk Domain Onboarding:**
   - Paste `email,password` / `email:password` lines or upload a `.csv` directly in `/chat` (or paste them straight into the conversation).
   - Auto-detects SMTP settings for **Namecheap PrivateEmail** (`mail.privateemail.com:587`), **Gmail / Google Workspace**, **Outlook / M365**, and **Zoho**.
@@ -90,7 +92,7 @@ The AI Strategist will ask smart follow-ups until you both agree on the exact cu
 
 ```mermaid
 flowchart TD
-    Chat["/chat UI & python chat.py<br/>(API Keys, 1-100+ Domains, ICP Chat)"] --> LeadGen["Lead Discovery & Verification<br/>(DuckDuckGo + DNS MX / Null MX Filter)"]
+    Chat["/chat UI & python chat.py<br/>(API Keys, 1-100+ Domains, ICP Chat)"] --> LeadGen["Multi-Source Lead & Enricher<br/>(SERP, Hiring Intent, Social Bios + Nominative MX)"]
     LeadGen --> Pool["Multi-Inbox Pool & HealthGate<br/>(14d/28d Ramp, 30-35/day Max, 24h Cooldown)"]
     Pool --> Mailer["Paced SMTP Dispatcher<br/>(Round-Robin, 4m/Inbox Cooldown, Jitter)"]
     Mailer --> Scheduler["24/7 Autonomous Scheduler<br/>(Timezone Peak Windows & Boot Catch-Up)"]
@@ -105,15 +107,15 @@ flowchart TD
    - **"Hiring Now" Intent Hunter:** Finds companies actively hiring for the pain point (`boards.greenhouse.io`, `jobs.lever.co`, career postings).
    - **Social Bio & Niche Directory Scraper:** Extracts emails & company domains directly from public Instagram, X, and Skool community profiles.
 2. **Pre-Flight Zero-Bounce & RFC 7505 Null MX Shield (`core/lead_replenisher.py`, `core/safe_mailer.py`):** Verifies live DNS MX records and rejects Null MX (`.`) and invalid hosts before queuing; hard bounces are permanently added to `suppression_list`.
-2. **Multi-Inbox Pool & Autonomous HealthGate (`core/account_pool.py`):**
+3. **Multi-Inbox Pool & Autonomous HealthGate (`core/account_pool.py`):**
    - **28-Day New Domain Ramp:** Days 1–7: `0` cold (pure warmup) → Days 8–14: `12/day` → Days 15–21: `22/day` → Days 22–28+: `30–35/day`.
    - **14-Day Aged Domain Ramp:** Days 1–3: `10/day` → Days 4–7: `20/day` → Days 8–10: `26/day` → Days 11–14+: `30–35/day`.
    - **No Warmup:** Immediate `30–35/day`.
    - **Self-Healing:** Critical bounce/block thresholds move an inbox into a 24-hour peer warmup rest (`cooldown_until`) and automatically restore it to active cold sending once the timer elapses.
-3. **$0 Peer-to-Peer Warmup Engine (`core/peer_warmup_engine.py`, `core/imap_poller.py`):** Sends natural spintax threads across your pool, rescues misplaced peer emails from `[Gmail]/Spam` back to `INBOX`, marks them Read (`\Seen`), Stars them (`\Flagged`), and guarantees replies for new Days 1–7 inboxes.
-4. **2.5-Minute IMAP Listener & AI Closer (`core/imap_poller.py`, `core/reply_agent.py`):** Cancels follow-ups immediately on reply, classifies intent, handles objections, and pitches your `CALCOM_LINK`.
-5. **Real-Time Alerts (`core/notifier.py`):** Pushes digests, reply alerts, and system wake notices to **Telegram**, **Discord**, **ntfy.sh**, or **Email**, separating autonomous self-healing from true credential alerts.
-6. **SecondBrainOS Feedback Loop (`core/feedback_loop.py`) & 24/7 Keep-Alive (`core/power_manager.py`):** Evolves copy insights every 20h and prevents Windows Modern Standby sleep when running locally on AC power.
+4. **$0 Peer-to-Peer Warmup Engine (`core/peer_warmup_engine.py`, `core/imap_poller.py`):** Sends natural spintax threads across your pool, rescues misplaced peer emails from `[Gmail]/Spam` back to `INBOX`, marks them Read (`\Seen`), Stars them (`\Flagged`), and guarantees replies for new Days 1–7 inboxes.
+5. **2.5-Minute IMAP Listener & AI Closer (`core/imap_poller.py`, `core/reply_agent.py`):** Cancels follow-ups immediately on reply, classifies intent, handles objections, and pitches your `CALCOM_LINK`.
+6. **Real-Time Alerts (`core/notifier.py`):** Pushes digests, reply alerts, and system wake notices to **Telegram**, **Discord**, **ntfy.sh**, or **Email**, separating autonomous self-healing from true credential alerts.
+7. **SecondBrainOS Feedback Loop (`core/feedback_loop.py`) & 24/7 Keep-Alive (`core/power_manager.py`):** Evolves copy insights every 20h and prevents Windows Modern Standby sleep when running locally on AC power.
 
 ---
 
