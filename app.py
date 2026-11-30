@@ -240,6 +240,11 @@ async def get_warmup_math(count: Optional[int] = None):
     from core.domain_onboarder import get_pool_warmup_math
     return get_pool_warmup_math(count)
 
+@app.get("/api/accounts/dns-health")
+async def get_sender_dns_health():
+    from core.domain_onboarder import check_sender_domains_dns_health
+    return check_sender_domains_dns_health()
+
 @app.get("/audit/{slug}", response_class=HTMLResponse)
 async def view_audit_funnel(slug: str):
     conn = get_connection()

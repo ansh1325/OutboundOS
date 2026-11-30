@@ -32,7 +32,7 @@ class SequenceManager:
         # Only get leads that have been contacted and HAVE NOT replied or unsubscribed
         cursor.execute("""
         SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id,
-               c.icp_description, c.name as campaign_name,
+               c.icp_description, c.offer_description, c.name as campaign_name,
                o.id as outreach_id, o.sequence_step, o.subject, o.body, o.sent_at, o.message_id
         FROM leads l
         JOIN campaigns c ON l.campaign_id = c.id
@@ -320,13 +320,25 @@ STRICT RULES:
 """
             llm_res = await llm.generate_json(prompt, "You write concise, non-pushy B2B follow-up emails grounded in operational value.")
             raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
-            if raw_body and len(raw_body.split()) >= 10 and "calendly" not in raw_body.lower() and "video" not in raw_body.lower():
+            b_low = raw_body.lower()
+            has_fake_obs = any(tok in b_low for tok in ("riverside", "maple st", "you posted", "posted last week"))
+            if raw_body and len(raw_body.split()) >= 10 and "calendly" not in b_low and "video" not in b_low and not has_fake_obs:
                 body = sanitize_body(raw_body, max_words=55)
         except Exception:
             body = ""
 
         if not body:
-            if step == 2:
+            icp_txt = (lead.get("icp_description") or "").lower()
+            offer_txt = (lead.get("offer_description") or "").strip()
+            is_water_fu = (not icp_txt) or any(k in icp_txt for k in ("water", "restoration", "flood", "mitigation"))
+            if not is_water_fu and offer_txt:
+                if step in (2, 3):
+                    body = f"Hey {company} team,\n\nQuick follow-up—curious how you're currently handling {offer_txt.lower()} in {city} without adding manual work?"
+                elif step == 4:
+                    body = f"Hey {company} team,\n\nHappy to share in two lines over email how {offer_txt.lower()} plugs right into your existing workflow. Worth a quick look?"
+                else:
+                    body = f"Closing the loop on this for {company}. If {offer_txt.lower()} ever becomes a priority, just reply here anytime."
+            elif step == 2:
                 body = (
                     f"Hey {company} team,\n\n"
                     f"Quick note—most emergency callers dial the next company within 60 seconds if a line rings out. An automatic 15-second text keeps them locked in before they bounce.\n\n"

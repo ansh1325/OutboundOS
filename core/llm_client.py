@@ -130,9 +130,9 @@ class LLMClient:
         candidate_models = []
         for m in (
             self.groq_model,
+            "qwen/qwen3.8-27b",
+            "openai/gpt-oss-20b",
             "llama-3.3-70b-versatile",
-            "meta-llama/llama-4-scout-17b-16e-instruct",
-            "llama-3.1-8b-instant",
         ):
             if m and m not in candidate_models:
                 candidate_models.append(m)

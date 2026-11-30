@@ -30,8 +30,28 @@ BLOCKED_DOMAINS = [
     'thumbtack.com', 'bbb.org', 'homeadvisor', 'yellowpages', 'bing.com',
     'google.com', 'googleadservices.com', 'facebook.com', 'linkedin.com',
     'mapquest.com', 'expertise.com', 'porch.com', 'nextdoor.com', 'indeed.com',
-    'restorenearme', 'restorationlocal', 'restopros', 'waterdamagelocal', 'directcolors', 'bark.com', 'houzz.com'
+    'restorenearme', 'restorationlocal', 'restopros', 'waterdamagelocal', 'directcolors', 'bark.com', 'houzz.com',
+    'chamber.', 'chamberofcommerce', '.gov', '.edu', 'association', 'directory'
 ]
+
+GENERIC_ROLE_PREFIXES = ('info@', 'contact@', 'office@', 'support@', 'admin@', 'service@', 'sales@', 'hello@')
+
+
+def _score_lead_priority(email: str, decision_maker: str, pitch_angle: str = "", source: str = "web_serp") -> float:
+    """Scores leads 0-100 so personal decision-maker emails and hiring-intent leads are contacted FIRST."""
+    score = 80.0
+    em = (email or "").lower().strip()
+    if any(em.startswith(p) for p in GENERIC_ROLE_PREFIXES):
+        score -= 18.0
+    else:
+        score += 12.0
+    if decision_maker and decision_maker.strip().lower() not in ("owner", "team", "unknown", ""):
+        score += 6.0
+    if pitch_angle:
+        score += 4.0
+    if source == "hiring_intent":
+        score += 8.0
+    return max(30.0, min(100.0, score))
 
 # 240+ High-Priority US Metros & Suburban Hubs ranked by water loss risk, storm frequency & population
 TARGET_METROS = [
@@ -604,6 +624,7 @@ class LeadReplenisher:
 
                 phone = site_info.get('phone') or ""
                 dm = site_info.get('decision_maker') or "Owner"
+                pitch_angle = site_info.get('pitch_angle') or ""
 
                 # Live DNS MX check (Zero Hard Bounce Guarantee) inside worker thread
                 if not await loop.run_in_executor(None, verify_mx, email):
@@ -618,7 +639,7 @@ class LeadReplenisher:
                     'email': email,
                     'phone': phone,
                     'decision_maker': dm,
-                    'lead_score': 85.0
+                    'lead_score': _score_lead_priority(email, dm, pitch_angle, source="web_serp")
                 }
 
                 # Save lead & outreach into DB
@@ -628,7 +649,7 @@ class LeadReplenisher:
                     existing_domains.add(email_domain)
                 existing_emails.add(email)
 
-                # Generate adaptive Touch 1 driven by SecondBrainOS learnings (never static)
+                # Generate adaptive Touch 1 driven by real site signal + playbook learnings
                 from core.clean_copywriter import generate_dynamic_touch1
                 clean_company = clean_name.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "")
                 t1 = await generate_dynamic_touch1(
@@ -638,6 +659,7 @@ class LeadReplenisher:
                     lead_idx=len(added_leads),
                     offer=camp_offer or None,
                     icp=camp_icp or None,
+                    pitch_angle=pitch_angle or None,
                 )
                 subject = t1["subject"]
                 body = t1["body"]

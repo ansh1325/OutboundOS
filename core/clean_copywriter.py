@@ -309,6 +309,7 @@ async def generate_dynamic_touch1(
     lead_idx: int = 0,
     offer: Optional[str] = None,
     icp: Optional[str] = None,
+    pitch_angle: Optional[str] = None,
 ) -> Dict[str, str]:
     """
     Adaptive Touch 1 generator used by lead replenishment:
@@ -350,6 +351,7 @@ async def generate_dynamic_touch1(
 
     target_role = icp or "US water damage restoration business owner"
     offer_hint = f"- Offer / Value Prop: {offer}\n" if offer else ""
+    signal_hint = f"- Factual Observation From Their Website: {pitch_angle}\n" if pitch_angle else ""
     prompt = f"""
 Write a short, peer-to-peer plain-text cold Touch 1 email to: {target_role}.
 
@@ -357,7 +359,7 @@ PROSPECT:
 - Company: {clean_company}
 - City: {city}
 - Contact: {decision_maker or "Owner / Decision Maker"}
-{offer_hint}- Strategic Copy Angle to Test: {focus_angle}
+{offer_hint}{signal_hint}- Strategic Copy Angle to Test: {focus_angle}
 
 {f"PLAYBOOK PRINCIPLES:\n{kb_principles}\n" if kb_principles else ""}
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY THESE LEARNINGS):\n{heuristics}" if heuristics else ""}

@@ -156,7 +156,7 @@ NOTHING in copy or positioning is fixed—only double down on angles, subject st
 CRITICAL OUTBOUND PHILOSOPHY:
 - Cold emails (Touch 1-5 BEFORE a prospect replies) must NEVER pitch videos, attach files, or push meetings/calendar links. Their only job is being helpful/observant and giving a thoughtful reason to reply.
 - Once a prospect replies/engages, answer clearly in plain text (never quote pricing on the first ask; only share flexible $497+$99/mo if they insist a second time) and proactively use created resources (25s demo video, custom branded intake mockup, live website intake check, or partner brief) ONLY when it removes friction and moves them toward a 15-min meeting.
-- Never invent unverified statistics, benchmarks, or numerical claims (do NOT fabricate "2-3 leads/week", percentages, or dollar estimates) in winning_hooks, rebuttals, or copy_directives.
+- Never invent unverified statistics, benchmarks, fake street names (e.g. 'Riverside St.', 'Maple St.'), fake social media posts ('saw your post'), or numerical claims (do NOT fabricate "2-3 leads/week", percentages, or dollar estimates) in winning_hooks, rebuttals, or copy_directives.
 
 TELEMETRY & EMPIRICAL PERFORMANCE:
 - Metrics: {json.dumps(metrics)}
@@ -203,21 +203,28 @@ Return a valid JSON object with EXACT keys:
                 "copy_directives": "Rotate fresh operational hooks across new leads, vary subject styles instead of identical prefixes, and never ask for a call on unread cold sequences."
             }
 
-        # 5. Save evolving patterns into second_brain_memory table
+        # 5. Save evolving patterns into second_brain_memory table (with anti-hallucination filter)
+        bad_mem_tokens = ("riverside", "maple st", "you posted", "posted last week", "instagram post", "flood cleanup you posted")
+        def _is_clean_memory(txt: str) -> bool:
+            low = (txt or "").lower()
+            return bool(low.strip()) and not any(tok in low for tok in bad_mem_tokens)
+
         for hook in learning_insights.get("winning_hooks", []):
-            cursor.execute("""
-            INSERT INTO second_brain_memory (category, content, performance_score)
-            VALUES ('winning_hook', ?, 1.5)
-            """, (hook,))
+            if _is_clean_memory(hook):
+                cursor.execute("""
+                INSERT INTO second_brain_memory (category, content, performance_score)
+                VALUES ('winning_hook', ?, 1.5)
+                """, (hook,))
 
         for dead in learning_insights.get("pruned_patterns", []):
-            cursor.execute("""
-            INSERT INTO second_brain_memory (category, content, performance_score)
-            VALUES ('pruned_pattern', ?, 0.0)
-            """, (dead,))
+            if _is_clean_memory(dead):
+                cursor.execute("""
+                INSERT INTO second_brain_memory (category, content, performance_score)
+                VALUES ('pruned_pattern', ?, 0.0)
+                """, (dead,))
 
         directives = learning_insights.get("copy_directives", "")
-        if directives:
+        if directives and _is_clean_memory(str(directives)):
             cursor.execute("""
             INSERT INTO second_brain_memory (category, content, performance_score)
             VALUES ('core_directive', ?, 1.2)

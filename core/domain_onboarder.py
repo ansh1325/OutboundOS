@@ -270,3 +270,35 @@ def save_llm_config(provider: str, api_key: str = "", cal_link: Optional[str] = 
     llm.anthropic_key = settings.ANTHROPIC_API_KEY
 
     return {"success": True, **get_llm_config_status()}
+
+
+def check_sender_domains_dns_health() -> Dict[str, Any]:
+    """Audits every unique sending domain in email_accounts for SPF and DMARC DNS records."""
+    import dns.resolver
+    conn = get_connection()
+    cur = conn.cursor()
+    cur.execute("SELECT DISTINCT email FROM email_accounts WHERE status IN ('active', 'warmup_only')")
+    emails = [r["email"] for r in cur.fetchall()]
+    conn.close()
+
+    domains = sorted({e.split("@")[-1].strip().lower() for e in emails if "@" in e})
+    results = []
+    for dom in domains:
+        has_spf = False
+        has_dmarc = False
+        try:
+            for rdata in dns.resolver.resolve(dom, "TXT", lifetime=3.0):
+                if "v=spf1" in str(rdata).lower():
+                    has_spf = True
+                    break
+        except Exception:
+            pass
+        try:
+            for rdata in dns.resolver.resolve(f"_dmarc.{dom}", "TXT", lifetime=3.0):
+                if "v=dmarc1" in str(rdata).lower():
+                    has_dmarc = True
+                    break
+        except Exception:
+            pass
+        results.append({"domain": dom, "spf": has_spf, "dmarc": has_dmarc, "ready": has_spf and has_dmarc})
+    return {"domains_checked": len(results), "results": results}
