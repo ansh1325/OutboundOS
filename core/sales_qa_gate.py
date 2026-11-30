@@ -1,0 +1,173 @@
+import re
+from typing import Dict, Any, List, Tuple
+
+SPAM_TRIGGER_PHRASES = (
+    "100% free",
+    "act now",
+    "risk-free",
+    "risk free",
+    "guaranteed",
+    "guarantee",
+    "limited time",
+    "click here",
+    "buy now",
+    "order now",
+    "winner",
+    "congratulations",
+    "make money",
+    "earn extra",
+    "no obligation",
+    "once in a lifetime",
+    "unsubscribe here",
+)
+
+HALLUCINATION_PHRASES = (
+    "riverside",
+    "maple st",
+    "you posted",
+    "posted last week",
+    "instagram post",
+    "flood cleanup you posted",
+    "saw your post",
+)
+
+PLACEHOLDER_PATTERN = re.compile(
+    r"\[(?:first\s*name|name|company(?:\s*name)?|city|your\s*name|sender\s*name|insert[^\]]*)\]"
+    r"|\{(?:first_name|name|company(?:_name)?|city|sender_name)\}",
+    re.IGNORECASE,
+)
+
+
+class SalesQAGate:
+    """
+    VP of Sales Pre-Send QA & Deliverability Gate:
+    Audits every cold Touch 1-5 email before SMTP dispatch for:
+    - Spam trigger phrases, excessive exclamation marks, and ALL-CAPS shouting
+    - Unresolved template placeholders ([First Name], {company})
+    - Fabricated street/social-post hallucinations
+    - Mobile brevity (Touch 1 <= 75 words, Touch 2-5 <= 55 words)
+    """
+
+    def grade_email(self, subject: str, body: str, step: int = 1) -> Dict[str, Any]:
+        subj = (subject or "").strip()
+        txt = (body or "").strip()
+        low_all = f"{subj}\n{txt}".lower()
+
+        issues: List[str] = []
+        score = 100
+
+        if not subj:
+            issues.append("missing_subject")
+            score -= 30
+        if not txt:
+            issues.append("empty_body")
+            return {"score": 0, "passed": False, "issues": issues}
+
+        # 1. Placeholders
+        if PLACEHOLDER_PATTERN.search(subj) or PLACEHOLDER_PATTERN.search(txt):
+            issues.append("unresolved_placeholder")
+            score -= 40
+
+        # 2. Fabricated hallucinations
+        for h in HALLUCINATION_PHRASES:
+            if h in low_all:
+                issues.append(f"hallucination:{h}")
+                score -= 50
+
+        # 3. Spam trigger words
+        for sp in SPAM_TRIGGER_PHRASES:
+            if sp in low_all:
+                issues.append(f"spam_phrase:{sp}")
+                score -= 20
+
+        # 4. Exclamation / ALL CAPS / raw URLs
+        if txt.count("!") > 1 or "!!" in txt:
+            issues.append("excessive_exclamation")
+            score -= 10
+        caps_words = [w for w in re.findall(r"\b[A-Z]{5,}\b", txt) if w not in ("HVAC", "WATER", "CRM", "SMS", "ASAP")]
+        if len(caps_words) >= 2:
+            issues.append("all_caps_shouting")
+            score -= 15
+        if re.search(r"https?://", txt, re.IGNORECASE):
+            issues.append("cold_url_in_body")
+            score -= 25
+
+        # 5. Word count brevity
+        words = len(txt.split())
+        max_words = 85 if step == 1 else 60
+        if words > max_words:
+            issues.append(f"too_long:{words}_words")
+            score -= 15
+
+        score = max(0, score)
+        critical = any(
+            i.startswith(("hallucination:", "unresolved_placeholder", "empty_body", "missing_subject"))
+            for i in issues
+        )
+        passed = (score >= 70) and not critical
+        return {"score": score, "passed": passed, "issues": issues, "word_count": words}
+
+    def sanitize_deterministic(self, subject: str, body: str, company_name: str = "your team") -> Tuple[str, str]:
+        """Fast deterministic cleanup of placeholders, URLs, and spam punctuation."""
+        subj = (subject or "").strip()
+        txt = (body or "").strip()
+
+        # Replace unresolved placeholders
+        subj = re.sub(r"\[Company(?:\s*Name)?\]|\{company(?:_name)?\}", company_name, subj, flags=re.IGNORECASE)
+        txt = re.sub(r"\[Company(?:\s*Name)?\]|\{company(?:_name)?\}", company_name, txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\[First\s*Name\]|\{first_name\}|\[Name\]|\{name\}", "there", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\[Your\s*Name\]|\{sender_name\}", "", txt, flags=re.IGNORECASE)
+
+        # Remove raw URLs in cold body & calm multiple exclamation marks
+        txt = re.sub(r"https?://\S+", "", txt).strip()
+        txt = re.sub(r"!{2,}", ".", txt)
+        return subj, txt
+
+    async def ensure_send_ready(
+        self,
+        subject: str,
+        body: str,
+        step: int = 1,
+        company_name: str = "your team",
+    ) -> Tuple[str, str, Dict[str, Any]]:
+        """Grades copy and runs deterministic cleanup + optional LLM tighten if QA fails."""
+        subj, txt = self.sanitize_deterministic(subject, body, company_name=company_name)
+        report = self.grade_email(subj, txt, step=step)
+        if report["passed"]:
+            return subj, txt, report
+
+        # If critical hallucination or low score, attempt 1-shot LLM polish
+        try:
+            from core.llm_client import llm
+            max_w = 70 if step == 1 else 50
+            prompt = (
+                f"Rewrite this cold outreach Touch {step} email for {company_name} so it passes strict B2B deliverability QA.\n"
+                f"Issues found: {', '.join(report['issues'])}\n"
+                f"Original Subject: {subj}\n"
+                f"Original Body:\n{txt}\n\n"
+                f"Rules:\n"
+                f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks.\n"
+                f"- Under {max_w} words total.\n"
+                f"- NEVER invent streets, addresses, or social media posts.\n"
+                f'Return ONLY JSON: {{"subject": "...", "body": "..."}}'
+            )
+            fixed = await llm.generate_json(
+                prompt,
+                "You are a VP of Sales editing cold outreach for maximum reply rate and zero spam triggers.",
+            )
+            if isinstance(fixed, dict) and fixed.get("body"):
+                new_subj, new_txt = self.sanitize_deterministic(
+                    fixed.get("subject") or subj,
+                    fixed["body"],
+                    company_name=company_name,
+                )
+                new_report = self.grade_email(new_subj, new_txt, step=step)
+                if new_report["score"] >= report["score"]:
+                    return new_subj, new_txt, new_report
+        except Exception:
+            pass
+
+        return subj, txt, report
+
+
+sales_qa_gate = SalesQAGate()

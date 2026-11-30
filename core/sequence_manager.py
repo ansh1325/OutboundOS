@@ -116,6 +116,15 @@ class SequenceManager:
                         prev_mid = cursor.fetchone()
                         in_reply_to_id = prev_mid["message_id"] if prev_mid else None
 
+                    from core.sales_qa_gate import sales_qa_gate
+                    qa_subj, qa_body, qa_report = await sales_qa_gate.ensure_send_ready(
+                        draft["subject"], draft["body"], step=next_step, company_name=latest["company_name"]
+                    )
+                    if not qa_report.get("passed"):
+                        print(f"[SalesQAGate] 🛑 Blocked Touch {next_step} for {latest['company_name']}: {qa_report.get('issues')}")
+                        continue
+                    draft["subject"], draft["body"] = qa_subj, qa_body
+
                     print(f"[Cadence] Sending Touch {next_step} follow-up to {latest['email']} ({latest['company_name']})...")
                     res = await safe_mailer.send_plain_email(
                         to_email=latest["email"],
@@ -222,6 +231,15 @@ class SequenceManager:
                 account = account_pool.get_next_available_account(min_cooldown_seconds=240)
                 if not account:
                     continue
+
+            from core.sales_qa_gate import sales_qa_gate
+            qa_subj, qa_body, qa_report = await sales_qa_gate.ensure_send_ready(
+                lead["subject"], lead["body"], step=1, company_name=lead["company_name"]
+            )
+            if not qa_report.get("passed"):
+                print(f"[SalesQAGate] 🛑 Blocked Touch 1 for {lead['company_name']}: {qa_report.get('issues')}")
+                continue
+            lead["subject"], lead["body"] = qa_subj, qa_body
 
             print(f"[DailyCycle] Dispatching Day 1 email to {lead['company_name']} via {account['email']}...")
             res = await safe_mailer.send_plain_email(

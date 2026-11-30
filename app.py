@@ -676,6 +676,12 @@ async def get_second_brain_telemetry(campaign_id: Optional[int] = None):
     heuristics = second_brain.get_second_brain_heuristics()
     return {"success": True, "metrics": metrics, "heuristics": heuristics}
 
+@app.get("/api/revops/executive-summary")
+async def get_revops_executive_summary(campaign_id: Optional[int] = None):
+    """Returns CRO-level pipeline funnel, step attribution, lead tiering, top subjects, fleet health, and action items."""
+    from core.revops_intel import revops_intel
+    return {"success": True, "summary": revops_intel.get_executive_summary(campaign_id)}
+
 @app.post("/api/second-brain/evolve")
 async def trigger_second_brain_evolution(campaign_id: Optional[int] = None):
     """Triggers autonomous Groq self-improvement cycle to synthesize winning patterns."""

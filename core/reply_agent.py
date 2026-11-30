@@ -180,7 +180,9 @@ class ReplyAgent:
 
         cal_link = settings.CALCOM_LINK
         from core.feedback_loop import second_brain
+        from core.ae_deal_room import ae_deal_room
         brain_heuristics = second_brain.get_second_brain_heuristics()
+        objection_playbook = ae_deal_room.get_objection_playbook(reply_text)
 
         if pricing_stage == "FIRST_TIME_ASK":
             pricing_guidance = (
@@ -216,7 +218,7 @@ EXACT PRODUCT FACTS (never invent features):
 
 {pricing_guidance}
 
-{f"ADAPTED LEARNINGS FROM PAST REPLIES:\n{brain_heuristics}\n" if brain_heuristics else ""}THREAD HISTORY (PRIOR MESSAGES FOR THIS LEAD):
+{f"AE OBJECTION COUNTER-PLAYBOOK:\n{objection_playbook}\n\n" if objection_playbook else ""}{f"ADAPTED LEARNINGS FROM PAST REPLIES:\n{brain_heuristics}\n" if brain_heuristics else ""}THREAD HISTORY (PRIOR MESSAGES FOR THIS LEAD):
 {thread_context}
 RESOURCES ALREADY SENT PREVIOUSLY TO THIS LEAD (Do NOT repeat these): {already_done_str}
 
@@ -488,6 +490,18 @@ Return JSON: {{"recommended_response": string}}
             conn.commit()
         finally:
             conn.close()
+
+        if is_hot or intent in ("MEETING_READY", "ASYNC_DEAL_READY"):
+            try:
+                ae_deal_room.ensure_pre_call_deal_brief(
+                    lead=lead,
+                    intent=intent,
+                    reply_text=reply_text,
+                    thread_context=thread_context,
+                    actions_taken=executed_actions,
+                )
+            except Exception as deal_err:
+                print(f"[ReplyAgent] AE Deal Brief notice: {deal_err}")
 
         conv_summary = ""
         if is_hot and (intent in ("MEETING_READY", "ASYNC_DEAL_READY") or len(thread_lines) >= 2):
