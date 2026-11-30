@@ -16,6 +16,41 @@ Built with Python, FastAPI, and SQLite (WAL mode). Clone it, paste your free LLM
 
 ---
 
+## 🟢 Start Here in 3 Steps (No Coding Required)
+
+New to OutboundOS? Follow these 3 steps and you'll be sending warmed outreach in under 2 minutes:
+
+### Step 1: Download & Start the App
+**On Windows (PowerShell):**
+```powershell
+git clone https://github.com/ansh1325/OutboundOS.git
+cd OutboundOS
+python -m venv .venv
+.\.venv\Scripts\activate
+pip install -r requirements.txt
+python -m uvicorn app:app --host 0.0.0.0 --port 8000
+```
+
+**On Mac / Linux:**
+```bash
+git clone https://github.com/ansh1325/OutboundOS.git
+cd OutboundOS
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m uvicorn app:app --host 0.0.0.0 --port 8000
+```
+*(Or prefer terminal-only? Run `python chat.py` instead of `uvicorn`.)*
+
+### Step 2: Open Your Browser at `http://localhost:8000/chat`
+1. Click **🧠 API Key** (top right) → pick **Groq** (free at `console.groq.com`) or **Google Gemini** (free at `aistudio.google.com`) and paste your key → click **Save & Activate**.
+2. Click **🌐 Connect Domains** → pick your provider (**Namecheap**, **Gmail**, **Outlook**, **Zoho**), choose **28-Day** (brand-new domain) or **14-Day** (aged domain) warmup, and paste your accounts (`email,password` — 1 or 100+ lines) → click **Connect All Accounts**.
+
+### Step 3: Tell the AI Who to Target
+Type what you're looking for in plain English — even if it's vague (e.g., *"I want to reach out to plumbers"*).
+The AI Strategist will ask smart follow-ups until you both agree on the exact customer, location, and offer. When it looks right, just type **`go ahead`** and OutboundOS starts finding leads, verifying MX records, warming up inboxes, and sending automatically!
+
+---
+
 ## 🔥 What Just Dropped
 
 - **💬 Antigravity-Style Targeting Workspace (`/chat` & `python chat.py`):**
