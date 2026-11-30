@@ -211,10 +211,12 @@ def get_llm_config_status() -> Dict[str, Any]:
             "anthropic": {"configured": bool(settings.ANTHROPIC_API_KEY), "masked": _mask_key(settings.ANTHROPIC_API_KEY), "model": settings.ANTHROPIC_MODEL},
             "ollama": {"configured": True, "masked": settings.OLLAMA_BASE_URL, "model": settings.OLLAMA_MODEL},
         },
+        "anymailfinder_configured": bool(getattr(settings, "ANYMAILFINDER_API_KEY", "")),
+        "anymailfinder_masked": _mask_key(getattr(settings, "ANYMAILFINDER_API_KEY", "")),
     }
 
 
-def save_llm_config(provider: str, api_key: str = "", cal_link: Optional[str] = None) -> Dict[str, Any]:
+def save_llm_config(provider: str, api_key: str = "", cal_link: Optional[str] = None, anymailfinder_api_key: Optional[str] = None) -> Dict[str, Any]:
     """Saves API key & provider to .env and hot-reloads settings + llm singleton immediately."""
     prov = (provider or "auto").strip().lower()
     env_path = BASE_DIR / ".env"
@@ -233,6 +235,8 @@ def save_llm_config(provider: str, api_key: str = "", cal_link: Optional[str] = 
         updates[ENV_KEY_MAP[prov]] = clean_key
     if cal_link and cal_link.strip():
         updates["CALCOM_LINK"] = cal_link.strip()
+    if anymailfinder_api_key and anymailfinder_api_key.strip():
+        updates["ANYMAILFINDER_API_KEY"] = anymailfinder_api_key.strip()
 
     seen = set()
     new_lines: List[str] = []

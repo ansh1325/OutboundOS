@@ -100,7 +100,11 @@ flowchart TD
 ```
 
 ### Core Subsystems (Every Feature Verified in Code)
-1. **Pre-Flight Zero-Bounce & RFC 7505 Null MX Shield (`core/lead_replenisher.py`, `core/safe_mailer.py`):** Verifies live DNS MX records and rejects Null MX (`.`) and invalid hosts before queuing; hard bounces are permanently added to `suppression_list`.
+1. **Multi-Source Lead Discovery & Nominative Enrichment (`core/nominative_enricher.py`, `scrapers/intent_hunter.py`, `scrapers/social_bio_hunter.py`, `core/lead_replenisher.py`):**
+   - **Web SERP + LLM Page Intelligence:** Crawls target websites, extracts `{owner_name, owner_title, pitch_angle}` via LLM, and generates personal email patterns (`first@`, `first.last@`, `flast@`) verified against catch-all checks + live SMTP `RCPT TO` probes (with optional `ANYMAILFINDER_API_KEY` fallback).
+   - **"Hiring Now" Intent Hunter:** Finds companies actively hiring for the pain point (`boards.greenhouse.io`, `jobs.lever.co`, career postings).
+   - **Social Bio & Niche Directory Scraper:** Extracts emails & company domains directly from public Instagram, X, and Skool community profiles.
+2. **Pre-Flight Zero-Bounce & RFC 7505 Null MX Shield (`core/lead_replenisher.py`, `core/safe_mailer.py`):** Verifies live DNS MX records and rejects Null MX (`.`) and invalid hosts before queuing; hard bounces are permanently added to `suppression_list`.
 2. **Multi-Inbox Pool & Autonomous HealthGate (`core/account_pool.py`):**
    - **28-Day New Domain Ramp:** Days 1–7: `0` cold (pure warmup) → Days 8–14: `12/day` → Days 15–21: `22/day` → Days 22–28+: `30–35/day`.
    - **14-Day Aged Domain Ramp:** Days 1–3: `10/day` → Days 4–7: `20/day` → Days 8–10: `26/day` → Days 11–14+: `30–35/day`.
@@ -180,6 +184,7 @@ docker compose up -d --build
 ├── core/
 │   ├── targeting_chat.py       # Conversational ICP strategist & chat launcher
 │   ├── domain_onboarder.py     # Bulk 1-100+ domain importer, warmup math & .env setup
+│   ├── nominative_enricher.py  # Catch-all-safe corporate email permutation & SMTP verifier
 │   ├── account_pool.py         # Multi-inbox rotation, 14d/28d ramp & HealthGate
 │   ├── auto_scheduler.py       # 24/7 autonomous daemon & boot catch-up
 │   ├── safe_mailer.py          # SMTP dispatcher, pacing & bounce suppression
@@ -193,7 +198,9 @@ docker compose up -d --build
 │   ├── clean_copywriter.py     # Dynamic plain-text sequence generator
 │   └── notifier.py             # Telegram, Discord, ntfy.sh & Email alerts
 └── scrapers/
-    └── lead_discovery.py       # DuckDuckGo & OpenStreetMap lead discovery
+    ├── lead_discovery.py       # DuckDuckGo & OpenStreetMap lead discovery
+    ├── intent_hunter.py        # High-intent hiring/career signal hunter
+    └── social_bio_hunter.py    # Public Instagram / X / Skool bio email & domain extractor
 ```
 
 ---

@@ -85,6 +85,7 @@ class LLMSetupRequest(BaseModel):
     provider: str = "groq"
     api_key: str = ""
     cal_link: Optional[str] = None
+    anymailfinder_api_key: Optional[str] = None
 
 class BulkTextImportRequest(BaseModel):
     raw_text: str
@@ -216,7 +217,12 @@ async def get_llm_setup():
 @app.post("/api/setup/llm")
 async def save_llm_setup(req: LLMSetupRequest):
     from core.domain_onboarder import save_llm_config
-    return save_llm_config(provider=req.provider, api_key=req.api_key, cal_link=req.cal_link)
+    return save_llm_config(
+        provider=req.provider,
+        api_key=req.api_key,
+        cal_link=req.cal_link,
+        anymailfinder_api_key=req.anymailfinder_api_key,
+    )
 
 @app.post("/api/accounts/bulk-import")
 async def bulk_import_accounts_text(req: BulkTextImportRequest):

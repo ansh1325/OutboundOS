@@ -187,21 +187,50 @@ def verify_mx(email: str) -> bool:
             pass
     return True
 
+async def _extract_site_intelligence_with_llm(site_text: str, url: str) -> Dict[str, str]:
+    """Uses LLM to extract owner name, title, and a pitch angle from unstructured website text."""
+    snippet = (site_text or "").strip()[:1800]
+    if len(snippet) < 80:
+        return {}
+    try:
+        from core.llm_client import llm
+        prompt = (
+            f"WEBSITE: {url}\nPAGE TEXT:\n{snippet}\n\n"
+            "Extract the real founder/owner/president/CEO name if explicitly mentioned on this page (do NOT invent names), "
+            "their title, and one concise 1-sentence outreach pitch angle based strictly on what this company does.\n"
+            'Return ONLY JSON: {"owner_name": "", "owner_title": "", "pitch_angle": ""}'
+        )
+        res = await llm.generate_json(prompt, "You extract factual business owner metadata from website text. Never guess names.")
+        if isinstance(res, dict):
+            return {
+                "owner_name": str(res.get("owner_name") or "").strip(),
+                "owner_title": str(res.get("owner_title") or "").strip(),
+                "pitch_angle": str(res.get("pitch_angle") or "").strip(),
+            }
+    except Exception:
+        pass
+    return {}
+
+
 async def fetch_site_details(url: str) -> Dict[str, str]:
-    """Crawls contractor site (homepage + root /contact and /contact-us) to extract explicit real email, phone, and owner."""
-    details = {'email': '', 'phone': '', 'decision_maker': ''}
+    """
+    Crawls company site (homepage, about, team, contact) to extract email, phone, and decision maker.
+    If email is missing or generic (info@/contact@), extracts owner name via LLM and runs
+    catch-all-safe Nominative Email Enrichment (+ optional Anymail Finder fallback).
+    """
+    details = {'email': '', 'phone': '', 'decision_maker': '', 'pitch_angle': ''}
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
     parsed = urlparse(url)
     root_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else url.rstrip('/')
+    site_host = (parsed.netloc or "").lower().lstrip("www.")
+    collected_text_chunks: List[str] = []
 
     def extract_from_html(html: str):
         decoded = html.replace("%40", "@").replace("&#64;", "@").replace("&#064;", "@")
         mailto_emails = re.findall(r'mailto:([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)', decoded, re.I)
         body_emails = EMAIL_REGEX.findall(decoded)
-        # Prioritize explicit mailto links first, preserving order
         raw_emails = mailto_emails + [e for e in body_emails if e not in mailto_emails]
 
-        site_host = (parsed.netloc or "").lower().lstrip("www.")
         clean_emails = []
         for e in raw_emails:
             el = e.lower().strip().rstrip('.,;:!?')
@@ -250,12 +279,44 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
                             details['phone'] = phone
                         if dm and not details['decision_maker']:
                             details['decision_maker'] = dm
-                        if details['email']:
+                        if len(collected_text_chunks) < 2:
+                            txt = BeautifulSoup(resp.text, "html.parser").get_text(" ", strip=True)
+                            if txt:
+                                collected_text_chunks.append(txt[:900])
+                        if details['email'] and details['decision_maker']:
                             break
                 except Exception:
                     continue
     except Exception:
         pass
+
+    # Step 2 + Step 1: LLM owner/angle extraction + Nominative Enrichment when email is missing or generic
+    is_generic_email = (not details['email']) or any(
+        details['email'].startswith(p + "@") for p in ("info", "contact", "admin", "office", "service", "sales", "hello")
+    )
+    if (is_generic_email or not details['decision_maker']) and collected_text_chunks:
+        intel = await _extract_site_intelligence_with_llm(" ".join(collected_text_chunks), root_url)
+        owner_name = intel.get("owner_name", "")
+        if owner_name and not details['decision_maker'] and len(owner_name.split()) <= 4:
+            details['decision_maker'] = owner_name
+        if intel.get("pitch_angle"):
+            details['pitch_angle'] = intel["pitch_angle"]
+
+        name_parts = [p for p in re.split(r"\s+", details['decision_maker']) if p.isalpha()]
+        if is_generic_email and len(name_parts) >= 2 and site_host and "." in site_host:
+            try:
+                from core.nominative_enricher import find_decision_maker_email
+                nom = await find_decision_maker_email(
+                    first_name=name_parts[0],
+                    last_name=name_parts[-1],
+                    domain=site_host,
+                    full_name=details['decision_maker'],
+                )
+                if nom.get("email") and is_clean_lead_email(nom["email"], website_domain=site_host):
+                    details['email'] = nom["email"]
+            except Exception:
+                pass
+
     return details
 
 class LeadReplenisher:
@@ -340,9 +401,15 @@ class LeadReplenisher:
         camp_offer = (camp_row["offer_description"] or "").strip() if camp_row else ""
         camp_loc = (camp_row["target_location"] or "").strip() if camp_row else ""
         camp_queries = []
+        discovery_channels = ["web_serp"]
+        hiring_signal = ""
         if camp_row and camp_row["strategy_json"]:
             try:
-                camp_queries = _json.loads(camp_row["strategy_json"]).get("search_queries") or []
+                strat_obj = _json.loads(camp_row["strategy_json"])
+                camp_queries = strat_obj.get("search_queries") or []
+                if isinstance(strat_obj.get("discovery_channels"), list) and strat_obj["discovery_channels"]:
+                    discovery_channels = strat_obj["discovery_channels"]
+                hiring_signal = (strat_obj.get("hiring_signal") or "").strip()
             except Exception:
                 camp_queries = []
 
@@ -585,6 +652,81 @@ class LeadReplenisher:
 
         # Save next metro index for progressive coverage
         set_system_state("lead_replenish_metro_idx", str(metro_idx))
+
+        # Supplemental Multi-Channel Discovery: Hiring Intent + Social Bio / Niche Communities
+        if len(added_leads) < target_count and ("hiring_intent" in discovery_channels or "social_bio" in discovery_channels):
+            extra_candidates: List[Dict[str, Any]] = []
+            if "hiring_intent" in discovery_channels:
+                try:
+                    from scrapers.intent_hunter import hunt_hiring_intent_leads
+                    role_kw = hiring_signal or camp_icp or (camp_queries[0] if camp_queries else "operations")
+                    extra_candidates.extend(await hunt_hiring_intent_leads(role_kw, camp_loc, limit=max(4, target_count - len(added_leads))))
+                except Exception as e:
+                    print(f"[LeadReplenisher] IntentHunter notice: {e}")
+
+            if "social_bio" in discovery_channels and len(added_leads) + len(extra_candidates) < target_count:
+                try:
+                    from scrapers.social_bio_hunter import hunt_social_bio_leads
+                    bio_kw = (camp_queries[0] if camp_queries else camp_icp) or "agency"
+                    extra_candidates.extend(await hunt_social_bio_leads(bio_kw, camp_loc, limit=max(4, target_count - len(added_leads))))
+                except Exception as e:
+                    print(f"[LeadReplenisher] SocialBioHunter notice: {e}")
+
+            loop = asyncio.get_running_loop()
+            for cand in extra_candidates:
+                if len(added_leads) >= target_count:
+                    break
+                site_url = (cand.get("website") or "").strip()
+                dom = site_url.replace("https://", "").replace("http://", "").replace("www.", "").split("/")[0].lower()
+                if dom and dom in existing_domains:
+                    continue
+
+                direct_email = (cand.get("email") or "").strip().lower()
+                dm_name = "Owner"
+                phone_val = ""
+                if not direct_email and site_url.startswith("http"):
+                    s_info = await fetch_site_details(site_url)
+                    direct_email = (s_info.get("email") or "").strip().lower()
+                    dm_name = s_info.get("decision_maker") or "Owner"
+                    phone_val = s_info.get("phone") or ""
+
+                if not direct_email or "@" not in direct_email:
+                    continue
+                if direct_email in existing_emails or is_email_suppressed(direct_email):
+                    continue
+                if not await loop.run_in_executor(None, verify_mx, direct_email):
+                    continue
+
+                cname = (cand.get("company_name") or dom or "Partner").strip()[:45]
+                loc_str = camp_loc or "United States"
+                lead_rec = {
+                    "company_name": cname,
+                    "location": loc_str,
+                    "city": loc_str.split(",")[0].strip(),
+                    "state": "",
+                    "website": site_url,
+                    "email": direct_email,
+                    "phone": phone_val,
+                    "decision_maker": dm_name,
+                    "lead_score": 88.0,
+                }
+                lid = save_lead(campaign_id, lead_rec)
+                if dom:
+                    existing_domains.add(dom)
+                existing_emails.add(direct_email)
+
+                from core.clean_copywriter import generate_dynamic_touch1
+                t1 = await generate_dynamic_touch1(
+                    company_name=cname,
+                    city=lead_rec["city"],
+                    decision_maker=dm_name,
+                    lead_idx=len(added_leads),
+                    offer=camp_offer or None,
+                    icp=camp_icp or None,
+                )
+                if save_outreach(lid, channel="email", subject=t1["subject"], body=t1["body"], step=1):
+                    added_leads.append(lead_rec)
+                    print(f"[LeadReplenisher] Multi-channel ({cand.get('source')}) verified & drafted: {cname} ({direct_email})")
 
         if added_leads:
             print(f"[LeadReplenisher] Successfully replenished {len(added_leads)} leads across: {', '.join(metros_searched)}")

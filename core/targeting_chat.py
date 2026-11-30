@@ -21,6 +21,8 @@ def _default_plan() -> Dict[str, Any]:
         "location": "",
         "decision_maker": "",
         "search_keywords": [],
+        "discovery_channels": ["web_serp", "hiring_intent", "social_bio"],
+        "hiring_signal": "",
         "ready_to_launch": False,
         "user_confirmed": False,
         "launched": False,
@@ -277,6 +279,8 @@ class TargetingChatManager:
             "target_category": icp,
             "decision_maker": plan.get("decision_maker", "Owner / Founder"),
             "search_queries": keywords,
+            "discovery_channels": plan.get("discovery_channels") or ["web_serp", "hiring_intent", "social_bio"],
+            "hiring_signal": plan.get("hiring_signal", ""),
             "source": "conversational_targeting_chat",
         }
 

@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     # LLM Providers
     GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
     GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    ANYMAILFINDER_API_KEY: str = os.getenv("ANYMAILFINDER_API_KEY", "")
     
     ZHIPU_API_KEY: str = os.getenv("ZHIPU_API_KEY", "")
     GLM_MODEL: str = os.getenv("GLM_MODEL", "glm-4-flash")
