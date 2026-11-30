@@ -18,7 +18,11 @@ Built with Python, FastAPI, and SQLite (WAL mode). Clone it, paste your free LLM
 
 ## 🟢 Start Here in 3 Steps (No Coding Required)
 
-New to OutboundOS? Follow these 3 steps and you'll be sending warmed outreach in under 2 minutes:
+> **⚡ Even Easier (Using Antigravity, Cursor, or Claude Code):**
+> Just paste `https://github.com/ansh1325/OutboundOS.git` into **Antigravity**, **Cursor**, or **Claude Code** and say:
+> *"Clone this repo, set it up for me, and start targeting [your audience]!"*
+
+New to OutboundOS? Or follow these 3 steps yourself and you'll be sending warmed outreach in under 2 minutes:
 
 ### Step 1: Download & Start the App
 **On Windows (PowerShell):**
@@ -42,7 +46,9 @@ python -m uvicorn app:app --host 0.0.0.0 --port 8000
 *(Or prefer terminal-only? Run `python chat.py` instead of `uvicorn`.)*
 
 ### Step 2: Open Your Browser at `http://localhost:8000/chat`
-1. Click **🧠 API Key** (top right) → pick **Groq** (free at `console.groq.com`) or **Google Gemini** (free at `aistudio.google.com`) and paste your key → click **Save & Activate**.
+1. Click **🧠 API Key** (top right) → plug in **whichever model(s) you have access to**:
+   - **OpenAI (ChatGPT)**, **Anthropic (Claude)**, **Google Gemini** *(free tier)*, **Groq** *(free tier)*, **OpenRouter**, **Zhipu GLM**, or **Local Llama (Ollama — 100% offline)**.
+   - **Automatic Multi-Key Fallback:** You can add multiple keys (or pick **Auto-Fallback**). If one model hits a rate limit, OutboundOS automatically switches to your next key so it keeps running non-stop.
 2. Click **🌐 Connect Domains** → pick your provider (**Namecheap**, **Gmail**, **Outlook**, **Zoho**), choose **28-Day** (brand-new domain) or **14-Day** (aged domain) warmup, and paste your accounts (`email,password` — 1 or 100+ lines) → click **Connect All Accounts**.
 
 ### Step 3: Tell the AI Who to Target

@@ -23,6 +23,8 @@ ENV_KEY_MAP: Dict[str, str] = {
     "glm": "ZHIPU_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
     "gemini": "GEMINI_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
 }
 
 
@@ -205,6 +207,8 @@ def get_llm_config_status() -> Dict[str, Any]:
             "glm": {"configured": bool(settings.ZHIPU_API_KEY), "masked": _mask_key(settings.ZHIPU_API_KEY), "model": settings.GLM_MODEL},
             "openrouter": {"configured": bool(settings.OPENROUTER_API_KEY), "masked": _mask_key(settings.OPENROUTER_API_KEY), "model": settings.OPENROUTER_MODEL},
             "gemini": {"configured": bool(settings.GEMINI_API_KEY), "masked": _mask_key(settings.GEMINI_API_KEY), "model": "gemini-1.5-flash"},
+            "openai": {"configured": bool(settings.OPENAI_API_KEY), "masked": _mask_key(settings.OPENAI_API_KEY), "model": settings.OPENAI_MODEL},
+            "anthropic": {"configured": bool(settings.ANTHROPIC_API_KEY), "masked": _mask_key(settings.ANTHROPIC_API_KEY), "model": settings.ANTHROPIC_MODEL},
             "ollama": {"configured": True, "masked": settings.OLLAMA_BASE_URL, "model": settings.OLLAMA_MODEL},
         },
     }
@@ -258,5 +262,7 @@ def save_llm_config(provider: str, api_key: str = "", cal_link: Optional[str] = 
     llm.zhipu_key = settings.ZHIPU_API_KEY
     llm.openrouter_key = settings.OPENROUTER_API_KEY
     llm.gemini_key = settings.GEMINI_API_KEY
+    llm.openai_key = settings.OPENAI_API_KEY
+    llm.anthropic_key = settings.ANTHROPIC_API_KEY
 
     return {"success": True, **get_llm_config_status()}

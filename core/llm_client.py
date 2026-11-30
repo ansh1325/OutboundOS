@@ -12,6 +12,10 @@ class LLMClient:
         self.openrouter_key = settings.OPENROUTER_API_KEY
         self.openrouter_model = settings.OPENROUTER_MODEL
         self.gemini_key = settings.GEMINI_API_KEY
+        self.openai_key = settings.OPENAI_API_KEY
+        self.openai_model = settings.OPENAI_MODEL
+        self.anthropic_key = settings.ANTHROPIC_API_KEY
+        self.anthropic_model = settings.ANTHROPIC_MODEL
         self.ollama_url = settings.OLLAMA_BASE_URL
         self.ollama_model = settings.OLLAMA_MODEL
         self.provider = settings.DEFAULT_LLM_PROVIDER
@@ -71,6 +75,20 @@ class LLMClient:
                 return await self._call_gemini(prompt, system_prompt)
             except Exception as e:
                 print(f"[LLM] Gemini call failed: {e}, falling back...")
+
+        # 5. OpenAI (ChatGPT)
+        if self.openai_key and (self.provider in ("auto", "openai")):
+            try:
+                return await self._call_openai(prompt, system_prompt)
+            except Exception as e:
+                print(f"[LLM] OpenAI call failed: {e}, falling back...")
+
+        # 6. Anthropic (Claude)
+        if self.anthropic_key and (self.provider in ("auto", "anthropic")):
+            try:
+                return await self._call_anthropic(prompt, system_prompt)
+            except Exception as e:
+                print(f"[LLM] Anthropic call failed: {e}, falling back...")
 
         # 5. Local Ollama (Completely unlimited, 100% offline)
         try:
@@ -156,6 +174,42 @@ class LLMClient:
                 data = resp.json()
                 return data["candidates"][0]["content"]["parts"][0]["text"]
             raise Exception(f"Gemini API error {resp.status_code}: {resp.text}")
+
+    async def _call_openai(self, prompt: str, system_prompt: str) -> str:
+        url = "https://api.openai.com/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {self.openai_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": self.openai_model,
+            "messages": [
+                {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.4,
+        }
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code == 200:
+                return resp.json()["choices"][0]["message"]["content"]
+            raise Exception(f"OpenAI API error {resp.status_code}: {resp.text}")
+
+    async def _call_anthropic(self, prompt: str, system_prompt: str) -> str:
+        url = "https://api.anthropic.com/v1/messages"
+        headers = {
+            "x-api-key": self.anthropic_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.anthropic_model,
+            "max_tokens": 1500,
+            "system": system_prompt or "You are an expert autonomous B2B GTM Agent.",
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code == 200:
+                return resp.json()["content"][0]["text"]
+            raise Exception(f"Anthropic API error {resp.status_code}: {resp.text}")
 
     async def _call_ollama(self, prompt: str, system_prompt: str) -> str:
         url = f"{self.ollama_url}/api/chat"

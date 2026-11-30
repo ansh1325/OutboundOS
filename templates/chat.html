@@ -361,11 +361,14 @@
                 <div>
                     <label class="block text-slate-300 font-semibold mb-1">Provider</label>
                     <select id="llmProviderSelect" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-slate-100 focus:outline-none focus:border-blue-500">
+                        <option value="auto">Auto-Fallback (Use All Configured Keys)</option>
                         <option value="groq">Groq (Free & Ultra-Fast Llama / GPT-OSS)</option>
-                        <option value="glm">Zhipu GLM-4-Flash (Free Tier)</option>
                         <option value="gemini">Google Gemini Flash (Free Tier)</option>
-                        <option value="openrouter">OpenRouter (DeepSeek / Qwen Free)</option>
-                        <option value="ollama">Local Ollama (100% Offline, No Key Needed)</option>
+                        <option value="openai">OpenAI (ChatGPT / GPT-4o-mini)</option>
+                        <option value="anthropic">Anthropic (Claude 3.5)</option>
+                        <option value="glm">Zhipu GLM-4-Flash (Free Tier)</option>
+                        <option value="openrouter">OpenRouter (DeepSeek / Qwen / Claude / GPT)</option>
+                        <option value="ollama">Local Ollama / Llama (100% Offline, No Key)</option>
                     </select>
                 </div>
                 <div>
