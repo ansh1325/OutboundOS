@@ -22,17 +22,20 @@ class AutonomousReactivationAgent:
         conn = get_connection()
         cursor = conn.cursor()
 
-        # Find leads where they replied, but the thread stalled after our response 5-10 days ago
+        # Find leads where they replied, AND their MOST RECENT outreach/reply was 5-14 days ago
         cursor.execute("""
         SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id,
                c.name as campaign_name,
                o.id as last_outreach_id, o.sequence_step, o.subject, o.body, o.sent_at, o.message_id
         FROM leads l
         JOIN campaigns c ON l.campaign_id = c.id
-        JOIN outreach o ON l.id = o.lead_id
+        JOIN outreach o ON o.id = (
+            SELECT MAX(o2.id) FROM outreach o2
+            WHERE o2.lead_id = l.id AND o2.status IN ('sent', 'replied')
+        )
         WHERE l.status = 'replied'
           AND l.status NOT IN ('meeting_booked', 'call_booked', 'won', 'unsubscribed', 'bounced', 'not_interested')
-          AND o.status = 'sent'
+          AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
           AND o.sent_at <= datetime('now', '-5 days')
           AND o.sent_at >= datetime('now', '-14 days')
           AND l.id NOT IN (
@@ -73,6 +76,15 @@ class AutonomousReactivationAgent:
                     thread_text.append(f"PROSPECT: {t['reply_snippet']}")
                 elif t.get("body"):
                     thread_text.append(f"ANSH: {t['body']}")
+
+            from core.reply_agent import is_explicit_opt_out
+            if any(t.get("reply_snippet") and is_explicit_opt_out(t["reply_snippet"]) for t in thread_rows):
+                cursor.execute("UPDATE leads SET status = 'unsubscribed' WHERE id = ?", (lead_id,))
+                from database import add_to_suppression_list
+                add_to_suppression_list(cand.get("email", ""), reason="prospect_unsubscribed", conn=conn)
+                conn.commit()
+                print(f"[Reactivation] Opt-out detected in thread for {cand['company_name']}; suppressed permanently.")
+                continue
 
             # AI Evaluation: Is this lead truly ghosted, or did they book/defer?
             evaluation = await self._evaluate_and_draft_reactivation(

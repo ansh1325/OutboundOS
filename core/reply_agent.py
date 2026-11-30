@@ -7,6 +7,39 @@ from database import get_connection, update_lead_status
 from config import settings
 
 PRICE_QUERY_TERMS = ("price", "pricing", "cost", "how much", "rate", "rates", "fee", "fees", "charge", "budget", "$")
+OPT_OUT_PATTERNS = (
+    r"\bstop\b",
+    r"\bstip\b",
+    r"\bstpo\b",
+    r"\bunsubscribe\b",
+    r"\bopt[\s-]*out\b",
+    r"\bremove\s+me\b",
+    r"\btake\s+me\s+off\b",
+    r"\bdo\s+not\s+(?:email|contact|message|reach\s+out)\b",
+    r"\bdon'?t\s+(?:email|contact|message|send)\b",
+    r"\bstop\s+(?:emailing|sending|contacting|messaging)\b",
+    r"\bstip\s+(?:emailing|sending|contacting|messaging)\b",
+    r"\bno\s+more\s+emails?\b",
+    r"\bleave\s+me\s+alone\b",
+)
+
+
+def _extract_fresh_reply_text(raw_reply: str) -> str:
+    """Strips quoted thread history ('On ... wrote:', '>') so opt-out checks inspect only the prospect's new message."""
+    txt = (raw_reply or "").strip()
+    txt = re.split(r"\r?\n\s*On\s+.+?wrote:\s*", txt, maxsplit=1, flags=re.IGNORECASE | re.DOTALL)[0]
+    fresh_lines = [ln for ln in txt.splitlines() if not ln.strip().startswith(">")]
+    return "\n".join(fresh_lines).strip()
+
+
+def is_explicit_opt_out(raw_reply: str) -> bool:
+    """Deterministic pre-LLM opt-out detector so 'stop' / 'unsubscribe' NEVER reaches auto-reply fallbacks."""
+    fresh = _extract_fresh_reply_text(raw_reply).lower()
+    if not fresh:
+        return False
+    return any(re.search(pat, fresh, re.IGNORECASE) for pat in OPT_OUT_PATTERNS)
+
+
 VALID_PROSPECT_ACTIONS = {
     "ATTACH_DEMO_VIDEO",
     "BUILD_CUSTOM_INTAKE_MOCKUP",
@@ -220,7 +253,18 @@ Return a JSON object with keys:
 """
 
         system_prompt = "You are an autonomous, helpful B2B GTM closer. Decide which small task (if any) will earn trust and guide the prospect to a 15-min meeting, enforce strict no-first-ask pricing rules, and never shove calendar links uninvited."
-        analysis = await llm.generate_json(prompt, system_prompt)
+
+        # Deterministic Pre-LLM Opt-Out Shield: never send AI/fallback replies to 'stop' / 'unsubscribe'
+        if is_explicit_opt_out(reply_text):
+            analysis = {
+                "intent": "UNSUBSCRIBE",
+                "is_hot_lead": False,
+                "chosen_actions": ["NONE"],
+                "recommended_response": "",
+                "reasoning": "Deterministic opt-out phrase detected in prospect reply.",
+            }
+        else:
+            analysis = await llm.generate_json(prompt, system_prompt)
 
         intent = str(analysis.get("intent", "QUESTION")).upper()
         is_hot = bool(analysis.get("is_hot_lead", False)) or intent in ("MEETING_READY", "ASYNC_DEAL_READY")
@@ -307,7 +351,7 @@ Return JSON: {{"recommended_response": string}}
             f"{pricing_fallback_para}"
             f"How are you guys currently handling calls when nobody can pick up right away?"
         )
-        if intent == "OUT_OF_OFFICE":
+        if intent in ("OUT_OF_OFFICE", "UNSUBSCRIBE"):
             response_draft = ""
         elif not response_draft:
             response_draft = fallback_draft
@@ -318,7 +362,7 @@ Return JSON: {{"recommended_response": string}}
         ):
             response_draft = fallback_draft
 
-        if response_draft and intent != "OUT_OF_OFFICE":
+        if response_draft and intent not in ("OUT_OF_OFFICE", "UNSUBSCRIBE"):
             raw_dm = (lead.get("decision_maker") or "").strip()
             dm_first = ""
             if raw_dm and raw_dm.lower() not in ("owner", "team", "owner / dispatch", "dispatch", "manager", "unknown"):
