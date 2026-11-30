@@ -322,6 +322,17 @@ async def generate_dynamic_touch1(
     is_water = (not icp) or any(k in (icp or "").lower() for k in ("water", "restoration", "flood", "mitigation"))
     heuristics = second_brain.get_second_brain_heuristics() if is_water else ""
 
+    # Load distilled principles from knowledge_base/ playbooks
+    kb_principles = ""
+    try:
+        from pathlib import Path as _Path
+        kb_dir = _Path(__file__).resolve().parent.parent / "knowledge_base"
+        aaron_kb = kb_dir / "aaron_shepherd_demand_mining_playbook.md"
+        if aaron_kb.exists():
+            kb_principles = aaron_kb.read_text(encoding="utf-8", errors="ignore")[:900]
+    except Exception:
+        pass
+
     if is_water:
         hypotheses = [
             "Aaron Shepherd 3-Part Value Stack: at no charge set up 15-sec photo text-backs, show on-call tech workflow, give intake log. Hook: would that be worth hearing more?",
@@ -348,10 +359,12 @@ PROSPECT:
 - Contact: {decision_maker or "Owner / Decision Maker"}
 {offer_hint}- Strategic Copy Angle to Test: {focus_angle}
 
+{f"PLAYBOOK PRINCIPLES:\n{kb_principles}\n" if kb_principles else ""}
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY THESE LEARNINGS):\n{heuristics}" if heuristics else ""}
 
 STRICT RULES (AARON SHEPHERD 4,000-CALL FRAMEWORK):
 - Subject line must be 2 to 4 words max, strictly lowercase, no punctuation (e.g. 'quick question', 'after hours workflow').
+- NEVER invent fake streets (e.g. 'Riverside St.'), fake jobs, or fake social media posts ('saw your post'). Only state facts you actually know.
 - If testing the 3-Part Value Stack angle: use the formula: 'If we could [Value 1] at no charge, show you [Value 2], and give you [Value 3], would that be worth hearing more?'
 - Zero friction CTA: use 'would that be worth hearing more?' or easy operational question.
 - NEVER push for a meeting, call, or demo link in Touch 1.
@@ -361,10 +374,12 @@ STRICT RULES (AARON SHEPHERD 4,000-CALL FRAMEWORK):
 - Return ONLY JSON with keys: "subject", "body".
 """
     try:
-        res = await llm.generate_json(prompt, "You write authentic peer-to-peer cold emails with varied angles that earn genuine replies without pushing calls.")
+        res = await llm.generate_json(prompt, "You write authentic peer-to-peer cold emails with varied angles that earn genuine replies without pushing calls or inventing fake jobs.")
         subj = sanitize_subject(res.get("subject", ""), clean_company)
         body = sanitize_body(res.get("body", ""), max_words=75)
-        if subj and body and len(body.split()) >= 15 and "http" not in body.lower():
+        b_low = body.lower()
+        has_fake_obs = any(tok in b_low for tok in ("riverside", "maple st", "you posted", "posted last week", "instagram post"))
+        if subj and body and len(body.split()) >= 15 and "http" not in b_low and not has_fake_obs:
             return {"subject": subj, "body": body}
     except Exception:
         pass
