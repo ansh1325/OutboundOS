@@ -203,8 +203,9 @@ class AutoScheduler:
                 SET status = 'active',
                     health_status = 'healthy',
                     last_error_message = NULL
-                WHERE last_error_message LIKE '%limit reached%' 
-                   OR last_error_message LIKE '%5.4.5%'
+                WHERE status IN ('active', 'degraded')
+                  AND (last_error_message LIKE '%limit reached%' OR last_error_message LIKE '%5.4.5%')
+                  AND (last_error_at IS NULL OR last_error_at <= datetime('now', '-20 hours'))
                 """)
                 conn_sh.commit()
                 conn_sh.close()
@@ -342,7 +343,19 @@ class AutoScheduler:
                 from core.account_pool import account_pool
                 account_pool.check_and_resume_cooldown_accounts()
                 loop = asyncio.get_running_loop()
-                loop.run_in_executor(None, account_pool.auto_retry_auth_required_accounts)
+                recovered_emails = await loop.run_in_executor(None, account_pool.auto_retry_auth_required_accounts)
+                if recovered_emails:
+                    try:
+                        from core.notifier import notifier
+                        for email_name in recovered_emails:
+                            alert_text = (
+                                f"🎉 <b>[Inbox Auto-Recovered]</b>\n\n"
+                                f"Account <code>{email_name}</code> successfully reconnected and authenticated!\n"
+                                f"Account has been automatically restored to the <b>ACTIVE</b> pool."
+                            )
+                            await notifier.send_telegram_alert(alert_text)
+                    except Exception as notify_err:
+                        print(f"[AutoScheduler] Recovery Telegram alert notice: {notify_err}")
 
                 await self._maybe_send_periodic_report()
                 await self._maybe_send_warmup_report()

@@ -164,9 +164,9 @@ Return valid JSON with:
             pass
 
         return {
-            "should_reactivate": True,
-            "reason": "Default ghosting check-in",
-            "message_body": f"Hey, wanted to circle back on this—did you still want to take a look at the intake flow for {company_name}, or did things get too busy on job sites this week?"
+            "should_reactivate": False,
+            "reason": "LLM evaluation unavailable; skipping reactivation for safety",
+            "message_body": ""
         }
 
 reactivation_agent = AutonomousReactivationAgent()

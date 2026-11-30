@@ -152,16 +152,19 @@ class IMAPPoller:
                         if isinstance(response_part, tuple):
                             msg = email.message_from_bytes(response_part[1])
                             uid_str = uid.decode("utf-8", errors="ignore")
-                            msg_id = msg.get("Message-ID", f"<inbox_{account['id']}_{uid_str}>").strip()
+                            msg_id = (msg.get("Message-ID") or "").strip() or f"<inbox_{account['id']}_{uid_str}>"
                             from_raw = self._clean_header(msg.get("From", ""))
                             subject_raw = self._clean_header(msg.get("Subject", ""))
                             in_reply_to = self._clean_header(msg.get("In-Reply-To", ""))
                             body_text = self._extract_body(msg)
 
                             import re
-                            match = re.search(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', from_raw)
-                            if match:
-                                from_addr = match.group(0).lower()
+                            parsed_addr = (email.utils.parseaddr(from_raw)[1] or "").strip().lower()
+                            if "@" not in parsed_addr:
+                                match = re.search(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', from_raw)
+                                parsed_addr = match.group(0).lower() if match else ""
+                            if parsed_addr:
+                                from_addr = parsed_addr
                                 
                                 # Instant in-line Starring & Read status for peer warmup emails on open IMAP socket
                                 from core.peer_warmup_engine import peer_warmup_engine

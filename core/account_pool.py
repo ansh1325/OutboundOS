@@ -94,10 +94,12 @@ class AccountPoolManager:
         if not created_str:
             return False
         try:
-            clean_str = str(created_str).replace("Z", "").replace("T", " ")
+            clean_str = str(created_str).replace("Z", "+00:00")
             dt = datetime.fromisoformat(clean_str)
-            now = datetime.now()
-            age_hours = (now - dt).total_seconds() / 3600.0
+            if dt.tzinfo is not None:
+                dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            age_hours = (now_utc - dt).total_seconds() / 3600.0
             return age_hours < soak_hours
         except Exception:
             return False
@@ -385,24 +387,6 @@ class AccountPoolManager:
                 """, (acc["id"],))
                 conn.commit()
             conn.close()
-
-        if recovered:
-            try:
-                from core.notifier import notifier
-                import asyncio
-                for email_name in recovered:
-                    alert_text = (
-                        f"🎉 <b>[Inbox Auto-Recovered]</b>\n\n"
-                        f"Account <code>{email_name}</code> successfully reconnected and authenticated!\n"
-                        f"Account has been automatically restored to the <b>ACTIVE</b> pool."
-                    )
-                    try:
-                        loop = asyncio.get_running_loop()
-                        loop.create_task(notifier.send_telegram_alert(alert_text))
-                    except RuntimeError:
-                        pass
-            except Exception:
-                pass
 
         return recovered
 

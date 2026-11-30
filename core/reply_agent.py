@@ -64,6 +64,15 @@ class ReplyAgent:
     - Shares Calendly link cleanly once a prospect is ready for a call, and alerts user
     """
 
+    def __init__(self):
+        self._background_tasks = set()
+
+    def _spawn_bg(self, coro):
+        task = asyncio.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
+
     async def analyze_and_respond(
         self,
         lead_id: int,
@@ -511,7 +520,7 @@ Return JSON: {{"recommended_response": string}}
                     "actions_taken": executed_actions,
                     "dedup_key": message_id,
                 }
-            asyncio.create_task(
+            self._spawn_bg(
                 self._auto_dispatch_reply(
                     lead,
                     response_draft,
@@ -522,7 +531,7 @@ Return JSON: {{"recommended_response": string}}
             )
         elif is_hot:
             from core.notifier import notifier
-            asyncio.create_task(notifier.dispatch_hot_lead_alert(
+            self._spawn_bg(notifier.dispatch_hot_lead_alert(
                 company_name=lead.get("company_name", "Prospective Client"),
                 prospect_email=lead.get("email", ""),
                 intent=intent,

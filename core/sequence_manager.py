@@ -149,9 +149,14 @@ class SequenceManager:
                         print(f"[Cadence] 🛑 Lead {latest['company_name']} ({latest['email']}) hard bounced. Sequence cancelled & suppressed.")
                     elif not res.get("held"):
                         err_text = res.get("error", "SMTP send failure")
-                        cursor.execute("""
-                        UPDATE outreach SET status = 'failed', error_message = ? WHERE id = ?
-                        """, (err_text, draft["id"]))
+                        err_low = err_text.lower()
+                        is_transient = any(tok in err_low for tok in ("11001", "getaddrinfo", "timed out", "timeout", "connection refused", "network unreachable"))
+                        if is_transient:
+                            cursor.execute("UPDATE outreach SET error_message = ? WHERE id = ?", (err_text, draft["id"]))
+                        else:
+                            cursor.execute("""
+                            UPDATE outreach SET status = 'failed', error_message = ? WHERE id = ?
+                            """, (err_text, draft["id"]))
                         conn.commit()
 
         conn.close()
@@ -185,6 +190,7 @@ class SequenceManager:
         WHERE l.status IN ('ready_for_outreach', 'audited', 'discovered')
           AND o.sequence_step = 1 AND o.status = 'drafted'
           AND l.email != '' AND l.email IS NOT NULL
+          AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
           AND c.status = 'active'
         ORDER BY l.lead_score DESC, l.id ASC
         """)
@@ -249,8 +255,13 @@ class SequenceManager:
                 print(f"[DailyCycle] 🛑 Lead {lead['company_name']} ({lead['email']}) hard bounced. Added to suppression list.")
             elif not res.get("held"):
                 err_text = res.get("error", "SMTP send failure")
-                cursor.execute("UPDATE outreach SET status = 'failed', error_message = ? WHERE id = ?",
-                               (err_text, lead["outreach_id"]))
+                err_low = err_text.lower()
+                is_transient = any(tok in err_low for tok in ("11001", "getaddrinfo", "timed out", "timeout", "connection refused", "network unreachable"))
+                if is_transient:
+                    cursor.execute("UPDATE outreach SET error_message = ? WHERE id = ?", (err_text, lead["outreach_id"]))
+                else:
+                    cursor.execute("UPDATE outreach SET status = 'failed', error_message = ? WHERE id = ?",
+                                   (err_text, lead["outreach_id"]))
                 conn.commit()
 
         conn.close()
