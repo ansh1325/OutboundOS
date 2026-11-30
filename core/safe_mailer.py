@@ -1,0 +1,392 @@
+import asyncio
+import random
+import smtplib
+from pathlib import Path
+from email import encoders
+from email.mime.base import MIMEBase
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.utils import make_msgid
+from datetime import datetime, date, timezone
+from typing import Dict, Any, Optional, Tuple, List
+from database import get_connection
+from config import settings
+from core.account_pool import account_pool, get_pacific_day_start_utc_str
+from core.lead_replenisher import verify_mx
+
+class SafeMailer:
+    """
+    Multi-Account Anti-Spam Human Mailer:
+    - Rotates across your 20+ email accounts automatically
+    - Enforces warmup ramp and strict 30/day limits per inbox
+    - Enforces randomized human jitter delay (180 to 420s)
+    """
+
+    def __init__(self):
+        # Global network buffer between different accounts (10s to 20s).
+        # Note: Each INDIVIDUAL account maintains its own 120s-300s human rest via account_pool!
+        self.min_delay_seconds = 8
+        self.max_delay_seconds = 18
+
+    @property
+    def max_daily_limit(self) -> int:
+        summary = account_pool.get_pool_summary()
+        return summary.get("total_capacity_today", 30)
+
+    def can_send_today(self, account_id: Optional[int] = None) -> bool:
+        """
+        Enforces strict daily sending limits (max 30 emails/day per account):
+        - Emergency Kill Switch Check: halts all sending instantly if triggered.
+        - If account_id is given, checks if that specific inbox has remaining quota today.
+        - If no account_id, checks if ANY active inbox in the pool has remaining quota.
+        - If in single account / default mode, checks if total sent today < settings.DAILY_EMAIL_LIMIT.
+        """
+        from database import get_kill_switch_status
+        if get_kill_switch_status():
+            print("[KillSwitch] All outbound sending is HALTED by Emergency Kill Switch.")
+            return False
+
+        if account_id:
+            candidate = account_pool.get_account_by_id(account_id)
+            if candidate and candidate.get("status") == "active":
+                return candidate["sent_today"] < candidate["effective_limit"]
+            # Assigned inbox is paused/removed: allow healthy pool fallback for follow-ups
+
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) as count FROM email_accounts WHERE status = 'active'")
+        has_pool = cursor.fetchone()["count"] > 0
+        conn.close()
+
+        if has_pool:
+            summary = account_pool.get_pool_summary()
+            return summary.get("remaining_capacity", 0) > 0
+        else:
+            pt_start_utc = get_pacific_day_start_utc_str()
+            conn = get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) as count FROM outreach WHERE status = 'sent' AND sent_at >= ?", (pt_start_utc,))
+            row = cursor.fetchone()
+            sent_today = row["count"] if row else 0
+            conn.close()
+            return sent_today < settings.DAILY_EMAIL_LIMIT
+
+    def is_within_business_hours(self, location: str = "") -> Tuple[bool, str]:
+        """Ensures outbound cold emails only send during the PROSPECT'S local business hours (8:30am - 5:30pm)."""
+        from core.timezone_helper import is_within_prospect_business_hours
+        return is_within_prospect_business_hours(location)
+
+    async def send_plain_email(
+        self,
+        to_email: str,
+        subject: str,
+        body: str,
+        in_reply_to: Optional[str] = None,
+        preferred_account_id: Optional[int] = None,
+        attachments: Optional[List[Dict[str, Any]]] = None,
+        is_reply: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Dispatches plain-text email respecting assigned account continuity, strict 30/day limits,
+        permanent suppression list, and emergency kill switch.
+        When is_reply=True, replies to engaged inbound prospects are never blocked by cold daily quotas.
+        """
+        from database import is_email_suppressed, get_kill_switch_status
+        if get_kill_switch_status():
+            return {"success": False, "held": True, "error": "Emergency Kill Switch is ACTIVE. All outbound sending halted."}
+
+        if is_email_suppressed(to_email):
+            print(f"[SuppressionGuard] Dispatch blocked to {to_email}: Address is permanently suppressed.")
+            return {"success": False, "held": True, "error": f"{to_email} is on permanent suppression list."}
+
+        # Zero-Bounce Pre-Flight Mailbox Verification (protects Gmail sender reputation from hard bounces)
+        if not is_reply:
+            try:
+                from core.lead_replenisher import verify_mx
+                loop = asyncio.get_running_loop()
+                mx_valid = await loop.run_in_executor(None, verify_mx, to_email)
+                if not mx_valid:
+                    from database import add_to_suppression_list
+                    add_to_suppression_list(to_email, reason="preflight_mx_failed")
+                    print(f"[SafeMailer] 🛑 Pre-flight verification failed for {to_email}. Address suppressed WITHOUT sending from Gmail.")
+                    return {"success": False, "held": False, "bounced": True, "error": "Pre-flight MX verification failed (dead domain or non-existent recipient)."}
+            except Exception:
+                pass
+
+        # Natural human mode: only add opt-out line if explicitly requested in config
+        if getattr(settings, "REQUIRE_OPTOUT_FOOTER", False):
+            if "remove" not in body.lower() and "opt-out" not in body.lower() and "unsubscribe" not in body.lower():
+                body = body.rstrip() + "\n\nPS: If you'd rather not hear from me, just let me know and I'll remove you immediately."
+
+        account = None
+        if preferred_account_id:
+            candidate = account_pool.get_account_by_id(preferred_account_id)
+            if candidate and candidate.get("status") == "active":
+                if is_reply or candidate["sent_today"] < candidate["effective_limit"]:
+                    account = candidate
+                else:
+                    return {
+                        "success": False,
+                        "held": True,
+                        "error": f"Assigned account {candidate['email']} reached daily limit ({candidate['effective_limit']}). Pacing preserved for tomorrow."
+                    }
+
+        if not account:
+            account = account_pool.get_next_available_account()
+            if not account:
+                summary = account_pool.get_pool_summary()
+                if summary.get("remaining_capacity", 0) > 0:
+                    await asyncio.sleep(15)
+                    account = account_pool.get_next_available_account()
+
+        # Check if an account is available from the pool
+        if account:
+            smtp_user = account["smtp_user"]
+            smtp_pass = account["smtp_password"]
+            smtp_host = account.get("smtp_host", "smtp.gmail.com")
+            smtp_port = account.get("smtp_port", 587)
+            from_email = account["email"]
+            from_name = account.get("display_name", "Growth Partner")
+            acc_id = account["id"]
+        else:
+            # Fallback to .env single account configuration
+            conn = get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) as count FROM email_accounts WHERE status = 'active'")
+            pool_count = cursor.fetchone()["count"]
+            conn.close()
+
+            # If accounts exist in pool but all are maxed out today, halt sending
+            if pool_count > 0:
+                return {
+                    "success": False,
+                    "held": True,
+                    "error": "Daily sending cap (30 emails/account) reached across all active inboxes. Pausing until tomorrow."
+                }
+
+            smtp_user = settings.SMTP_USER
+            smtp_pass = settings.SMTP_PASSWORD
+            smtp_host = settings.SMTP_HOST
+            smtp_port = settings.SMTP_PORT
+            from_email = settings.FROM_EMAIL or smtp_user
+            from_name = settings.FROM_NAME
+            acc_id = None
+
+            # Enforce single account daily limit
+            pt_start_utc = get_pacific_day_start_utc_str()
+            conn = get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) as count FROM outreach WHERE status = 'sent' AND sent_at >= ?", (pt_start_utc,))
+            row = cursor.fetchone()
+            sent_today = row["count"] if row else 0
+            conn.close()
+            if sent_today >= settings.DAILY_EMAIL_LIMIT:
+                return {
+                    "success": False,
+                    "held": True,
+                    "error": f"Daily limit of {settings.DAILY_EMAIL_LIMIT} emails reached for single account."
+                }
+
+        sender_domain = from_email.split("@")[1] if from_email and "@" in from_email else None
+        msg_id = make_msgid(domain=sender_domain) if sender_domain else make_msgid()
+
+        # Prepare optional file attachments safely (only for engaged reply resources, never cold touches)
+        valid_attachments = []
+        total_att_bytes = 0
+        max_att_bytes = 12 * 1024 * 1024  # 12 MB safe Gmail SMTP ceiling
+        for att in (attachments or []):
+            try:
+                p = Path(str(att.get("path", "")))
+                if not p.exists() or not p.is_file():
+                    continue
+                size = p.stat().st_size
+                if size <= 0 or (total_att_bytes + size) > max_att_bytes:
+                    continue
+                total_att_bytes += size
+                valid_attachments.append({
+                    "path": p,
+                    "filename": att.get("filename") or p.name,
+                    "mime_type": att.get("mime_type") or "application/octet-stream",
+                })
+            except Exception:
+                continue
+
+        # If no credentials yet or placeholder test credentials, operate in verified safe simulation mode
+        is_dummy_pass = not smtp_pass or smtp_pass in ("pass1", "pass2", "dummy", "test", "password", "your_password", "placeholder") or "example" in smtp_user or "test" in smtp_user
+        if not smtp_user or is_dummy_pass:
+            return {
+                "success": True,
+                "simulated": True,
+                "account_used": from_email or "simulated_account@gmail.com",
+                "account_id": acc_id,
+                "message_id": msg_id,
+                "attachments_count": len(valid_attachments),
+                "message": f"Simulated delivery to {to_email}. Ready for live accounts in pool."
+            }
+
+        server = None
+        last_error = None
+        max_attempts = 2  # Automatic retry on transient socket glitch
+        
+        for attempt in range(1, max_attempts + 1):
+            try:
+                if valid_attachments:
+                    msg = MIMEMultipart("mixed")
+                    msg.attach(MIMEText(body, "plain", "utf-8"))
+                    for att in valid_attachments:
+                        maintype, subtype = (att["mime_type"].split("/", 1) + ["octet-stream"])[:2]
+                        part = MIMEBase(maintype, subtype)
+                        part.set_payload(att["path"].read_bytes())
+                        encoders.encode_base64(part)
+                        part.add_header("Content-Disposition", "attachment", filename=att["filename"])
+                        msg.attach(part)
+                else:
+                    msg = MIMEText(body, "plain", "utf-8")
+
+                msg["Subject"] = subject
+                msg["From"] = f"{from_name} <{from_email}>"
+                msg["To"] = to_email
+                msg["Message-ID"] = msg_id
+                if in_reply_to:
+                    clean_ref = in_reply_to.strip()
+                    msg["In-Reply-To"] = clean_ref
+                    msg["References"] = clean_ref
+
+                # Dispatch via SMTP inside worker thread so FastAPI & IMAP poller stay responsive
+                def _sync_smtp_send():
+                    local_server = None
+                    try:
+                        if smtp_port == 465:
+                            local_server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=25)
+                        else:
+                            local_server = smtplib.SMTP(smtp_host, smtp_port, timeout=25)
+                            local_server.starttls()
+
+                        local_server.login(smtp_user, smtp_pass)
+                        local_server.send_message(msg)
+                    finally:
+                        if local_server:
+                            try:
+                                local_server.quit()
+                            except Exception:
+                                try:
+                                    local_server.close()
+                                except Exception:
+                                    pass
+
+                await asyncio.get_running_loop().run_in_executor(None, _sync_smtp_send)
+
+                if acc_id:
+                    conn = get_connection()
+                    cursor = conn.cursor()
+                    cursor.execute("""
+                    UPDATE email_accounts 
+                    SET first_send_date = COALESCE(first_send_date, date('now')),
+                        last_sent_at = CURRENT_TIMESTAMP,
+                        last_error_message = CASE 
+                            WHEN last_error_message LIKE '%getaddrinfo%' 
+                              OR last_error_message LIKE '%timeout%' 
+                              OR last_error_message LIKE '%11001%' 
+                              OR last_error_message LIKE '%connection%' 
+                            THEN NULL 
+                            ELSE last_error_message 
+                        END,
+                        health_status = CASE 
+                            WHEN health_status = 'active' THEN 'healthy' 
+                            ELSE health_status 
+                        END
+                    WHERE id = ?
+                    """, (acc_id,))
+                    conn.commit()
+                    conn.close()
+
+                return {
+                    "success": True,
+                    "simulated": False,
+                    "account_used": from_email,
+                    "account_id": acc_id,
+                    "message_id": msg_id
+                }
+            except Exception as e:
+                last_error = e
+                err_str = str(e).lower()
+                is_hard_error = any(token in err_str for token in [
+                    "550", "user unknown", "recipient address rejected", "mailbox unavailable", 
+                    "no such user", "does not exist", "554", "535", "auth", "denied"
+                ])
+                if is_hard_error or attempt == max_attempts:
+                    break
+                # If transient network timeout, brief backoff then retry
+                await asyncio.sleep(2)
+
+        err_msg = str(last_error or "Unknown SMTP error")
+        err_low = err_msg.lower()
+
+        # Check for provider/Google sender daily quota limits (NOT a recipient bounce!)
+        is_limit_exceeded = any(tok in err_low for tok in [
+            "daily user sending limit", "sending limit exceeded", "5.4.5",
+            "quota exceeded", "too many messages", "rate limit exceeded"
+        ])
+
+        if is_limit_exceeded:
+            if acc_id:
+                conn = get_connection()
+                cursor = conn.cursor()
+                cursor.execute("""
+                UPDATE email_accounts 
+                SET last_error_at = CURRENT_TIMESTAMP, 
+                    last_error_message = 'Google 24h rolling sending limit reached (5.4.5)'
+                WHERE id = ?
+                """, (acc_id,))
+                conn.commit()
+                conn.close()
+            return {
+                "success": False,
+                "held": True,
+                "limit_exceeded": True,
+                "bounced": False,
+                "blocked": False,
+                "error": err_msg,
+                "account_used": from_email,
+                "account_id": acc_id
+            }
+
+        is_bounce = any(token in err_low for token in ["user unknown", "recipient address rejected", "mailbox unavailable", "no such user", "does not exist", "5.1.1", "550"])
+        is_block = any(token in err_low for token in ["554", "535", "blocked", "denied", "spam detected", "suspicious activity", "blacklist"])
+        
+        if is_bounce:
+            from database import add_to_suppression_list
+            add_to_suppression_list(to_email, reason="smtp_hard_bounce")
+            print(f"[SafeMailer] 🛑 Bounce detected for {to_email}. Address added to permanent suppression list.")
+
+        if acc_id:
+            conn = get_connection()
+            cursor = conn.cursor()
+            status_update = "degraded" if (is_bounce or is_block) else "healthy"
+            is_transient = any(token in err_low for token in ["11001", "getaddrinfo", "timed out", "timeout", "connection refused", "network unreachable"])
+            cursor.execute("""
+            UPDATE email_accounts 
+            SET last_error_at = CURRENT_TIMESTAMP, 
+                last_error_message = CASE WHEN ? = 1 THEN last_error_message ELSE ? END, 
+                health_status = CASE WHEN ? = 1 THEN health_status ELSE ? END
+            WHERE id = ?
+            """, (1 if is_transient else 0, err_msg, 1 if is_transient else 0, status_update, acc_id))
+            conn.commit()
+            conn.close()
+
+        return {
+            "success": False, 
+            "bounced": is_bounce, 
+            "blocked": is_block, 
+            "error": err_msg, 
+            "account_used": from_email, 
+            "account_id": acc_id
+        }
+
+    async def wait_human_delay(self):
+        """Random network buffer between rotating accounts (8 to 18s). Individual accounts rest 2-5m."""
+        delay = random.randint(self.min_delay_seconds, self.max_delay_seconds)
+        print(f"[SafeMailer] Network stagger: Waiting {delay}s before next send across accounts...")
+        await asyncio.sleep(delay)
+
+safe_mailer = SafeMailer()

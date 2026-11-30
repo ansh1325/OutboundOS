@@ -1,0 +1,370 @@
+0.0s: There's a cold email strategy that I've
+1.3s: used to book more [music] than 4,000
+3.0s: sales calls, yet most people completely
+5.2s: overlook it. Now, it's not some flashy
+7.2s: scripting technique or some magic
+8.8s: subject line, but it's the one thing
+10.5s: that could take a cold email campaign
+11.8s: from flopping to booking 30 to 40 calls
+14.6s: in a single [music] month. And in this
+15.8s: video, I'm going to show you exactly
+17.0s: what it is, how we implemented it for
+18.9s: our recent clients [music] to book 30
+20.4s: calls a month, and how you can use it
+22.2s: for your own campaigns to start booking
+24.1s: calls at scale. But first, what is the
+25.8s: one thing that's arguably [music] the
+27.0s: most important part of any cold email
+28.8s: strategy? In my opinion, it
+30.1s: [clears throat] is without a doubt your
+31.1s: offer. Now, if you've watched any of my
+32.6s: previous videos, you'll know that the
+33.9s: offer is what does most [music] of the
+35.1s: heavy lifting when it comes to getting
+36.4s: replies and ultimately book calls. But
+38.3s: I'm not talking about your service just
+39.9s: pitched in like a nicer or a smarter way
+41.7s: because that's literally what everybody
+43.2s: else is doing. A good offer needs to be
+44.7s: something that's valuable and specific
+46.7s: that you give someone in exchange for a
+48.5s: reply. And that's exactly what this
+50.1s: strategy [music] is, building an offer
+51.4s: that's essentially impossible to ignore.
+53.0s: Now, take this client of ours as an
+54.6s: example. They're a marketing agency that
+56.2s: sells to medical device and biotech
+57.7s: companies. Now, the obvious move would
+59.6s: have been to offer some sort of free
+61.0s: brand audit or a quick call to discuss
+63.2s: what they can do for you. But their
+64.5s: prospects have heard those exact offers
+66.9s: from every other agency in their inbox,
+70.1s: so they just ignore them. What we really
+71.8s: needed was something truly useful, like
+73.7s: something that's close to free that we
+75.1s: could give to the prospects with almost
+76.7s: zero strings attached. If you check all
+78.6s: three of those boxes, ignoring the email
+80.6s: almost feels like you're losing out on
+82.2s: something. So that's exactly what we
+83.9s: did. We built them an offer that their
+85.2s: prospects couldn't say no to. It went
+87.2s: straight at a problem that medical
+89.0s: device companies were already
+90.2s: complaining about online, now one that
+92.0s: most agencies in their space would never
+94.5s: even think to touch. And that's what
+96.1s: went on to book them 30 calls a month,
+98.1s: which brings us to the entire reason
+99.8s: that I made this video in the first
+100.9s: place, to answer how do I find the offer
+103.5s: [music] that actually works for me? And
+105.1s: this is the step that most people go
+106.4s: about completely backwards. They
+107.9s: essentially sit down, brainstorm what
+109.4s: they think the market wants, and then
+110.6s: they write an offer around whatever
+111.9s: their best guess is. Then they wonder
+113.8s: why no one really replies or seems
+115.6s: interested at all in what they do. But
+117.9s: here's the thing, the people writing
+119.5s: your offer aren't your customers. Most
+121.7s: of the time, they've got a background in
+123.1s: marketing, so they're coming at a
+124.3s: problem from their own perspective
+126.3s: instead of someone who has to use your
+128.1s: product or service every single [music]
+130.6s: day. And that's why the offers that they
+132.0s: build often don't reflect the problems
+134.1s: that your ideal customer has. And
+136.1s: there's really no reason for this to
+137.1s: happen. Your market is already telling
+138.7s: you what it struggles with on Reddit,
+140.2s: LinkedIn, X, and like any social
+141.8s: platform. And when you're sending over 2
+143.5s: million cold emails a month across
+145.1s: almost every single niche like we are,
+147.0s: you learn pretty fast that listening to
+149.2s: the market beats guessing every single
+151.3s: time. So instead of brainstorming, we
+153.1s: used a tool that I built called the
+154.6s: Demand Miner, which scrapes all of those
+156.6s: social platforms for what a specific
+158.9s: type of buyer keeps complaining about.
+160.8s: Now, this isn't going to require some
+162.3s: big engineering project or a software
+164.1s: developer. All I did to build it was
+165.9s: recreate a workflow that someone posted
+167.9s: on X. And for this client of ours, we
+169.5s: pointed it at medical device companies.
+171.5s: It basically came back telling us the
+173.4s: number one problem that they kept
+175.0s: running into, which was procedure codes.
+177.2s: These are basically the billing codes
+178.5s: that doctors use and they decide what
+180.2s: insurance actually pays for, which means
+181.9s: if a company doesn't know which codes
+183.4s: apply to their product, they don't
+184.7s: really know how that product gets paid
+186.5s: for. So now we had a real pain
+188.7s: experienced by our market, but that was
+190.7s: only the first half. We still had to
+192.1s: turn that into an offer that led back to
+194.0s: what our client was actually selling.
+195.5s: And we'll get to that in a second, but
+196.9s: first, let me show you exactly how the
+198.5s: Demand Miner works. Now, in this video,
+200.4s: I'm going to show you how we found one
+201.8s: offer for a client, but if you want to
+203.4s: learn how to run this entire process
+204.9s: yourself from finding the offer to
+207.3s: building your list to writing your copy,
+209.6s: you can join the accelerator using the
+210.9s: link below. It's where we teach you how
+212.8s: to build and run your cold email
+214.3s: campaigns just like this one on your
+216.7s: own. Now, with that said, let's walk
+218.7s: through this. All right, so this is the
+219.8s: Demand Miner that I built in GitHub. If
+221.9s: you're not familiar with GitHub, it's
+223.0s: essentially just a place to store code
+225.2s: projects, so anything that you've built
+226.6s: on like Cloud or Codex or anything like
+228.6s: that so other people can access it. And
+230.6s: I'll break down how it works really
+232.0s: quickly. So essentially, what you're
+233.2s: going to want to do is you're going to
+234.1s: want to give it an industry or an ICP.
+235.9s: It will then discover communities,
+237.3s: harvest real demand signals like
+238.7s: complaints, questions, and giveaway
+240.5s: posts, and use Cloud to cluster them
+242.5s: into the strongest pain points. Then
+244.5s: it'll use those pain points to map to
+246.3s: something that you can actually act on.
+248.1s: So what I mean by that is two different
+249.3s: things. First, you can use it to come up
+251.5s: with offers. So it uses those ranked
+253.3s: pain points to come up with a lead
+254.5s: magnet or a front-end offer scored
+256.3s: against Hermozi's value equation. Or you
+258.4s: can use it to come up with the exact
+259.5s: messaging. What your ICP is specifically
+261.5s: saying in their exact language, ranked
+264.0s: by intensity, turn into questions and
+266.1s: cold outbound hooks. So let's jump over
+267.7s: into Claude and I'll show you exactly
+268.9s: how it works. Basically, all I did was
+270.7s: say, let's use this demand miner to help
+272.5s: source offer ideas for [music] company's
+274.5s: website. I linked the GitHub repo where
+276.5s: all of those code files existed and then
+278.5s: I gave it a little bit of context on the
+280.1s: client's service and their ICP. I
+282.0s: basically said they're a marketing
+283.3s: agency that services medical device
+285.0s: companies and that was it. All right, so
+286.7s: you can see it's done the scrape and you
+287.8s: can see the summarized findings here.
+289.1s: Basically, do medical device companies
+290.7s: struggle with procedure codes? The
+291.9s: answer is yes. Basically, use the demand
+294.1s: mining tool to search Reddit and Hacker
+295.9s: News for real conversations from medical
+297.8s: device companies, coders, and physicians
+299.9s: about procedure codes and reimbursement.
+301.7s: Pulled 139 posts, about a dozen more
+304.1s: threads, and directly about procedure
+305.8s: codes or device reimbursement. So this
+308.1s: is what we found. First, it's the
+309.6s: biggest barrier to launch. Second, they
+311.4s: don't know which codes their devices
+312.9s: actually fit under. Third, insurers deny
+315.7s: the procedure codes even when a code
+317.3s: exists. And fourth, they can't find
+319.7s: answers, so they actually are asking
+321.6s: people online about how to figure this
+323.4s: out. And you can see a more detailed
+324.7s: breakdown of where it pulled each one of
+326.3s: these things from. It links the actual
+327.9s: threads to Reddit or Hacker News in this
+329.9s: instance and just backs up all of the
+331.9s: claims that it provided. If you want to
+334.2s: jump into a specific thread and just see
+335.7s: what it looks like on the other side,
+336.8s: you can see these people are talking
+338.1s: about the exact thing that we're looking
+339.6s: to solve with our client. But
+340.8s: ultimately, the biggest takeaway on the
+342.4s: offer was this. Medical device companies
+344.1s: see procedure codes as the barrier
+345.6s: between FDA clearance and getting paid.
+347.9s: They don't know which codes fit, so they
+349.8s: can't predict which insurers will
+351.3s: actually deny them and they're asking
+353.1s: strangers online for help. Now what this
+354.7s: means for the offer is that the market
+355.9s: is literally asking for clarity before
+357.8s: launch. So offer is built around giving
+359.8s: that clarity away for free, such as
+361.7s: which codes does your device fit,
+363.2s: readout, or check on which codes
+364.9s: insurers will deny, answer all of the
+367.2s: pains that these companies are [music]
+368.2s: saying in their own words. So now we
+370.5s: know what medical device companies are
+371.8s: struggling with, but we have to turn
+373.7s: this into something that they'll
+374.7s: actually reply to. And this is where you
+376.8s: have to be careful because you can't
+378.4s: just give away something that solves
+379.7s: their problem, right? Sure, like a
+381.2s: random freebie might get you replies
+383.2s: within your campaign, but the moment
+384.4s: that the offer feels something like a
+385.8s: bait and switch, you've pretty much lost
+387.6s: their trust before the call even starts.
+389.4s: So the rule is simple. You basically
+390.6s: need to find the closest way that their
+392.0s: struggle connects with what you really
+393.7s: do in the least bait and switch way
+395.4s: possible. So for this agency, that meant
+397.3s: going straight at the procedure codes.
+399.0s: And this is what the offer ended up
+400.1s: being. So we'll go through the procedure
+401.9s: codes that apply to your product to show
+403.8s: you the top clinicians already using
+405.4s: them. Then we'll show you which major
+406.6s: payers and insurance companies reimburse
+408.5s: for them completely free. Now I know
+410.3s: this sounds like it has nothing to do
+411.5s: with marketing, but instead it was
+413.0s: directly applicable to their unique
+414.7s: product. Now at the same time, it costs
+416.8s: the agency very little [music] to
+418.2s: deliver since their team already knew
+420.5s: the market inside and out. And on top of
+422.2s: all of that, they were now getting
+423.1s: replies from people who actually
+424.5s: understood the value that they were
+425.9s: providing, which is why this one offer
+427.8s: now books them 20 to 30 calls a month.
+430.0s: And if you're wondering whether this
+431.1s: needed some complex email copy to get
+432.7s: across, let me show you what the email
+434.2s: we sent actually looks like. So here's
+435.9s: the exact copy we ran for our client,
+438.0s: loaded up into our email sequencer. And
+439.9s: right away you can see exactly why this
+442.1s: worked. So from the top to the bottom,
+443.5s: the subject line was super short, three
+445.3s: words only, lowercase letters, looked
+447.6s: like it was internal, almost like a
+449.0s: message coming from someone within the
+450.7s: organization. Used the person's first
+452.5s: name, but was vague, curiosity inducing,
+455.7s: and almost made them want to open and
+457.8s: see what the rest of the email was
+459.0s: about. Then we jump in, no formality,
+460.9s: straight to the first name. If we could
+462.3s: talk you through the applicable
+463.6s: procedure codes for your technology at
+465.5s: no charge, show you the clinicians that
+467.7s: are already using those codes, and give
+469.9s: you a picture of the major payers
+471.3s: reimbursing for them, would that be
+473.0s: worth hearing more? So basically what
+474.9s: this email is is value plus value plus
+478.7s: value absolutely free with a low
+481.6s: friction CTA. So would that be worth
+483.6s: hearing more? It's far lower friction
+485.8s: than something like would that be worth
+487.3s: a minute chat. Now we're still pushing
+489.6s: for a meeting to give them this free
+491.2s: value, but it makes it a lot easier, at
+493.3s: least for them just to say yes. And then
+495.3s: we pair that with a PS line, which is
+496.8s: pretty much just social proof showing
+498.4s: that they really understand the market
+500.1s: that they operate within. [music] In
+501.3s: this case, it said our account
+502.7s: executives average 25 years each, most
+504.9s: of it inside Boston Scientific and
+506.8s: Medtronic. [music]
+507.6s: This again just shows their authority in
+509.4s: the space and how long they've been
+510.7s: doing it for. Now if you'd rather not
+512.2s: dig through Reddit threads and build
+513.6s: offers like this yourself, my team can
+515.1s: literally just do it for you. We handle
+516.7s: the entire cold email system from end to
+518.8s: end, from finding the offer, building
+521.1s: the list, all the way to booking the
+522.6s: calls that actually just land on your
+524.1s: calendar. We've worked with businesses
+525.6s: in almost every single industry that you
+527.3s: can think of, and we booked over 4,000
+529.3s: sales calls for our clients doing
+530.5s: exactly this. So if you'd like to see
+532.3s: whether we can do the same for your
+533.4s: business, just book a call using the
+534.6s: link below. But either way, getting
+536.0s: someone on a call is only one part of
+537.5s: the job because now you have to turn
+538.9s: something that you gave away for free
+540.5s: into an actual paying client. And I know
+543.1s: what you're probably thinking. If I give
+544.5s: something away for free, I'll just get
+545.9s: freebie seekers who never buy. But the
+547.8s: free offer only brings in free loaders
+549.8s: when it has nothing to do with what you
+551.4s: sell because when the free thing
+552.9s: actually sits right next to your real
+554.6s: service, the people who want it are the
+556.6s: same as the people who actually need
+558.1s: you. Now most people think that the call
+559.8s: is as simple as like handing over the
+561.2s: free thing and then hard pitching your
+563.0s: service at the end. But that is exactly
+564.7s: how a warm prospect goes entirely cold
+567.1s: in the last five minutes of the call
+568.4s: because by the time that they're on the
+569.7s: call, you've pretty much got them right
+571.3s: where you want them, right? Like they've
+572.7s: seen which codes apply for their
+574.1s: product, they know which clinicians are
+575.9s: already using them, and then the next
+577.1s: question on their mind is how they
+578.1s: actually get in front of those people.
+579.7s: So instead of a pitch tacked on at the
+581.2s: end, the discovery process just walks
+582.9s: them through your regular pitch while
+584.8s: they're already getting the free thing.
+586.7s: That way the offer and your main service
+588.8s: basically just feel like one
+589.9s: conversation instead of two. And that's
+591.6s: how we've helped our clients close
+592.9s: thousands of deals. [music] In fact, one
+594.3s: of our finance clients actually closed a
+596.0s: single deal worth more than they'll ever
+597.7s: pay us in fees. So if you want to run
+599.4s: this on your own market, it really just
+601.1s: comes down to three steps. First, find
+603.6s: the one thing that your market is
+604.8s: struggling with most. Second, turn it
+606.9s: into a free offer that sits as close to
+609.3s: your real service as possible. [music]
+610.7s: And then third, use the discovery call
+612.9s: to walk them from the free thing to what
+615.7s: you actually sell. And that [music] is
+617.3s: exactly how a marketing agency started
+619.3s: booking 20 to 30 calls a month with an
+621.6s: offer that has nothing to do with
+623.3s: marketing. But even though the offer
+624.7s: does the heavy lifting, it can't book
+626.6s: many calls if you're only sending a few
+628.5s: hundred emails a week. So if you want to
+630.2s: see what happened when I sent 50,000
+631.9s: cold emails in a single week, watch this
+634.1s: video next and I'll see you there.

@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Follow-ups & Cadence Pipeline | Autonomous GTM Agent</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Plus Jakarta Sans', sans-serif; }
+        .mono { font-family: 'JetBrains Mono', monospace; }
+        .glass { background: rgba(15, 23, 42, 0.75); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.08); }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased flex flex-col">
+
+    <!-- Top Navigation Bar -->
+    <header class="border-b border-slate-800 bg-slate-900/60 sticky top-0 z-50 backdrop-blur-md">
+        <div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
+            <div class="flex items-center space-x-3">
+                <a href="/" class="h-9 w-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-lg text-white shadow-lg shadow-blue-500/20 hover:scale-105 transition">
+                    ⚡
+                </a>
+                <div>
+                    <span class="font-extrabold text-base tracking-tight text-white flex items-center gap-2">
+                        RADHA GTM <span class="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20">Follow-up Engine</span>
+                    </span>
+                    <span class="text-xs text-slate-400 block -mt-1">5-Touch Strategic Cadence • JIT Dynamic Copy</span>
+                </div>
+            </div>
+
+            <div class="flex items-center space-x-4 text-xs">
+                <a href="/" class="px-3 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 border border-slate-700/60 transition flex items-center gap-1.5">
+                    <span>⬅</span> Main Dashboard
+                </a>
+                <button onclick="triggerCadenceCheck()" id="triggerBtn" class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-semibold shadow-md shadow-blue-600/20 transition flex items-center gap-1.5">
+                    <span>⚡</span> Run Cadence Check
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Content Container -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-6 py-8 space-y-8">
+
+        <!-- Top Metrics Row -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="glass p-5 rounded-2xl space-y-1">
+                <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">In Active Sequence</span>
+                <div class="text-3xl font-extrabold text-white flex items-center justify-between">
+                    <span id="metricActiveSequences">0</span>
+                    <span class="text-xl">📨</span>
+                </div>
+                <span class="text-[11px] text-slate-400 block">Leads receiving scheduled follow-ups</span>
+            </div>
+
+            <div class="glass p-5 rounded-2xl space-y-1">
+                <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Next Follow-Up Due</span>
+                <div class="text-3xl font-extrabold text-amber-400 flex items-center justify-between">
+                    <span id="metricNextDue">Calculating...</span>
+                    <span class="text-xl">⏳</span>
+                </div>
+                <span class="text-[11px] text-slate-400 block">Based on 48h spacing after Touch 1</span>
+            </div>
+
+            <div class="glass p-5 rounded-2xl space-y-1">
+                <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Total Follow-ups Sent</span>
+                <div class="text-3xl font-extrabold text-emerald-400 flex items-center justify-between">
+                    <span id="metricFollowupsSent">0</span>
+                    <span class="text-xl">✅</span>
+                </div>
+                <span class="text-[11px] text-slate-400 block">Dispatched via rotating inboxes</span>
+            </div>
+
+            <div class="glass p-5 rounded-2xl space-y-1">
+                <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Replied / Converted</span>
+                <div class="text-3xl font-extrabold text-blue-400 flex items-center justify-between">
+                    <span id="metricReplied">0</span>
+                    <span class="text-xl">🔥</span>
+                </div>
+                <span class="text-[11px] text-slate-400 block">Sequences halted immediately</span>
+            </div>
+        </div>
+
+        <!-- 5-Touch Strategic Cadence Architecture (Roadmap) -->
+        <div class="glass rounded-3xl p-6 sm:p-8 space-y-6">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h2 class="text-xl font-extrabold text-white flex items-center gap-2">
+                        <span>🗓️</span> 5-Touch Strategic Cadence Architecture
+                    </h2>
+                    <p class="text-xs sm:text-sm text-slate-400 mt-1">
+                        15-Day Just-In-Time sequence. Zero spam: if a prospect replies at ANY point, all subsequent follow-ups are cancelled instantly.
+                    </p>
+                </div>
+                <span class="text-xs px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-semibold hidden md:inline-block">
+                    Autonomous JIT Generation
+                </span>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-5 gap-4">
+                <!-- Touch 1 -->
+                <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-2 hover:border-blue-500/50 transition">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-blue-400 uppercase tracking-wider">Touch 1 • Day 1</span>
+                        <span class="text-[10px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-300 font-mono">Hook</span>
+                    </div>
+                    <div class="font-bold text-sm text-white">The Peer Question</div>
+                    <p class="text-xs text-slate-400 leading-relaxed">
+                        Asks about after-hours dry-out call routing. Zero pitch, 0 links, low-friction CTA ("Worth a quick look?").
+                    </p>
+                </div>
+
+                <!-- Touch 2 -->
+                <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-2 hover:border-amber-500/50 transition">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-amber-400 uppercase tracking-wider">Touch 2 • Day 3</span>
+                        <span class="text-[10px] px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 font-mono">+2 Days</span>
+                    </div>
+                    <div class="font-bold text-sm text-white">The Specific Leak</div>
+                    <p class="text-xs text-slate-400 leading-relaxed">
+                        Highlights the 60-second homeowner drop-off window when emergency calls roll to voicemail.
+                    </p>
+                </div>
+
+                <!-- Touch 3 -->
+                <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-2 hover:border-indigo-500/50 transition">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-indigo-400 uppercase tracking-wider">Touch 3 • Day 7</span>
+                        <span class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 font-mono">+4 Days</span>
+                    </div>
+                    <div class="font-bold text-sm text-white">Local Social Proof</div>
+                    <p class="text-xs text-slate-400 leading-relaxed">
+                        Mentions local independent peers in their city shifting to instant text-back intake.
+                    </p>
+                </div>
+
+                <!-- Touch 4 -->
+                <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-2 hover:border-purple-500/50 transition">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-purple-400 uppercase tracking-wider">Touch 4 • Day 11</span>
+                        <span class="text-[10px] px-2 py-0.5 rounded bg-purple-500/10 text-purple-300 font-mono">+4 Days</span>
+                    </div>
+                    <div class="font-bold text-sm text-white">Helpful Value-First Hook</div>
+                    <p class="text-xs text-slate-400 leading-relaxed">
+                        Shares a concise practical insight behind their existing phone line to earn a genuine reply without pushing calls or links.
+                    </p>
+                </div>
+
+                <!-- Touch 5 -->
+                <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-4 space-y-2 hover:border-slate-700 transition">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-bold text-slate-400 uppercase tracking-wider">Touch 5 • Day 15</span>
+                        <span class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">+4 Days</span>
+                    </div>
+                    <div class="font-bold text-sm text-white">Clean Breakup</div>
+                    <p class="text-xs text-slate-400 leading-relaxed">
+                        Polite closing of the loop. Leaves the door open, zero guilt, permanently archives if no response.
+                    </p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Sender Inbox Health Monitor -->
+        <div class="glass rounded-3xl p-6 space-y-4">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h3 class="text-base font-bold text-white flex items-center gap-2">
+                        <span>🛡️</span> Sender Inbox Health (Gmail Pool)
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-0.5">
+                        Live SMTP/IMAP status across connected Gmail accounts. Degraded inboxes pause automatically and alert here &amp; Telegram.
+                    </p>
+                </div>
+            </div>
+            <div id="inboxHealthGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div class="text-slate-500">Loading inbox health...</div>
+            </div>
+        </div>
+
+        <!-- Live Prospect Replies & Autonomous Actions -->
+        <div class="glass rounded-3xl p-6 sm:p-8 space-y-5">
+            <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div>
+                    <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                        <span>💬</span> Live Prospect Replies &amp; Autonomous Closing Actions
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-0.5">
+                        Real-world prospect responses captured from Gmail IMAP, AI replies dispatched, and autonomous micro-tasks/attachments sent.
+                    </p>
+                </div>
+                <span class="text-xs px-3 py-1 rounded-full bg-blue-500/10 text-blue-300 border border-blue-500/20 font-semibold">
+                    Auto-Synced Every 150s
+                </span>
+            </div>
+            <div id="repliesFeedContainer" class="space-y-3">
+                <div class="py-6 text-center text-slate-500 text-xs">
+                    Loading live conversation feed...
+                </div>
+            </div>
+        </div>
+
+        <!-- Active Leads Follow-up Queue Table -->
+        <div class="glass rounded-3xl p-6 sm:p-8 space-y-6">
+            <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                <div>
+                    <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                        <span>📋</span> Leads Currently in Follow-up Cadence
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-0.5">
+                        Real-time tracking of every prospect, current sequence position, and due dates.
+                    </p>
+                </div>
+                <div class="flex items-center space-x-2">
+                    <span class="text-xs text-slate-400">Auto-refreshing live</span>
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                </div>
+            </div>
+
+            <!-- Table -->
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs text-slate-300">
+                    <thead class="bg-slate-900/80 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
+                        <tr>
+                            <th class="py-3 px-4">Contractor / Company</th>
+                            <th class="py-3 px-4">Decision Maker / Email</th>
+                            <th class="py-3 px-4">Assigned Inbox</th>
+                            <th class="py-3 px-4">Last Touch Sent</th>
+                            <th class="py-3 px-4">Next Due Step</th>
+                            <th class="py-3 px-4 text-right">Sequence Details</th>
+                        </tr>
+                    </thead>
+                    <tbody id="followupsTableBody" class="divide-y divide-slate-800/60 font-mono">
+                        <tr>
+                            <td colspan="6" class="py-8 text-center text-slate-500 font-sans">
+                                Loading active sequence pipeline...
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- Modal for Previewing Lead Email Sequence -->
+    <div id="previewModal" class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm hidden items-center justify-center p-4">
+        <div class="glass max-w-2xl w-full rounded-3xl p-6 sm:p-8 space-y-6 border border-slate-700 max-h-[90vh] overflow-y-auto">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-4">
+                <div>
+                    <h3 id="modalCompanyName" class="text-lg font-bold text-white">Contractor Sequence</h3>
+                    <span id="modalLeadDetails" class="text-xs text-slate-400 font-mono"></span>
+                </div>
+                <button onclick="closeModal()" class="text-slate-400 hover:text-white text-xl p-1 rounded-lg hover:bg-slate-800">
+                    ✕
+                </button>
+            </div>
+
+            <!-- Sequence Steps Container -->
+            <div id="modalSequenceContainer" class="space-y-4">
+                <!-- Dynamically populated -->
+            </div>
+
+            <div class="border-t border-slate-800 pt-4 flex justify-end">
+                <button onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold">
+                    Close Preview
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- JavaScript Data Loading & Interaction -->
+    <script>
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        async function fetchFollowupsData() {
+            try {
+                const res = await fetch('/api/followups');
+                const data = await res.json();
+                renderInboxHealth(data);
+                renderReplies(data);
+                renderTable(data);
+                renderMetrics(data);
+            } catch (err) {
+                console.error("Failed to fetch followups:", err);
+            }
+        }
+
+        function renderInboxHealth(data) {
+            const container = document.getElementById('inboxHealthGrid');
+            const inboxes = data.inboxes || [];
+            if (!container) return;
+
+            if (inboxes.length === 0) {
+                container.innerHTML = `<div class="text-slate-500">No active sender inboxes configured.</div>`;
+                return;
+            }
+
+            container.innerHTML = inboxes.map(acc => {
+                const healthy = (acc.health_status || 'healthy') === 'healthy';
+                const borderClass = healthy ? 'border-emerald-500/30 bg-emerald-950/15' : 'border-rose-500/40 bg-rose-950/25';
+                const statusBadge = healthy
+                    ? `<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold text-[10px]">HEALTHY</span>`
+                    : `<span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 font-semibold text-[10px]">NEEDS ATTENTION</span>`;
+                const warmupLabel = acc.is_warmup_enabled ? 'P2P Warmup ON' : 'Aged / Direct Send';
+                const errLine = (!healthy && acc.last_error_message)
+                    ? `<div class="text-[11px] text-rose-300 mt-1 break-words">${escapeHtml(acc.last_error_message)}</div>`
+                    : '';
+
+                return `
+                    <div class="rounded-2xl border p-3.5 space-y-1.5 ${borderClass}">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-mono text-white font-semibold truncate">${escapeHtml(acc.email)}</span>
+                            ${statusBadge}
+                        </div>
+                        <div class="text-[11px] text-slate-400">${escapeHtml(warmupLabel)}</div>
+                        ${errLine}
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function renderReplies(data) {
+            const container = document.getElementById('repliesFeedContainer');
+            const replies = data.replies || [];
+            if (!container) return;
+
+            if (replies.length === 0) {
+                container.innerHTML = `
+                    <div class="py-6 text-center text-slate-400 text-xs bg-slate-900/50 rounded-2xl border border-slate-800/80">
+                        No prospect replies logged yet. When a prospect replies to any Gmail account, IMAP Poller captures it within ~2.5 minutes and logs the reply, autonomous actions, and AI response right here.
+                    </div>
+                `;
+                return;
+            }
+
+            container.innerHTML = replies.map(r => {
+                const statusColors = {
+                    'meeting_booked': 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
+                    'hot_deal_in_progress': 'bg-amber-500/20 text-amber-300 border-amber-500/30',
+                    'replied': 'bg-blue-500/20 text-blue-300 border-blue-500/30',
+                };
+                const badgeCls = statusColors[r.lead_status] || 'bg-slate-800 text-slate-300 border-slate-700';
+                const actionsHtml = r.action_taken
+                    ? `<span class="px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 text-[10px] font-mono">Actions: ${escapeHtml(r.action_taken)}</span>`
+                    : '';
+
+                return `
+                    <div class="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <span class="font-bold text-sm text-white">${escapeHtml(r.company_name)}</span>
+                                <span class="text-xs text-slate-400 ml-2 font-mono">${escapeHtml(r.email)}</span>
+                                <span class="text-[11px] text-slate-500 ml-2">via ${escapeHtml(r.assigned_inbox || 'Gmail')}</span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                ${actionsHtml}
+                                <span class="px-2 py-0.5 rounded border text-[10px] uppercase font-bold ${badgeCls}">${escapeHtml(r.lead_status || 'replied')}</span>
+                                <span class="text-[11px] text-slate-400 font-mono">${escapeHtml(r.sent_at_local || '')}</span>
+                                <button onclick="previewSequence(${Number(r.lead_id)})" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 border border-slate-700 text-[11px] font-medium transition">
+                                    Thread ➔
+                                </button>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                            <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-1">
+                                <div class="text-[10px] uppercase tracking-wider text-amber-400 font-bold">Prospect Replied</div>
+                                <div class="text-slate-300 whitespace-pre-wrap leading-relaxed">${escapeHtml(r.reply_snippet || 'No snippet recorded')}</div>
+                            </div>
+                            <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-1">
+                                <div class="text-[10px] uppercase tracking-wider text-emerald-400 font-bold">Autonomous AI Response Dispatched</div>
+                                <div class="text-slate-300 whitespace-pre-wrap leading-relaxed">${escapeHtml(r.ai_reply || 'Queued / manual alert only')}</div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function renderMetrics(data) {
+            const leads = data.leads || [];
+            document.getElementById('metricActiveSequences').innerText = leads.length;
+            document.getElementById('metricFollowupsSent').innerText = data.total_followups_sent || 0;
+            document.getElementById('metricReplied').innerText = data.total_replied || 0;
+
+            const dueCount = leads.filter(l => l.is_due_now).length;
+            if (dueCount > 0) {
+                document.getElementById('metricNextDue').innerText = `${dueCount} Due Today!`;
+            } else if (leads.length > 0) {
+                document.getElementById('metricNextDue').innerText = "Tomorrow";
+            } else {
+                document.getElementById('metricNextDue').innerText = "Up to date";
+            }
+        }
+
+        function renderTable(data) {
+            const tbody = document.getElementById('followupsTableBody');
+            const leads = data.leads || [];
+
+            if (leads.length === 0) {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="6" class="py-8 text-center text-slate-500 font-sans">
+                            No active sequences yet. New leads are currently being dispatched!
+                        </td>
+                    </tr>
+                `;
+                return;
+            }
+
+            tbody.innerHTML = leads.map(l => {
+                let nextStepBadge = '';
+                if (l.is_completed) {
+                    nextStepBadge = `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 text-[10px]">Sequence Complete (5/5)</span>`;
+                } else if (l.is_due_now) {
+                    nextStepBadge = `<span class="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-bold">Touch ${Number(l.next_step)} Due Today!</span>`;
+                } else {
+                    nextStepBadge = `<span class="px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 border border-blue-500/20 text-[10px]">Touch ${Number(l.next_step)} on ${escapeHtml(l.due_date_str)}</span>`;
+                }
+
+                return `
+                    <tr class="hover:bg-slate-900/40 transition">
+                        <td class="py-3 px-4 font-sans font-bold text-white">
+                            ${escapeHtml(l.company_name)}
+                            <span class="block text-[11px] font-normal text-slate-400">${escapeHtml(l.location || 'USA')}</span>
+                        </td>
+                        <td class="py-3 px-4">
+                            <span class="text-slate-200">${escapeHtml(l.decision_maker || 'Owner')}</span>
+                            <span class="block text-[11px] text-slate-500">${escapeHtml(l.email)}</span>
+                        </td>
+                        <td class="py-3 px-4 text-slate-400 text-[11px]">
+                            ${escapeHtml(l.assigned_inbox || 'Rotating Pool')}
+                        </td>
+                        <td class="py-3 px-4">
+                            <span class="text-emerald-400 font-bold">Touch ${Number(l.current_step)}</span>
+                            <span class="block text-[11px] text-slate-500">${escapeHtml(l.last_sent_str || 'Sent')}</span>
+                        </td>
+                        <td class="py-3 px-4">
+                            ${nextStepBadge}
+                        </td>
+                        <td class="py-3 px-4 text-right font-sans">
+                            <button onclick="previewSequence(${Number(l.lead_id)})" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-400 border border-slate-700 text-[11px] font-medium transition">
+                                View 5-Touch Copy ➔
+                            </button>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        let cachedLeads = [];
+        async function previewSequence(leadId) {
+            try {
+                const res = await fetch(`/api/lead/${leadId}/sequence`);
+                const data = await res.json();
+                
+                document.getElementById('modalCompanyName').innerText = data.company_name;
+                document.getElementById('modalLeadDetails').innerText = `${data.location} • ${data.email}`;
+
+                const container = document.getElementById('modalSequenceContainer');
+                container.innerHTML = data.steps.map(s => {
+                    const statusClass = s.status === 'sent' 
+                        ? 'border-emerald-500/40 bg-emerald-950/20' 
+                        : (s.is_next ? 'border-amber-500/40 bg-amber-950/20' : 'border-slate-800 bg-slate-900/60');
+                    
+                    const badgeText = s.status === 'sent'
+                        ? `<span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold">SENT: ${s.sent_at || ''}</span>`
+                        : (s.is_next ? `<span class="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-bold">NEXT UP (Due ${s.due_date || 'Soon'})</span>` : `<span class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">SCHEDULED</span>`);
+
+                    return `
+                        <div class="border rounded-2xl p-4 space-y-2 ${statusClass}">
+                            <div class="flex items-center justify-between">
+                                <span class="text-xs font-bold text-white uppercase tracking-wider">Touch ${s.step}: ${s.name}</span>
+                                ${badgeText}
+                            </div>
+                            <div class="text-xs font-semibold text-slate-300 font-sans">Subject: <span class="text-blue-300 font-mono">${s.subject}</span></div>
+                            <pre class="text-xs text-slate-300 font-sans whitespace-pre-wrap bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 leading-relaxed">${s.body}</pre>
+                        </div>
+                    `;
+                }).join('');
+
+                const modal = document.getElementById('previewModal');
+                modal.classList.remove('hidden');
+                modal.classList.add('flex');
+            } catch (err) {
+                console.error("Failed to load sequence details:", err);
+            }
+        }
+
+        function closeModal() {
+            const modal = document.getElementById('previewModal');
+            modal.classList.remove('flex');
+            modal.classList.add('hidden');
+        }
+
+        async function triggerCadenceCheck() {
+            const btn = document.getElementById('triggerBtn');
+            btn.innerText = "Checking...";
+            btn.disabled = true;
+            try {
+                await fetch('/api/run-cadence', { method: 'POST' });
+                await fetchFollowupsData();
+            } catch (err) {
+                console.error(err);
+            } finally {
+                btn.innerText = "⚡ Run Cadence Check";
+                btn.disabled = false;
+            }
+        }
+
+        // Auto-load on page ready and refresh every 15 seconds
+        fetchFollowupsData();
+        setInterval(fetchFollowupsData, 15000);
+    </script>
+</body>
+</html>
+

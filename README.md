@@ -1,0 +1,159 @@
+# ⚡ OutboundOS: Open-Source Autonomous Cold Outreach & Deliverability OS
+
+**The $0/month, self-hosted alternative to Instantly ($97/mo), Smartlead ($94/mo), and Lemlist ($149/mo).**
+
+Built with Python, FastAPI, and SQLite (WAL mode). Clone it, paste your free LLM API key right inside the chat UI, connect 1 to 100+ email domains (Namecheap, Gmail/Google Workspace, Outlook, Zoho, or custom SMTP), agree on your ideal target customer in plain English, and let OutboundOS run **24/7** on your laptop or an **Oracle Cloud Always Free 24 GB RAM VPS**.
+
+---
+
+## 📸 Workspace Preview
+
+| Antigravity-Style Targeting Chat (`/chat`) | Bulk Connect 1–100+ Domains & Warmup Math |
+|---|---|
+| ![OutboundOS Targeting Chat](static/screenshots/chat-workspace.png) | ![Bulk Domain Onboarding](static/screenshots/connect-domains.png) |
+
+---
+
+## 🔥 What Just Dropped
+
+- **💬 Antigravity-Style Targeting Workspace (`/chat` & `python chat.py`):**
+  - Configure your **LLM API key** (Groq, Zhipu GLM, Google Gemini, OpenRouter, or local Ollama) directly in the UI—no manual file editing required.
+  - Talk to the **AI Targeting Strategist** like ChatGPT/Claude: start vague (*"plumbers"* or *"SaaS"*), let the agent push back, refine niche/location/decision-maker together, and confirm in plain English (*"looks good, start targeting"*) to launch immediately.
+- **🌐 1 to 100+ Bulk Domain Onboarding:**
+  - Paste `email,password` / `email:password` lines or upload a `.csv` directly in `/chat` (or paste them straight into the conversation).
+  - Auto-detects SMTP settings for **Namecheap PrivateEmail** (`mail.privateemail.com:587`), **Gmail / Google Workspace**, **Outlook / M365**, and **Zoho**.
+- **🔥 Transparent 28-Day / 14-Day Warmup & Pool Math:**
+  - Choose **28-Day New Domain Ramp**, **14-Day Aged Domain Ramp**, or **No Warmup (Ready Now)** with a **30–35 cold emails/day** max graduated limit per inbox.
+  - Built-in **Pool Capacity Calculator** (`GET /api/accounts/warmup-math`) gives honest peer-to-peer warmup numbers for small pools (e.g., 2 accounts = ~3 peer emails/inbox/day) up to 100+ domains (3,000–3,500 cold emails/day).
+- **☁️ 24/7 Cloud VPS & Oracle Always Free (24 GB RAM) Ready:**
+  - Includes `deploy/install_vps.sh` (`systemd` auto-restart daemon) and multi-arch `Dockerfile` / `docker-compose.yml` for ARM64 & x86_64.
+
+---
+
+## 🆚 OutboundOS vs. Paid Cold Email SaaS
+
+| Capability | Paid SaaS ($97–$149/mo) | **OutboundOS ($0/mo)** |
+|---|---|---|
+| Multi-Inbox Rotation (1–100+ domains) | Paid per seat/tier | **Unlimited** (`core/account_pool.py`) |
+| Peer-to-Peer Warmup + Spam Rescue + Starring | Extra add-on fees | **Built-in ($0)** (`core/peer_warmup_engine.py`) |
+| DNS MX + RFC 7505 Null MX Bounce Shield | Separate verification tool | **Built-in** (`core/lead_replenisher.py`, `core/safe_mailer.py`) |
+| 2.5-Min IMAP Reply Listener & AI Closer | Manual inbox or expensive AI tier | **Built-in** (`core/imap_poller.py`, `core/reply_agent.py`) |
+| Timezone & Industry Peak Windows | Basic schedule | **30+ industry peak windows** (`core/timezone_helper.py`) |
+| Self-Healing HealthGate & Cooldowns | Manual unpausing | **Autonomous 24h warmup rest & auto-resume** |
+
+---
+
+## 🌟 Architecture
+
+```mermaid
+flowchart TD
+    Chat["/chat UI & python chat.py<br/>(API Keys, 1-100+ Domains, ICP Chat)"] --> LeadGen["Lead Discovery & Verification<br/>(DuckDuckGo + DNS MX / Null MX Filter)"]
+    LeadGen --> Pool["Multi-Inbox Pool & HealthGate<br/>(14d/28d Ramp, 30-35/day Max, 24h Cooldown)"]
+    Pool --> Mailer["Paced SMTP Dispatcher<br/>(Round-Robin, 4m/Inbox Cooldown, Jitter)"]
+    Mailer --> Scheduler["24/7 Autonomous Scheduler<br/>(Timezone Peak Windows & Boot Catch-Up)"]
+    Scheduler --> IMAP["2.5-Min IMAP Poller<br/>(Stop-On-Reply & Spam Rescue + Starring)"]
+    IMAP --> Closer["AI Inbound Closer<br/>(Objection Handling & Cal.com/Calendly Booking)"]
+    Scheduler --> Warmup["$0 P2P Warmup Mesh<br/>(Auto-Read, Auto-Star, Priority New-Inbox Replies)"]
+```
+
+### Core Subsystems (Every Feature Verified in Code)
+1. **Pre-Flight Zero-Bounce & RFC 7505 Null MX Shield (`core/lead_replenisher.py`, `core/safe_mailer.py`):** Verifies live DNS MX records and rejects Null MX (`.`) and invalid hosts before queuing; hard bounces are permanently added to `suppression_list`.
+2. **Multi-Inbox Pool & Autonomous HealthGate (`core/account_pool.py`):**
+   - **28-Day New Domain Ramp:** Days 1–7: `0` cold (pure warmup) → Days 8–14: `12/day` → Days 15–21: `22/day` → Days 22–28+: `30–35/day`.
+   - **14-Day Aged Domain Ramp:** Days 1–3: `10/day` → Days 4–7: `20/day` → Days 8–10: `26/day` → Days 11–14+: `30–35/day`.
+   - **No Warmup:** Immediate `30–35/day`.
+   - **Self-Healing:** Critical bounce/block thresholds move an inbox into a 24-hour peer warmup rest (`cooldown_until`) and automatically restore it to active cold sending once the timer elapses.
+3. **$0 Peer-to-Peer Warmup Engine (`core/peer_warmup_engine.py`, `core/imap_poller.py`):** Sends natural spintax threads across your pool, rescues misplaced peer emails from `[Gmail]/Spam` back to `INBOX`, marks them Read (`\Seen`), Stars them (`\Flagged`), and guarantees replies for new Days 1–7 inboxes.
+4. **2.5-Minute IMAP Listener & AI Closer (`core/imap_poller.py`, `core/reply_agent.py`):** Cancels follow-ups immediately on reply, classifies intent, handles objections, and pitches your `CALCOM_LINK`.
+5. **Real-Time Alerts (`core/notifier.py`):** Pushes digests, reply alerts, and system wake notices to **Telegram**, **Discord**, **ntfy.sh**, or **Email**, separating autonomous self-healing from true credential alerts.
+6. **SecondBrainOS Feedback Loop (`core/feedback_loop.py`) & 24/7 Keep-Alive (`core/power_manager.py`):** Evolves copy insights every 20h and prevents Windows Modern Standby sleep when running locally on AC power.
+
+---
+
+## 🚀 Quick Start (60 Seconds)
+
+### 1. Clone & Start
+```bash
+git clone https://github.com/ansh1325/OutboundOS.git
+cd OutboundOS
+python -m venv .venv
+source .venv/bin/activate  # On Windows: .\.venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env
+python -m uvicorn app:app --host 0.0.0.0 --port 8000
+```
+
+### 2. Open the Antigravity-Style Chat Workspace
+* Open **`http://localhost:8000/chat`** in your browser:
+  1. Click **🧠 API Key** in the top bar → pick your provider (**Groq**, **GLM**, **Gemini**, **OpenRouter**, or **Ollama**) and paste your key.
+  2. Click **🌐 Connect Domains** → paste 1 to 100+ `email,password` lines (or upload `.csv`), pick **28-day**, **14-day**, or **0-day** warmup, and set max send limit (**30–35/day**).
+  3. Chat with the **Targeting Strategist** until you both agree on your target customer, then confirm in plain English (*"go ahead"*) to start targeting.
+* **Dashboard & Pipeline:** `http://localhost:8000` and `http://localhost:8000/followups`
+* **Terminal CLI Chat (No Browser Needed):**
+  ```bash
+  python chat.py
+  ```
+
+---
+
+## ☁️ Run 24/7 Without Your Laptop (Oracle Cloud 24 GB Free Tier / Linux VPS)
+
+OutboundOS uses ~150–400 MB of RAM and runs cleanly on **Oracle Cloud Ampere A1 (ARM64, 24 GB Free RAM)** and **x86_64** Ubuntu/Debian servers.
+
+### Option 1: One-Command `systemd` Service (Recommended)
+```bash
+git clone https://github.com/ansh1325/OutboundOS.git
+cd OutboundOS
+bash deploy/install_vps.sh
+```
+Registers `outboundos.service` with `Restart=always` so it survives reboots and runs 24/7.
+
+### Option 2: Docker Compose
+```bash
+cp .env.example .env
+docker compose up -d --build
+```
+> **Cloud Port Note:** OutboundOS sends via SMTP ports **`587` (STARTTLS)** / **`465` (SSL)** and listens on IMAP **`993`**. Ensure your VPS firewall/Security List allows outbound `587`, `465`, and `993` (and inbound `8000` for `/chat` and `/`).
+
+---
+
+## 📂 Project Structure
+
+```
+├── app.py                      # FastAPI server, /chat, dashboard & REST APIs
+├── chat.py                     # Interactive Terminal CLI Targeting Strategist
+├── config.py                   # Pydantic environment configuration
+├── database.py                 # SQLite local CRM database (WAL mode)
+├── requirements.txt            # Python dependencies
+├── .env.example                # Environment configuration template
+├── Dockerfile                  # Multi-arch container (ARM64 + x86_64)
+├── docker-compose.yml          # Persistent 24/7 Docker setup
+├── deploy/
+│   └── install_vps.sh          # One-command Ubuntu/Oracle Cloud systemd installer
+├── templates/
+│   ├── chat.html               # ChatGPT-style /chat UI + API Key & Domain Modals
+│   ├── dashboard.html          # Mission Control Dashboard
+│   └── followups.html          # Active 5-touch sequences & replies view
+├── core/
+│   ├── targeting_chat.py       # Conversational ICP strategist & chat launcher
+│   ├── domain_onboarder.py     # Bulk 1-100+ domain importer, warmup math & .env setup
+│   ├── account_pool.py         # Multi-inbox rotation, 14d/28d ramp & HealthGate
+│   ├── auto_scheduler.py       # 24/7 autonomous daemon & boot catch-up
+│   ├── safe_mailer.py          # SMTP dispatcher, pacing & bounce suppression
+│   ├── imap_poller.py          # 2.5-min inbox listener, spam rescue & auto-starring
+│   ├── peer_warmup_engine.py   # $0 P2P warmup mesh & deliverability sweeper
+│   ├── reply_agent.py          # AI inbound sentiment & objection closer
+│   ├── lead_replenisher.py     # Lead scraper & DNS MX / Null MX validator
+│   ├── timezone_helper.py      # Prospect timezone & 30+ industry peak windows
+│   ├── feedback_loop.py        # SecondBrainOS self-improvement loop
+│   ├── power_manager.py        # Windows Modern Standby keep-alive (no-op on Linux)
+│   ├── clean_copywriter.py     # Dynamic plain-text sequence generator
+│   └── notifier.py             # Telegram, Discord, ntfy.sh & Email alerts
+└── scrapers/
+    └── lead_discovery.py       # DuckDuckGo & OpenStreetMap lead discovery
+```
+
+---
+
+## 🛡️ License
+MIT License. Built for developers, technical founders, and agency operators who refuse to pay $100+/month for cold email infrastructure.

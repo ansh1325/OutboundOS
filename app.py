@@ -1,0 +1,872 @@
+import os
+import asyncio
+from pathlib import Path
+from fastapi import FastAPI, Request, HTTPException, UploadFile, File, Form
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from pydantic import BaseModel
+from typing import Optional, Dict, Any
+from datetime import datetime, timedelta, timezone
+
+from config import settings
+from database import (
+    init_db, get_connection, get_campaign_leads,
+    get_lead_details, update_lead_status, add_email_account, get_all_email_accounts
+)
+from core.orchestrator import gtm_orchestrator
+from core.feedback_loop import optimize_campaign_learning
+from core.safe_mailer import safe_mailer
+from core.sequence_manager import sequence_manager
+from core.reply_agent import reply_agent
+from core.account_pool import account_pool
+from core.imap_poller import imap_poller
+from core.clean_copywriter import generate_safe_sequence
+
+app = FastAPI(title=settings.APP_NAME)
+
+# Optionally mount local client delivery module if present
+try:
+    from service_delivery.emergency_intake_app import intake_page, submit_intake, twilio_voice_webhook
+    app.add_api_route("/intake/{client_slug}", intake_page, methods=["GET"], response_class=HTMLResponse)
+    app.add_api_route("/api/intake/submit/{client_slug}", submit_intake, methods=["POST"])
+    app.add_api_route("/webhook/twilio/voice/{client_slug}", twilio_voice_webhook, methods=["POST"])
+except ImportError:
+    pass
+
+BASE_DIR = Path(__file__).resolve().parent
+TEMPLATES_DIR = BASE_DIR / "templates"
+
+class LaunchCampaignRequest(BaseModel):
+    offer: str
+    icp: str
+    location: Optional[str] = ""
+    limit: Optional[int] = 3
+    auto_send: Optional[bool] = False
+
+class UpdateStatusRequest(BaseModel):
+    lead_id: int
+    status: str
+    deal_value: Optional[float] = 0.0
+
+class TestAnglesRequest(BaseModel):
+    company_name: str
+    website: str
+    offer: str
+    detected_pain: str
+    decision_maker: Optional[str] = None
+    icp: Optional[str] = None
+    angle: Optional[str] = "friction"
+
+class HandleReplyRequest(BaseModel):
+    lead_id: int
+    reply_text: str
+
+class SendEmailRequest(BaseModel):
+    lead_id: int
+    step: int = 1
+
+class AddAccountRequest(BaseModel):
+    email: str
+    smtp_user: str
+    smtp_password: str
+    smtp_host: Optional[str] = "smtp.gmail.com"
+    smtp_port: Optional[int] = 587
+    display_name: Optional[str] = "Growth Partner"
+    is_warmup: Optional[int] = 1
+    daily_limit: Optional[int] = 30
+
+class BulkAddAccountsRequest(BaseModel):
+    accounts: list[AddAccountRequest]
+
+class ChatMessageRequest(BaseModel):
+    session_id: Optional[str] = None
+    message: str
+
+class LLMSetupRequest(BaseModel):
+    provider: str = "groq"
+    api_key: str = ""
+    cal_link: Optional[str] = None
+
+class BulkTextImportRequest(BaseModel):
+    raw_text: str
+    provider: str = "auto"
+    warmup_days: int = 28
+    max_daily_limit: int = 35
+    display_name: str = "Growth Team"
+
+from core.auto_scheduler import auto_scheduler
+from core.notifier import notifier
+
+@app.on_event("startup")
+async def on_startup():
+    from core.power_manager import enable_always_on
+    enable_always_on()
+    init_db()
+    auto_scheduler.start()
+    try:
+        await notifier.send_startup_alert("System Startup / Watchdog Online")
+    except Exception as e:
+        print(f"[Startup] Startup alert notice: {e}")
+
+@app.on_event("shutdown")
+def on_shutdown():
+    from core.power_manager import disable_always_on
+    disable_always_on()
+    auto_scheduler.stop()
+
+@app.get("/api/scheduler/status")
+async def get_scheduler_status():
+    """Returns live status of the 24-hour autonomous background scheduler."""
+    return auto_scheduler.get_status()
+
+@app.post("/api/scheduler/trigger")
+async def trigger_scheduler_cycle():
+    """Manually triggers the outreach cycle immediately in background."""
+    asyncio.create_task(auto_scheduler.trigger_cycle_now(trigger_source="manual_override"))
+    return {"success": True, "message": "Autonomous outreach cadence triggered in background"}
+
+@app.post("/api/warmup/trigger")
+async def trigger_peer_warmup():
+    """Manually triggers an internal peer warmup round across connected accounts."""
+    from core.peer_warmup_engine import peer_warmup_engine
+    res = await peer_warmup_engine.execute_p2p_warmup_round()
+    return {"success": True, "result": res}
+
+@app.get("/api/kill-switch")
+async def get_kill_switch():
+    """Returns status of the Emergency Outbound Kill Switch."""
+    from database import get_kill_switch_status
+    return {"kill_switch_active": get_kill_switch_status()}
+
+@app.post("/api/kill-switch")
+async def toggle_kill_switch(req: dict):
+    """Activates or deactivates the Emergency Kill Switch (Halts all outbound sending instantly)."""
+    from database import set_kill_switch
+    is_active = bool(req.get("active", True))
+    set_kill_switch(is_active)
+    return {"success": True, "kill_switch_active": is_active}
+
+@app.get("/api/suppression-list")
+async def get_suppression_list():
+    """Returns permanent suppression list records."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, email, reason, created_at FROM suppression_list ORDER BY id DESC LIMIT 100")
+    records = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return {"suppression_list": records}
+
+@app.get("/api/notifications")
+async def get_system_notifications():
+    """Returns system notifications and hot lead alerts."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS system_notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        status TEXT DEFAULT 'unread',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    cursor.execute("SELECT * FROM system_notifications ORDER BY id DESC LIMIT 50")
+    notifs = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return {"notifications": notifs}
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    dashboard_file = TEMPLATES_DIR / "dashboard.html"
+    if not dashboard_file.exists():
+        raise HTTPException(status_code=404, detail="Dashboard template not found")
+    return HTMLResponse(content=dashboard_file.read_text(encoding="utf-8"))
+
+@app.get("/chat", response_class=HTMLResponse)
+async def chat_ui():
+    chat_file = TEMPLATES_DIR / "chat.html"
+    if not chat_file.exists():
+        raise HTTPException(status_code=404, detail="Chat template not found")
+    return HTMLResponse(content=chat_file.read_text(encoding="utf-8"))
+
+@app.post("/api/chat/session")
+async def create_chat_session():
+    from core.targeting_chat import targeting_chat
+    session = targeting_chat.create_session()
+    return {
+        "session_id": session["session_id"],
+        "messages": session["messages"],
+        "draft_plan": session["draft_plan"],
+    }
+
+@app.post("/api/chat/message")
+async def send_chat_message(req: ChatMessageRequest):
+    from core.targeting_chat import targeting_chat
+    return await targeting_chat.process_message(
+        session_id=req.session_id,
+        user_message=req.message,
+        launch_background=True,
+    )
+
+@app.get("/api/setup/llm")
+async def get_llm_setup():
+    from core.domain_onboarder import get_llm_config_status
+    return get_llm_config_status()
+
+@app.post("/api/setup/llm")
+async def save_llm_setup(req: LLMSetupRequest):
+    from core.domain_onboarder import save_llm_config
+    return save_llm_config(provider=req.provider, api_key=req.api_key, cal_link=req.cal_link)
+
+@app.post("/api/accounts/bulk-import")
+async def bulk_import_accounts_text(req: BulkTextImportRequest):
+    from core.domain_onboarder import bulk_import_accounts_from_text
+    return bulk_import_accounts_from_text(
+        raw_text=req.raw_text,
+        provider=req.provider,
+        warmup_days=req.warmup_days,
+        max_daily_limit=req.max_daily_limit,
+        display_name=req.display_name,
+    )
+
+@app.get("/api/accounts/warmup-math")
+async def get_warmup_math(count: Optional[int] = None):
+    from core.domain_onboarder import get_pool_warmup_math
+    return get_pool_warmup_math(count)
+
+@app.get("/audit/{slug}", response_class=HTMLResponse)
+async def view_audit_funnel(slug: str):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT html_content, visits FROM funnels WHERE slug = ?", (slug,))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Page not found")
+    
+    visits = row["visits"] + 1
+    cursor.execute("UPDATE funnels SET visits = ? WHERE slug = ?", (visits, slug))
+    conn.commit()
+    conn.close()
+    return HTMLResponse(content=row["html_content"])
+
+@app.post("/api/launch-campaign")
+async def launch_campaign(req: LaunchCampaignRequest):
+    try:
+        result = await gtm_orchestrator.run_pipeline(
+            offer=req.offer,
+            icp=req.icp,
+            location=req.location or "Austin, TX",
+            lead_limit=req.limit or 3,
+            auto_send_first_email=req.auto_send or False
+        )
+        return {
+            "success": True,
+            "campaign_id": result["campaign_id"],
+            "leads_processed": result["leads_processed"]
+        }
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
+
+@app.get("/api/pool-stats")
+async def get_pool_stats():
+    """Returns multi-account pool capacity and usage statistics."""
+    return account_pool.get_pool_summary()
+
+@app.post("/api/accounts")
+async def add_account(req: AddAccountRequest):
+    """Adds a new Gmail or Outlook account to the rotation pool."""
+    acc_id = add_email_account(
+        email=req.email,
+        smtp_user=req.smtp_user,
+        smtp_pass=req.smtp_password,
+        smtp_host=req.smtp_host or "smtp.gmail.com",
+        smtp_port=req.smtp_port or 587,
+        name=req.display_name or "Growth Partner",
+        is_warmup=req.is_warmup if req.is_warmup is not None else 1,
+        daily_limit=req.daily_limit or 30
+    )
+    from core.auto_scheduler import auto_scheduler
+    auto_scheduler.request_early_cycle("account_pool_updated")
+    return {"success": True, "account_id": acc_id}
+
+@app.post("/api/accounts/bulk")
+async def bulk_add_accounts(req: BulkAddAccountsRequest):
+    """Bulk imports multiple email accounts (supports 20, 50, 100+ accounts dynamically)."""
+    added_ids = []
+    for acc in req.accounts:
+        acc_id = add_email_account(
+            email=acc.email,
+            smtp_user=acc.smtp_user,
+            smtp_pass=acc.smtp_password,
+            smtp_host=acc.smtp_host or "smtp.gmail.com",
+            smtp_port=acc.smtp_port or 587,
+            name=acc.display_name or "Growth Partner",
+            is_warmup=acc.is_warmup if acc.is_warmup is not None else 1,
+            daily_limit=acc.daily_limit or 30
+        )
+        added_ids.append(acc_id)
+    from core.auto_scheduler import auto_scheduler
+    auto_scheduler.request_early_cycle("account_pool_updated")
+    return {"success": True, "count": len(added_ids), "account_ids": added_ids}
+
+@app.delete("/api/accounts/{account_id}")
+async def delete_account(account_id: int):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM email_accounts WHERE id = ?", (account_id,))
+    conn.commit()
+    conn.close()
+    return {"success": True}
+
+@app.post("/api/accounts/{account_id}/resume")
+async def resume_account(account_id: int):
+    """Restores a paused account back to active status and resets its 7-day health window."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    UPDATE email_accounts
+    SET status = 'active',
+        health_status = 'healthy',
+        last_error_message = NULL,
+        health_reset_at = CURRENT_TIMESTAMP
+    WHERE id = ?
+    """, (account_id,))
+    conn.commit()
+    conn.close()
+    from core.auto_scheduler import auto_scheduler
+    auto_scheduler.request_early_cycle("account_resumed")
+    return {"success": True, "account_id": account_id}
+
+@app.post("/api/send-email")
+async def send_email(req: SendEmailRequest):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    SELECT l.email, l.company_name, l.location, o.subject, o.body, o.id as outreach_id
+    FROM leads l
+    JOIN outreach o ON l.id = o.lead_id
+    WHERE l.id = ? AND o.sequence_step = ?
+    """, (req.lead_id, req.step))
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Email draft not found")
+
+    in_window, tz_desc = safe_mailer.is_within_business_hours(row.get("location", ""))
+    
+    res = await safe_mailer.send_plain_email(
+        to_email=row["email"],
+        subject=row["subject"],
+        body=row["body"]
+    )
+    res["prospect_time_info"] = tz_desc
+    if res.get("success"):
+        acc_id = res.get("account_id")
+        cursor.execute("UPDATE outreach SET status = 'sent', account_id = ?, sent_at = CURRENT_TIMESTAMP WHERE id = ?", 
+                       (acc_id, row["outreach_id"]))
+        cursor.execute("UPDATE leads SET status = 'contacted', assigned_account_id = COALESCE(assigned_account_id, ?) WHERE id = ?", (acc_id, req.lead_id))
+        conn.commit()
+    conn.close()
+    return res
+
+@app.post("/api/handle-reply")
+async def handle_reply(req: HandleReplyRequest):
+    res = await reply_agent.analyze_and_respond(req.lead_id, req.reply_text)
+    return {"success": True, "data": res}
+
+@app.post("/api/run-cadence")
+async def run_cadence():
+    res = await sequence_manager.run_daily_outreach_cycle()
+    return {"success": True, "result": res}
+
+@app.get("/followups", response_class=HTMLResponse)
+async def view_followups_page():
+    followups_file = TEMPLATES_DIR / "followups.html"
+    if not followups_file.exists():
+        raise HTTPException(status_code=404, detail="Followups template not found")
+    return HTMLResponse(content=followups_file.read_text(encoding="utf-8"))
+
+def _query_followups_and_replies(conn) -> Dict[str, Any]:
+    """Queries active 5-touch sequences, live prospect replies with AI actions, and inbox health."""
+    cursor = conn.cursor()
+
+    cursor.execute("""
+    SELECT l.id as lead_id, l.company_name, l.email, l.location, l.decision_maker, l.status,
+           ea.email as assigned_inbox,
+           o.sequence_step, o.sent_at, o.subject
+    FROM leads l
+    JOIN campaigns c ON l.campaign_id = c.id
+    JOIN outreach o ON l.id = o.lead_id
+    LEFT JOIN email_accounts ea ON l.assigned_account_id = ea.id
+    WHERE l.status = 'contacted'
+      AND o.status = 'sent'
+      AND COALESCE(o.is_warmup, 0) = 0
+      AND o.sequence_step BETWEEN 1 AND 5
+      AND c.status = 'active'
+    ORDER BY o.sequence_step DESC, o.sent_at DESC
+    """)
+    rows = [dict(r) for r in cursor.fetchall()]
+
+    lead_map = {}
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    cadence_wait = {2: 2, 3: 4, 4: 4, 5: 4}
+
+    for r in rows:
+        lid = r["lead_id"]
+        if lid not in lead_map:
+            lead_map[lid] = r
+
+    lead_list = []
+    for lid, lead in lead_map.items():
+        curr_step = lead["sequence_step"]
+        sent_str = lead["sent_at"] or ""
+        try:
+            sent_dt = datetime.fromisoformat(sent_str.replace("Z", "+00:00"))
+            if sent_dt.tzinfo is not None:
+                sent_dt = sent_dt.astimezone(timezone.utc).replace(tzinfo=None)
+        except Exception:
+            sent_dt = now_utc
+
+        is_completed = curr_step >= 5
+        next_step = 5 if is_completed else curr_step + 1
+        wait_days = cadence_wait.get(next_step, 3)
+        hours_elapsed = (now_utc - sent_dt).total_seconds() / 3600.0
+        is_due = (not is_completed) and (now_utc.date() - sent_dt.date()).days >= wait_days and hours_elapsed >= (wait_days * 24 - 6)
+
+        sent_local = sent_dt.replace(tzinfo=timezone.utc).astimezone()
+        due_local = sent_local + timedelta(days=wait_days)
+
+        lead_list.append({
+            "lead_id": lid,
+            "company_name": lead["company_name"],
+            "email": lead["email"],
+            "location": lead["location"],
+            "decision_maker": lead["decision_maker"],
+            "assigned_inbox": lead["assigned_inbox"],
+            "current_step": curr_step,
+            "is_completed": is_completed,
+            "last_sent_str": sent_local.strftime("%b %d, %I:%M %p"),
+            "next_step": next_step,
+            "due_date_str": "Done (5/5)" if is_completed else due_local.strftime("%b %d"),
+            "is_due_now": is_due
+        })
+
+    cursor.execute("""
+        SELECT COUNT(*) as cnt FROM outreach
+        WHERE sequence_step BETWEEN 2 AND 5
+          AND status = 'sent'
+          AND COALESCE(is_warmup, 0) = 0
+    """)
+    followups_sent = cursor.fetchone()["cnt"]
+
+    cursor.execute("SELECT COUNT(*) as cnt FROM leads WHERE status IN ('replied', 'meeting_booked', 'hot_deal_in_progress')")
+    replied = cursor.fetchone()["cnt"]
+
+    cursor.execute("""
+        SELECT l.id as lead_id, l.company_name, l.email, l.location, l.status as lead_status,
+               ea.email as assigned_inbox,
+               o.subject, o.body as ai_reply, o.reply_snippet,
+               COALESCE(o.action_taken, '') as action_taken, o.sent_at
+        FROM outreach o
+        JOIN leads l ON l.id = o.lead_id
+        LEFT JOIN email_accounts ea ON l.assigned_account_id = ea.id
+        WHERE COALESCE(o.is_warmup, 0) = 0
+          AND (o.sequence_step = 99 OR COALESCE(o.reply_snippet, '') != '')
+        ORDER BY o.sent_at DESC, o.id DESC
+        LIMIT 50
+    """)
+    replies = []
+    seen_reply_leads = set()
+    for r in cursor.fetchall():
+        item = dict(r)
+        seen_reply_leads.add(item["lead_id"])
+        sent_str = item.get("sent_at") or ""
+        try:
+            dt = datetime.fromisoformat(sent_str.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            item["sent_at_local"] = dt.astimezone().strftime("%b %d, %I:%M %p")
+        except Exception:
+            item["sent_at_local"] = sent_str
+        replies.append(item)
+
+    # Also include replied/meeting_booked leads that predate sequence_step=99 logging
+    cursor.execute("""
+        SELECT l.id as lead_id, l.company_name, l.email, l.location, l.status as lead_status,
+               ea.email as assigned_inbox
+        FROM leads l
+        LEFT JOIN email_accounts ea ON l.assigned_account_id = ea.id
+        WHERE l.status IN ('replied', 'meeting_booked', 'hot_deal_in_progress')
+        ORDER BY l.id DESC
+        LIMIT 30
+    """)
+    for r in cursor.fetchall():
+        item = dict(r)
+        if item["lead_id"] not in seen_reply_leads:
+            replies.append({
+                **item,
+                "subject": "(Reply detected in Gmail Inbox)",
+                "ai_reply": "",
+                "reply_snippet": "Opened/replied in Gmail inbox — inspect Gmail or thread preview.",
+                "action_taken": "",
+                "sent_at": "",
+                "sent_at_local": "Active"
+            })
+
+    cursor.execute("""
+        SELECT id, email, status, is_warmup_enabled,
+               COALESCE(health_status, 'healthy') as health_status,
+               COALESCE(last_error_message, '') as last_error_message,
+               last_error_at
+        FROM email_accounts
+        WHERE status = 'active'
+        ORDER BY id ASC
+    """)
+    inboxes = [dict(r) for r in cursor.fetchall()]
+
+    return {
+        "leads": lead_list,
+        "total_followups_sent": followups_sent,
+        "total_replied": replied,
+        "replies": replies,
+        "inboxes": inboxes,
+    }
+
+
+@app.get("/api/followups")
+async def get_followups_api():
+    conn = get_connection()
+    try:
+        return _query_followups_and_replies(conn)
+    finally:
+        conn.close()
+
+
+@app.get("/api/replies")
+async def get_replies_api():
+    conn = get_connection()
+    try:
+        data = _query_followups_and_replies(conn)
+        return {
+            "total_replied": data["total_replied"],
+            "replies": data["replies"],
+            "inboxes": data["inboxes"],
+        }
+    finally:
+        conn.close()
+
+@app.get("/api/lead/{lead_id}/sequence")
+async def get_lead_sequence(lead_id: int):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM leads WHERE id = ?", (lead_id,))
+    l_row = cursor.fetchone()
+    if not l_row:
+        conn.close()
+        raise HTTPException(status_code=404, detail="Lead not found")
+    lead = dict(l_row)
+    
+    cursor.execute("SELECT * FROM outreach WHERE lead_id = ? ORDER BY sequence_step ASC", (lead_id,))
+    existing_outreach = {r["sequence_step"]: dict(r) for r in cursor.fetchall()}
+    conn.close()
+    
+    company = lead.get("company_name", "your team")
+    city = (lead.get("location") or "your area").split(",")[0].strip()
+    from config import settings
+    from_name = getattr(settings, "FROM_NAME", "Ansh")
+    
+    step_meta = [
+        {"step": 1, "name": "The Peer Question (Hook)", "wait": "Day 1"},
+        {"step": 2, "name": "The Specific Leak Detail", "wait": "Day 3 (+2d)"},
+        {"step": 3, "name": "Local Peer Social Proof", "wait": "Day 7 (+4d)"},
+        {"step": 4, "name": "Low-Friction Value Check-In", "wait": "Day 11 (+4d)"},
+        {"step": 5, "name": "Clean Breakup & Close", "wait": "Day 15 (+4d)"}
+    ]
+    
+    steps = []
+    for m in step_meta:
+        step_num = m["step"]
+        if step_num in existing_outreach and existing_outreach[step_num]["status"] in ("sent", "drafted"):
+            out = existing_outreach[step_num]
+            steps.append({
+                "step": step_num,
+                "name": m["name"],
+                "subject": out["subject"],
+                "body": out["body"],
+                "status": out["status"],
+                "sent_at": out.get("sent_at"),
+                "is_next": False
+            })
+        else:
+            if step_num == 2:
+                subj = f"Re: quick question for {company.lower()}"
+                bdy = f"Hey {company} team,\n\nQuick note—most emergency callers dial the next company within 60 seconds if a line rings out. An automatic 15-second text keeps them locked in before they bounce.\n\nHow are after-hours calls handled today?\n\nBest,\n{from_name}"
+            elif step_num == 3:
+                subj = f"Re: quick question for {company.lower()}"
+                bdy = f"Hey {company} team,\n\nMost independent crews in {city} use instant missed-call texting so techs on a wet dry-out don't lose new jobs.\n\nDoes overflow ever slip through on busy nights?\n\nBest,\n{from_name}"
+            elif step_num == 4:
+                subj = f"Re: quick question for {company.lower()}"
+                bdy = f"Hey {company} team,\n\nHappy to share in two lines over email how this plugs behind your existing dispatch number with zero new apps for your crew.\n\nCurious to see how it works, or already covered?\n\nBest,\n{from_name}"
+            else:
+                subj = f"Re: quick question for {company.lower()}"
+                bdy = f"Closing the loop on this for {company}.\n\nIf you ever want to capture after-hours water calls down the road, feel free to reach back out. Wishing you and the crew all the best!\n\nBest,\n{from_name}"
+            
+            steps.append({
+                "step": step_num,
+                "name": m["name"],
+                "subject": subj,
+                "body": bdy,
+                "status": "scheduled",
+                "sent_at": None,
+                "is_next": (step_num == 2)
+            })
+            
+    return {
+        "lead_id": lead_id,
+        "company_name": company,
+        "email": lead["email"],
+        "location": lead.get("location", ""),
+        "steps": steps
+    }
+
+@app.get("/api/leads")
+async def get_leads(campaign_id: Optional[int] = None):
+    conn = get_connection()
+    cursor = conn.cursor()
+    if campaign_id:
+        leads = get_campaign_leads(campaign_id)
+    else:
+        cursor.execute("""
+        SELECT l.*, a.audit_slug, a.recommended_angle, f.slug as funnel_slug, d.id as has_dossier
+        FROM leads l
+        LEFT JOIN audits a ON l.id = a.lead_id
+        LEFT JOIN funnels f ON l.id = f.lead_id
+        LEFT JOIN dossiers d ON l.id = d.lead_id
+        ORDER BY l.created_at DESC, l.lead_score DESC
+        LIMIT 50
+        """)
+        leads = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return {"leads": leads}
+
+@app.get("/api/lead/{lead_id}")
+async def get_lead(lead_id: int):
+    lead = get_lead_details(lead_id)
+    if not lead:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return {"lead": lead}
+
+@app.get("/api/second-brain/telemetry")
+async def get_second_brain_telemetry(campaign_id: Optional[int] = None):
+    """Returns mathematical funnel economics (Emails per reply, Emails per booking, etc.)."""
+    from core.feedback_loop import second_brain
+    metrics = second_brain.calculate_funnel_metrics(campaign_id)
+    heuristics = second_brain.get_second_brain_heuristics()
+    return {"success": True, "metrics": metrics, "heuristics": heuristics}
+
+@app.post("/api/second-brain/evolve")
+async def trigger_second_brain_evolution(campaign_id: Optional[int] = None):
+    """Triggers autonomous Groq self-improvement cycle to synthesize winning patterns."""
+    from core.feedback_loop import second_brain
+    res = await second_brain.evolve_second_brain(campaign_id)
+    return {"success": True, "evolution": res}
+
+@app.post("/api/optimize/{campaign_id}")
+async def optimize_campaign(campaign_id: int):
+    from core.feedback_loop import second_brain
+    insights = await second_brain.evolve_second_brain(campaign_id)
+    return {"success": True, "insights": insights}
+
+@app.post("/api/update-lead-status")
+async def update_status(req: UpdateStatusRequest):
+    update_lead_status(req.lead_id, req.status)
+    if req.status in ("won", "lost"):
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+        UPDATE dossiers SET deal_outcome = ?, deal_value = ? WHERE lead_id = ?
+        """, (req.status, req.deal_value, req.lead_id))
+        conn.commit()
+        conn.close()
+    return {"success": True}
+
+@app.post("/api/imap/poll")
+async def poll_inboxes():
+    res = await imap_poller.poll_all_accounts()
+    return {"success": True, "data": res}
+
+@app.post("/api/replenish-leads")
+async def replenish_leads_endpoint(campaign_id: int = 7, target_count: int = 20):
+    from core.lead_replenisher import lead_replenisher
+    res = await lead_replenisher.ensure_lead_buffer(campaign_id=campaign_id, min_buffer=target_count, batch_size=target_count)
+    return {"success": True, "data": res}
+
+@app.post("/api/leads/import-csv")
+async def import_leads_csv(
+    file: Optional[UploadFile] = File(None),
+    raw_csv: Optional[str] = Form(None),
+    campaign_id: int = Form(7),
+):
+    """
+    High-Capacity Verified Decision-Maker Lead Ingestion (Apollo / Clay / ListKit / ZoomInfo):
+    - Imports 100 to 10,000+ verified owner leads in seconds.
+    - Flexible column matching for First Name, Last Name, Title, Company, Work Email, Phone, City, State.
+    - Zero-bounce DNS MX check & automatic suppression check.
+    - Dynamic SecondBrainOS Touch 1 drafting for every imported contact.
+    """
+    import csv, io
+    from database import save_lead, save_outreach, is_email_suppressed, get_connection
+    from core.lead_replenisher import verify_mx
+    from core.clean_copywriter import generate_dynamic_touch1
+
+    content = ""
+    if file:
+        file_bytes = await file.read()
+        content = file_bytes.decode("utf-8", errors="ignore")
+    elif raw_csv:
+        content = raw_csv
+    else:
+        raise HTTPException(status_code=400, detail="Provide a CSV file or raw_csv string")
+
+    lines = content.strip().splitlines()
+    if not lines:
+        raise HTTPException(status_code=400, detail="Empty CSV content")
+
+    reader = csv.DictReader(lines)
+    if not reader.fieldnames:
+        raise HTTPException(status_code=400, detail="CSV must contain a header row")
+
+    headers = {f.strip().lower().replace("_", " "): f for f in reader.fieldnames}
+
+    def get_field(row, *aliases):
+        for a in aliases:
+            for k, orig in headers.items():
+                if k == a or a in k:
+                    val = row.get(orig)
+                    if val and str(val).strip():
+                        return str(val).strip()
+        return ""
+
+    imported = 0
+    skipped_duplicates = 0
+    skipped_bounces = 0
+    skipped_invalid = 0
+
+    conn = get_connection()
+    existing_emails = {r["email"].lower() for r in conn.execute("SELECT email FROM leads WHERE email IS NOT NULL AND email != ''")}
+    conn.close()
+
+    for row in reader:
+        email = get_field(row, "email", "work email", "contact email", "e-mail", "email address").lower()
+        if not email or "@" not in email:
+            skipped_invalid += 1
+            continue
+
+        if email in existing_emails:
+            skipped_duplicates += 1
+            continue
+
+        if is_email_suppressed(email):
+            skipped_bounces += 1
+            continue
+
+        company = get_field(row, "company", "company name", "organization", "account name", "business name") or "Local Restoration Partner"
+        first_name = get_field(row, "first name", "firstname", "first")
+        last_name = get_field(row, "last name", "lastname", "last")
+        full_dm = get_field(row, "decision maker", "contact name", "full name", "name", "owner", "title")
+        if first_name:
+            dm = f"{first_name} {last_name}".strip() if last_name else first_name
+        elif full_dm:
+            dm = full_dm
+        else:
+            dm = "Owner"
+
+        website = get_field(row, "website", "url", "domain", "company website")
+        city = get_field(row, "city", "locality") or "your area"
+        state = get_field(row, "state", "region")
+        loc = f"{city}, {state}" if state else city
+        phone = get_field(row, "phone", "phone number", "mobile", "direct phone", "company phone")
+
+        # Live DNS MX check (Zero Hard Bounce Guarantee)
+        if not verify_mx(email):
+            skipped_invalid += 1
+            continue
+
+        lead_data = {
+            "company_name": company,
+            "location": loc,
+            "city": city,
+            "state": state,
+            "website": website,
+            "email": email,
+            "phone": phone,
+            "decision_maker": dm,
+            "lead_score": 90.0,
+        }
+
+        lead_id = save_lead(campaign_id, lead_data)
+        existing_emails.add(email)
+
+        # Generate Touch 1
+        clean_company = company.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "")
+        t1 = await generate_dynamic_touch1(
+            company_name=clean_company,
+            city=city,
+            decision_maker=dm,
+            lead_idx=imported,
+        )
+        outreach_id = save_outreach(lead_id, channel="email", subject=t1["subject"], body=t1["body"], step=1)
+        if outreach_id:
+            imported += 1
+
+    return {
+        "success": True,
+        "imported": imported,
+        "skipped_duplicates": skipped_duplicates,
+        "skipped_bounces": skipped_bounces,
+        "skipped_invalid": skipped_invalid,
+        "total_rows_processed": imported + skipped_duplicates + skipped_bounces + skipped_invalid
+    }
+
+@app.post("/api/copy/test-angles")
+async def test_copy_angles(req: TestAnglesRequest):
+    seq = await generate_safe_sequence(
+        company_name=req.company_name,
+        website=req.website,
+        offer=req.offer,
+        detected_pain=req.detected_pain,
+        decision_maker=req.decision_maker,
+        icp=req.icp,
+        angle=req.angle or "friction"
+    )
+    return {"success": True, "sequence": seq}
+
+@app.get("/demo", response_class=HTMLResponse)
+async def serve_demo_walkthrough():
+    demo_file = TEMPLATES_DIR / "demo_walkthrough.html"
+    if demo_file.exists():
+        return demo_file.read_text(encoding="utf-8")
+    return "Demo walkthrough template not found."
+
+@app.get("/demo-assets/sample_burst_pipe.jpg")
+async def serve_demo_photo():
+    img_path = BASE_DIR / "static" / "demo" / "sample_burst_pipe.jpg"
+    if not img_path.exists():
+        raise HTTPException(status_code=404, detail="Demo sample image not found")
+    return FileResponse(path=str(img_path), media_type="image/jpeg")
+
+@app.api_route("/demo-video", methods=["GET", "HEAD"])
+async def serve_demo_video():
+    video_path = BASE_DIR / "demo_video" / "25s_revenue_rescue_demo.webm"
+    if not video_path.exists():
+        raise HTTPException(status_code=404, detail="Recorded demo video not generated yet")
+    return FileResponse(
+        path=str(video_path),
+        media_type="video/webm",
+        filename="25s_revenue_rescue_demo.webm"
+    )
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("app:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG)

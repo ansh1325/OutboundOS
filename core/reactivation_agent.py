@@ -1,0 +1,160 @@
+import json
+import asyncio
+from datetime import datetime, timezone
+from typing import Dict, Any, List
+from database import get_connection
+from core.llm_client import llm
+from core.safe_mailer import safe_mailer
+from core.account_pool import account_pool
+
+class AutonomousReactivationAgent:
+    """
+    Autonomous 7-Day Ghosted Lead Reactivation Engine:
+    - Scans conversations where an interested prospect replied, but then went silent for 5-10 days.
+    - Safety Shields:
+      1. Hard Block: Never contacts leads marked 'meeting_booked', 'call_booked', 'won', 'unsubscribed', 'bounced'.
+      2. AI Intent Filter: Inspects thread history; blocks if prospect explicitly asked for time or declined.
+      3. One-Shot Rule: Sends at most ONE gentle, zero-pressure check-in, then permanently archives.
+      4. Personal Handoff: The moment a meeting is booked, all automation halts so Ansh handles it personally.
+    """
+
+    async def sweep_and_reactivate_leads(self) -> Dict[str, Any]:
+        conn = get_connection()
+        cursor = conn.cursor()
+
+        # Find leads where they replied, but the thread stalled after our response 5-10 days ago
+        cursor.execute("""
+        SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id,
+               c.name as campaign_name,
+               o.id as last_outreach_id, o.sequence_step, o.subject, o.body, o.sent_at, o.message_id
+        FROM leads l
+        JOIN campaigns c ON l.campaign_id = c.id
+        JOIN outreach o ON l.id = o.lead_id
+        WHERE l.status = 'replied'
+          AND l.status NOT IN ('meeting_booked', 'call_booked', 'won', 'unsubscribed', 'bounced', 'not_interested')
+          AND o.status = 'sent'
+          AND o.sent_at <= datetime('now', '-5 days')
+          AND o.sent_at >= datetime('now', '-14 days')
+          AND l.id NOT IN (
+              SELECT lead_id FROM outreach WHERE sequence_step = 98
+          )
+        ORDER BY o.sent_at ASC
+        """)
+        candidates = [dict(r) for r in cursor.fetchall()]
+
+        if not candidates:
+            conn.close()
+            return {"status": "no_stalled_leads", "reactivated_count": 0}
+
+        reactivated_count = 0
+
+        for cand in candidates:
+            lead_id = cand["id"]
+            assigned_acc_id = cand.get("assigned_account_id")
+
+            # Check if assigned account can send today and is not in cooldown
+            if not safe_mailer.can_send_today(account_id=assigned_acc_id):
+                continue
+            if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=240):
+                continue
+
+            # Fetch complete thread history between us and this lead
+            cursor.execute("""
+            SELECT sequence_step, subject, body, sent_at, reply_snippet
+            FROM outreach
+            WHERE lead_id = ?
+            ORDER BY id ASC
+            """, (lead_id,))
+            thread_rows = [dict(r) for r in cursor.fetchall()]
+
+            thread_text = []
+            for t in thread_rows:
+                if t.get("reply_snippet"):
+                    thread_text.append(f"PROSPECT: {t['reply_snippet']}")
+                elif t.get("body"):
+                    thread_text.append(f"ANSH: {t['body']}")
+
+            # AI Evaluation: Is this lead truly ghosted, or did they book/defer?
+            evaluation = await self._evaluate_and_draft_reactivation(
+                company_name=cand["company_name"],
+                thread_history="\n".join(thread_text[-6:])
+            )
+
+            if not evaluation.get("should_reactivate"):
+                print(f"[Reactivation] Skipping {cand['company_name']}: {evaluation.get('reason', 'AI deemed ineligible')}")
+                # If AI found that they already booked or opted out, update lead status
+                if evaluation.get("detected_status"):
+                    cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (evaluation["detected_status"], lead_id))
+                    conn.commit()
+                continue
+
+            draft_body = evaluation.get("message_body")
+            if not draft_body:
+                continue
+
+            subject = cand.get("subject", "quick follow up")
+            if not subject.lower().startswith("re:"):
+                subject = f"Re: {subject}"
+
+            print(f"[Reactivation] Reviving ghosted lead: {cand['company_name']} ({cand['email']})...")
+            res = await safe_mailer.send_plain_email(
+                to_email=cand["email"],
+                subject=subject,
+                body=draft_body,
+                in_reply_to=cand.get("message_id"),
+                preferred_account_id=assigned_acc_id
+            )
+
+            if res.get("success"):
+                used_acc_id = res.get("account_id") or assigned_acc_id
+                msg_id = res.get("message_id")
+                # Record as sequence_step = 98 (One-Shot Reactivation)
+                cursor.execute("""
+                INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, sent_at)
+                VALUES (?, ?, 'email', ?, ?, 98, 'sent', 0, ?, CURRENT_TIMESTAMP)
+                """, (lead_id, used_acc_id, subject, draft_body, msg_id))
+                conn.commit()
+                reactivated_count += 1
+                await safe_mailer.wait_human_delay()
+
+        conn.close()
+        return {"status": "completed", "reactivated_count": reactivated_count}
+
+    async def _evaluate_and_draft_reactivation(self, company_name: str, thread_history: str) -> Dict[str, Any]:
+        """Uses AI to inspect conversation context and decide whether to send a polite 1-sentence check-in."""
+        prompt = f"""
+Analyze this B2B email conversation with {company_name} (a water damage restoration contractor).
+
+Thread History:
+{thread_history}
+
+CRITICAL RULES:
+1. If the prospect already agreed to a call, confirmed a time, or clicked a link, return "should_reactivate": false, "detected_status": "meeting_booked".
+2. If the prospect explicitly asked not to be contacted or said no, return "should_reactivate": false, "detected_status": "unsubscribed".
+3. If the prospect asked to be contacted at a future date (e.g. "call me next month", "in 2 weeks"), return "should_reactivate": false, "reason": "deferred".
+4. ONLY return "should_reactivate": true if the prospect asked for info or showed curiosity, we answered, and then they went completely silent for 5+ days without booking.
+5. If eligible, write a 1-sentence, relaxed, zero-pressure check-in note in plain text (under 25 words). Never push for a call. Never say "just bumping this". Ask if they still wanted to review the visual or if things got too busy on job sites.
+
+Return valid JSON with:
+{{
+  "should_reactivate": true/false,
+  "reason": "short explanation",
+  "detected_status": "meeting_booked" or "unsubscribed" or null,
+  "message_body": "1-sentence plain text check-in"
+}}
+"""
+        system_prompt = "You are an autonomous B2B sales intelligence agent. You protect lead relationships and prevent embarrassing or premature outreach. Output valid JSON only."
+        try:
+            res = await llm.generate_json(prompt, system_prompt)
+            if isinstance(res, dict) and "should_reactivate" in res:
+                return res
+        except Exception:
+            pass
+
+        return {
+            "should_reactivate": True,
+            "reason": "Default ghosting check-in",
+            "message_body": f"Hey, wanted to circle back on this—did you still want to take a look at the intake flow for {company_name}, or did things get too busy on job sites this week?"
+        }
+
+reactivation_agent = AutonomousReactivationAgent()

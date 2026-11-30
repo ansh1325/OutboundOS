@@ -1,0 +1,573 @@
+import random
+from datetime import datetime, date, timedelta, timezone
+from typing import Dict, Any, List, Optional
+from zoneinfo import ZoneInfo
+from database import get_connection
+
+PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def get_pacific_day_start_utc_str() -> str:
+    """Returns midnight America/Los_Angeles formatted as naive UTC 'YYYY-MM-DD HH:MM:SS' matching SQLite CURRENT_TIMESTAMP."""
+    pt_now = datetime.now(PACIFIC_TZ)
+    pt_midnight = pt_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    utc_midnight = pt_midnight.astimezone(timezone.utc).replace(tzinfo=None)
+    return utc_midnight.strftime("%Y-%m-%d %H:%M:%S")
+
+
+class AccountPoolManager:
+    """
+    Multi-Account Inbox Pool Manager (20+ accounts):
+    - Round-robin rotation across all active inboxes
+    - Health-Gated Warmup Ramp (backed by active sending days and bounce telemetry)
+    - Organic daily variance and dynamic back-off protection
+    """
+
+    SCHEDULE = [(7, 0), (14, 12), (21, 22), (28, 35)]
+    FAST_AGED_SCHEDULE = [(3, 10), (7, 20), (10, 26), (14, 35)]
+
+    def get_account_active_days(self, account_id: int) -> int:
+        """Counts distinct Pacific-time sending days (warmup + cold) including today, so laptop-off days never skip ramp steps."""
+        today_pt = datetime.now(PACIFIC_TZ).date()
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+        SELECT DISTINCT strftime('%Y-%m-%d %H', sent_at) AS sent_hour
+        FROM outreach
+        WHERE account_id = ?
+          AND status IN ('sent', 'bounced')
+          AND sent_at IS NOT NULL
+        """, (account_id,))
+        rows = cursor.fetchall()
+        conn.close()
+
+        active_dates = {today_pt}
+        for r in rows:
+            hr = r["sent_hour"]
+            if not hr:
+                continue
+            try:
+                utc_dt = datetime.strptime(hr, "%Y-%m-%d %H").replace(tzinfo=timezone.utc)
+                active_dates.add(utc_dt.astimezone(PACIFIC_TZ).date())
+            except Exception:
+                continue
+        return len(active_dates)
+
+    def get_account_health_metrics(self, account_id: int) -> Dict[str, Any]:
+        """Calculates trailing 7-day cold-email health telemetry (bounces, blocks, clean status), honoring health_reset_at."""
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT health_reset_at FROM email_accounts WHERE id = ?", (account_id,))
+        acc_row = cursor.fetchone()
+        reset_at = acc_row["health_reset_at"] if acc_row and acc_row["health_reset_at"] else "1970-01-01"
+
+        cursor.execute("""
+        SELECT 
+            COUNT(*) as total_sent_7d,
+            SUM(CASE WHEN status = 'bounced' THEN 1 ELSE 0 END) as bounces_7d,
+            SUM(CASE WHEN status = 'failed' AND (error_message LIKE '%block%' OR error_message LIKE '%550%' OR error_message LIKE '%denied%') THEN 1 ELSE 0 END) as blocks_7d
+        FROM outreach
+        WHERE account_id = ?
+          AND COALESCE(is_warmup, 0) = 0
+          AND sent_at >= MAX(datetime('now', '-7 days'), ?)
+        """, (account_id, reset_at))
+        row = cursor.fetchone()
+        conn.close()
+
+        total = row["total_sent_7d"] if row and row["total_sent_7d"] else 0
+        bounces = row["bounces_7d"] if row and row["bounces_7d"] else 0
+        blocks = row["blocks_7d"] if row and row["blocks_7d"] else 0
+        bounce_rate = (bounces / total) if total > 0 else 0.0
+        clean_last_7d = (bounces == 0 and blocks == 0)
+
+        return {
+            "total_sent_7d": total,
+            "bounces_7d": bounces,
+            "blocks_7d": blocks,
+            "bounce_rate_7d": bounce_rate,
+            "clean_last_7d": clean_last_7d
+        }
+
+    def is_in_soak_period(self, account: Dict[str, Any], soak_hours: float = 12.0) -> bool:
+        """Enforces a mandatory 12-hour resting/soak window for brand-new inboxes (zero outbound sends)."""
+        created_str = account.get("created_at")
+        if not created_str:
+            return False
+        try:
+            clean_str = str(created_str).replace("Z", "").replace("T", " ")
+            dt = datetime.fromisoformat(clean_str)
+            now = datetime.now()
+            age_hours = (now - dt).total_seconds() / 3600.0
+            return age_hours < soak_hours
+        except Exception:
+            return False
+
+    def get_warmup_stage_label(self, account: Dict[str, Any], days_active: Optional[int] = None) -> str:
+        """Human-readable warmup stage label for UI and API responses."""
+        if self.is_in_soak_period(account, soak_hours=12.0):
+            return "12h Soak Period (Resting - Zero Outbound)"
+        if account.get("status") == "warmup_only":
+            return "Warmup Cooldown (Recovery)"
+        if account.get("status", "active") != "active":
+            return "Paused (Health Gate)"
+        mode = account.get("is_warmup_enabled", 1)
+        if mode == 0:
+            return "Aged & Active (Full)"
+        days = days_active if days_active is not None else self.get_account_active_days(account["id"])
+        if mode == 2:
+            return f"Aged Ramp (Day {days}/14)" if days <= 14 else "Aged (Warmed)"
+        if days <= 7:
+            return f"Pure Warmup (Day {days}/7 - No Cold)"
+        return f"Warmup (Day {days}/28)" if days <= 28 else "Warmed (Ready)"
+
+    def calculate_effective_limit(self, account: Dict[str, Any]) -> int:
+        """
+        Calculates today's safe send limit using Health-Gated active-day ramping:
+        - status != 'active' -> 0
+        - is_warmup_enabled == 0 -> Aged & Active (28-30/day)
+        - is_warmup_enabled == 2 -> Old Dormant 10 active-day ramp (10 -> 18 -> 25 -> 30)
+        - is_warmup_enabled == 1 -> Brand New 28 active-day ramp (5 -> 10 -> 18 -> 25 -> 30)
+        - Health Gate: pauses or halves volume if cold bounce/block thresholds are exceeded
+        """
+        if account.get("status", "active") != "active":
+            return 0
+
+        # Mandatory 12-Hour Soak Period for brand-new inboxes
+        if self.is_in_soak_period(account, soak_hours=12.0):
+            return 0
+
+        # If account reached Google's rolling 24h SMTP limit today, pace it until tomorrow without pausing
+        last_err = (account.get("last_error_message") or "").lower()
+        if "limit reached" in last_err or "5.4.5" in last_err:
+            last_err_at = account.get("last_error_at")
+            if last_err_at:
+                try:
+                    err_dt = datetime.fromisoformat(last_err_at.replace("Z", "+00:00"))
+                    if err_dt.tzinfo is not None:
+                        err_dt = err_dt.astimezone(timezone.utc).replace(tzinfo=None)
+                    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+                    if (now_utc - err_dt).total_seconds() < 20 * 3600:
+                        return self.get_account_sent_today(account["id"])
+                except Exception:
+                    pass
+
+        max_limit = account.get("daily_limit", 30) or 30
+        warmup_mode = account.get("is_warmup_enabled", 1)
+        if warmup_mode is None:
+            warmup_mode = 1
+
+        days_active = self.get_account_active_days(account["id"])
+
+        day_rng = random.Random(f"{account.get('id')}:{datetime.now(PACIFIC_TZ).date().isoformat()}")
+
+        if warmup_mode == 0:
+            base_limit = max(10, min(max_limit, max_limit + day_rng.choice([-2, -1, 0])))
+        elif warmup_mode == 2:
+            base_limit = next((cap for end, cap in self.FAST_AGED_SCHEDULE if days_active <= end), max_limit)
+        else:
+            base_limit = next((cap for end, cap in self.SCHEDULE if days_active <= end), max_limit)
+
+        if base_limit == 0:
+            return 0
+
+        # 2. Health Gate: Auto-pause or throttle dynamically if account shows trouble
+        health = self.get_account_health_metrics(account["id"])
+        total_sent = health.get("total_sent_7d", 0)
+        bounces = health.get("bounces_7d", 0)
+        blocks = health.get("blocks_7d", 0)
+
+        critical_bounce = (bounces >= 4) if total_sent < 20 else (health["bounce_rate_7d"] > 0.08 and bounces >= 3)
+        warning_bounce = (bounces >= 2) if total_sent < 20 else (health["bounce_rate_7d"] > 0.03)
+
+        if blocks >= 2 or critical_bounce:
+            if account.get("status") != "warmup_only":
+                print(f"[HealthGate] 🚨 Account {account['email']} in critical state (Blocks: {blocks}, Bounces: {bounces}, Total: {total_sent}). Auto-transitioning to 24h warmup cooldown to protect domain reputation.")
+                conn = get_connection()
+                cursor = conn.cursor()
+                cursor.execute(
+                    """UPDATE email_accounts 
+                       SET status = 'warmup_only', 
+                           cooldown_until = datetime('now', '+24 hours'), 
+                           health_status = 'degraded',
+                           last_error_message = 'Auto-rehabilitating by Health Gate: 24h warmup rest to protect domain reputation', 
+                           last_error_at = CURRENT_TIMESTAMP 
+                       WHERE id = ?""",
+                    (account["id"],),
+                )
+                conn.commit()
+                conn.close()
+            return 0
+        elif warning_bounce or blocks == 1:
+            print(f"[HealthGate] ⚠️ Account {account['email']} degraded (Bounces: {bounces}, Blocks: {blocks}). Dropping daily volume by 50%.")
+            base_limit = max(3, base_limit // 2)
+
+        if warmup_mode == 1 and days_active > 28 and not health["clean_last_7d"]:
+            base_limit = min(base_limit, 25)
+
+        if warmup_mode == 0:
+            return max(3, min(max_limit, base_limit))
+
+        if base_limit == 0:
+            return 0
+
+        daily_variance = day_rng.choice([-1, 0, 1])
+        effective_limit = max(3, min(max_limit, base_limit + daily_variance))
+        return effective_limit
+
+    def get_account_sent_today(self, account_id: int) -> int:
+        """Counts cold outreach emails sent for this account since US Pacific midnight (excludes P2P warmup)."""
+        pt_start_utc = get_pacific_day_start_utc_str()
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+        SELECT COUNT(*) as count FROM outreach 
+        WHERE account_id = ? AND status = 'sent' AND COALESCE(is_warmup, 0) = 0 AND sent_at >= ?
+        """, (account_id, pt_start_utc))
+        row = cursor.fetchone()
+        count = row["count"] if row else 0
+        conn.close()
+        return count
+
+    def get_account_warmup_sent_today(self, account_id: int) -> int:
+        """Counts P2P warmup sends/replies for this account since US Pacific midnight."""
+        pt_start_utc = get_pacific_day_start_utc_str()
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+        SELECT COUNT(*) as count FROM outreach 
+        WHERE account_id = ? AND status = 'sent' AND is_warmup = 1 AND sent_at >= ?
+        """, (account_id, pt_start_utc))
+        row = cursor.fetchone()
+        count = row["count"] if row else 0
+        conn.close()
+        return count
+
+    def get_account_by_id(self, account_id: int) -> Optional[Dict[str, Any]]:
+        """Retrieves a specific account with live daily sending counts and limits."""
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM email_accounts WHERE id = ?", (account_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if not row:
+            return None
+        acc = dict(row)
+        acc["effective_limit"] = self.calculate_effective_limit(acc)
+        acc["sent_today"] = self.get_account_sent_today(acc["id"])
+        return acc
+
+    def check_and_resume_cooldown_accounts(self) -> List[str]:
+        """
+        Reboot-Resilient Wall-Clock Cooldown Restorer:
+        - Compares current UTC time against stored cooldown_until timestamp in database.
+        - Even if the laptop was completely shut down or in sleep mode for 24-48 hours,
+          the moment the laptop opens / agent runs, it evaluates elapsed real time.
+        - Automatically restores expired warmup_only accounts back to 'active' sending pool
+          with clean health reset and 0 manual button clicks needed.
+        """
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+        SELECT id, email, cooldown_until 
+        FROM email_accounts 
+        WHERE status = 'warmup_only' 
+          AND cooldown_until IS NOT NULL 
+          AND cooldown_until <= CURRENT_TIMESTAMP
+        """)
+        expired = cursor.fetchall()
+        resumed = []
+        for r in expired:
+            acc_id = r["id"]
+            acc_email = r["email"]
+            cursor.execute("""
+            UPDATE email_accounts 
+            SET status = 'active', 
+                cooldown_until = NULL, 
+                health_reset_at = CURRENT_TIMESTAMP,
+                health_status = 'healthy',
+                last_error_message = NULL
+            WHERE id = ?
+            """, (acc_id,))
+            resumed.append(acc_email)
+            print(f"[AccountPool] 🔄 Cooldown elapsed for {acc_email}. Automatically restored to ACTIVE sending pool!")
+        if resumed:
+            conn.commit()
+        conn.close()
+        return resumed
+
+    def auto_retry_auth_required_accounts(self) -> List[str]:
+        """
+        Autonomous Periodic Credential Reconnect & Self-Healing:
+        - Scans accounts in 'auth_required' status.
+        - Backs off gracefully: checks if at least 4 hours passed since last retry attempt.
+        - Silently tests IMAP connection with a 6-second timeout.
+        - If Google accepts (transient block lifted or session restored):
+          Instantly restores account to 'active', clears error message, resets health status to 'healthy',
+          and alerts Telegram.
+        - If Google still rejects:
+          Silently bumps last_error_at without noisy logs or spamming Telegram.
+        """
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+        SELECT * FROM email_accounts 
+        WHERE status = 'auth_required'
+        ORDER BY id ASC
+        """)
+        accounts = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+
+        if not accounts:
+            return []
+
+        import imaplib
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        recovered = []
+
+        for acc in accounts:
+            last_err_str = acc.get("last_error_at")
+            if last_err_str:
+                try:
+                    last_err_dt = datetime.fromisoformat(str(last_err_str).replace("Z", "+00:00"))
+                    if last_err_dt.tzinfo is not None:
+                        last_err_dt = last_err_dt.astimezone(timezone.utc).replace(tzinfo=None)
+                    elapsed_hours = (now_utc - last_err_dt).total_seconds() / 3600.0
+                    if elapsed_hours < 4.0:
+                        continue  # Wait for full 4-hour exponential rest interval
+                except Exception:
+                    pass
+
+            user = acc.get("smtp_user") or acc.get("email")
+            pwd = acc.get("smtp_password")
+            if not user or not pwd:
+                continue
+
+            host = "imap.gmail.com" if "gmail" in str(acc.get("smtp_host", "")).lower() else str(acc.get("smtp_host", "imap.gmail.com")).replace("smtp.", "imap.")
+
+            success = False
+            client = None
+            try:
+                client = imaplib.IMAP4_SSL(host, 993, timeout=6)
+                client.login(user, pwd)
+                success = True
+            except Exception:
+                success = False
+            finally:
+                if client:
+                    try:
+                        client.logout()
+                    except Exception:
+                        try:
+                            client.close()
+                        except Exception:
+                            pass
+
+            conn = get_connection()
+            cur = conn.cursor()
+            if success:
+                cur.execute("""
+                UPDATE email_accounts 
+                SET status = 'active',
+                    health_status = 'healthy',
+                    last_error_message = NULL,
+                    last_error_at = NULL,
+                    health_reset_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """, (acc["id"],))
+                conn.commit()
+                recovered.append(acc["email"])
+                print(f"[AccountPool] 🎉 Auto-recovered credentials for {acc['email']}! Account restored to ACTIVE pool.")
+            else:
+                cur.execute("""
+                UPDATE email_accounts 
+                SET last_error_at = CURRENT_TIMESTAMP 
+                WHERE id = ?
+                """, (acc["id"],))
+                conn.commit()
+            conn.close()
+
+        if recovered:
+            try:
+                from core.notifier import notifier
+                import asyncio
+                for email_name in recovered:
+                    alert_text = (
+                        f"🎉 <b>[Inbox Auto-Recovered]</b>\n\n"
+                        f"Account <code>{email_name}</code> successfully reconnected and authenticated!\n"
+                        f"Account has been automatically restored to the <b>ACTIVE</b> pool."
+                    )
+                    try:
+                        loop = asyncio.get_running_loop()
+                        loop.create_task(notifier.send_telegram_alert(alert_text))
+                    except RuntimeError:
+                        pass
+            except Exception:
+                pass
+
+        return recovered
+
+    def is_account_in_cooldown(self, account_id: int, min_cooldown_seconds: int = 240) -> bool:
+        """Returns True if the specific account sent an email within the last min_cooldown_seconds (plus jitter)."""
+        acc = self.get_account_by_id(account_id)
+        if not acc:
+            return False
+        last_sent_str = acc.get("last_sent_at")
+        if not last_sent_str:
+            return False
+        try:
+            last_dt = datetime.fromisoformat(last_sent_str.replace("Z", "+00:00"))
+            if last_dt.tzinfo is not None:
+                last_dt = last_dt.astimezone(timezone.utc).replace(tzinfo=None)
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            elapsed = (now_utc - last_dt).total_seconds()
+            account_jitter = min_cooldown_seconds + ((acc["id"] * 11) % 45)
+            return elapsed < account_jitter
+        except Exception:
+            return False
+
+    def get_next_available_account(self, min_cooldown_seconds: int = 240) -> Optional[Dict[str, Any]]:
+        """
+        Independent Per-Account Pacing & Interleaving Round-Robin Selector:
+        - Evaluates each inbox independently (Account A and Account B have zero relation).
+        - Enforces a 4-minute (240s) time lag per individual account.
+        - Account A cooling down for 4 mins does NOT block Account B, C, D from sending!
+        - Interleaves smoothly across ready inboxes in round-robin fashion.
+        - Selects the ready account with the lowest sends today and earliest last-send timestamp.
+        """
+        self.check_and_resume_cooldown_accounts()
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM email_accounts WHERE status = 'active' ORDER BY id ASC")
+        accounts = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+
+        if not accounts:
+            return None
+
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        ready_accounts = []
+
+        for acc in accounts:
+            effective_limit = self.calculate_effective_limit(acc)
+            sent_today = self.get_account_sent_today(acc["id"])
+            if effective_limit <= 0 or sent_today >= effective_limit:
+                continue
+
+            acc["effective_limit"] = effective_limit
+            acc["sent_today"] = sent_today
+
+            last_sent_str = acc.get("last_sent_at")
+            if not last_sent_str:
+                ready_accounts.append(acc)
+                continue
+
+            try:
+                last_dt = datetime.fromisoformat(last_sent_str.replace("Z", "+00:00"))
+                if last_dt.tzinfo is not None:
+                    last_dt = last_dt.astimezone(timezone.utc).replace(tzinfo=None)
+                elapsed = (now_utc - last_dt).total_seconds()
+            except Exception:
+                elapsed = 999999
+
+            account_jitter = min_cooldown_seconds + ((acc["id"] * 11) % 45)
+            if elapsed >= account_jitter:
+                ready_accounts.append(acc)
+
+        if ready_accounts:
+            ready_accounts.sort(key=lambda a: (a["sent_today"], a.get("last_sent_at") or ""))
+            return ready_accounts[0]
+
+        return None
+
+    def get_min_wait_for_available_account(self, min_cooldown_seconds: int = 240) -> Optional[float]:
+        """
+        Returns the shortest remaining cooldown (in seconds) across active accounts
+        that still have daily quota remaining, or None if all active accounts hit daily cap.
+        Enforces 4-minute (240s) per-account rest.
+        """
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM email_accounts WHERE status = 'active' ORDER BY id ASC")
+        accounts = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+
+        if not accounts:
+            return None
+
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        min_wait = None
+
+        for acc in accounts:
+            effective_limit = self.calculate_effective_limit(acc)
+            sent_today = self.get_account_sent_today(acc["id"])
+            if effective_limit <= 0 or sent_today >= effective_limit:
+                continue
+
+            last_sent_str = acc.get("last_sent_at")
+            if not last_sent_str:
+                return 0.0
+
+            try:
+                last_dt = datetime.fromisoformat(last_sent_str.replace("Z", "+00:00"))
+                if last_dt.tzinfo is not None:
+                    last_dt = last_dt.astimezone(timezone.utc).replace(tzinfo=None)
+                elapsed = (now_utc - last_dt).total_seconds()
+            except Exception:
+                return 0.0
+
+            account_jitter = min_cooldown_seconds + ((acc["id"] * 11) % 45)
+            wait_sec = max(0.0, account_jitter - elapsed)
+            if min_wait is None or wait_sec < min_wait:
+                min_wait = wait_sec
+
+        return min_wait
+
+    def get_pool_summary(self) -> Dict[str, Any]:
+        """Returns total capacity and sending telemetry across all accounts."""
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM email_accounts")
+        accounts = [dict(r) for r in cursor.fetchall()]
+        conn.close()
+
+        total_capacity = 0
+        total_sent_today = 0
+        account_summaries = []
+
+        for acc in accounts:
+            days_active = self.get_account_active_days(acc["id"])
+            limit = self.calculate_effective_limit(acc)
+            stage_label = self.get_warmup_stage_label(acc, days_active)
+            status = acc.get("status", "active")
+            sent = self.get_account_sent_today(acc["id"])
+            warmup_sent = self.get_account_warmup_sent_today(acc["id"])
+            if status == "active":
+                total_capacity += limit
+            total_sent_today += sent
+
+            account_summaries.append({
+                "id": acc["id"],
+                "email": acc["email"],
+                "display_name": acc.get("display_name", ""),
+                "effective_limit": limit,
+                "sent_today": sent,
+                "warmup_sent_today": warmup_sent,
+                "remaining": max(0, limit - sent) if status == "active" else 0,
+                "is_warmup": bool(acc.get("is_warmup_enabled", 1)),
+                "warmup_mode": acc.get("is_warmup_enabled", 1),
+                "active_days": days_active,
+                "stage": stage_label,
+                "last_error": acc.get("last_error_message"),
+                "status": status
+            })
+
+        return {
+            "total_accounts": len(accounts),
+            "total_capacity_today": total_capacity,
+            "total_sent_today": total_sent_today,
+            "remaining_capacity": max(0, total_capacity - total_sent_today),
+            "accounts": account_summaries
+        }
+
+account_pool = AccountPoolManager()
+

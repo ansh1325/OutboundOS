@@ -1,0 +1,62 @@
+import os
+from pathlib import Path
+from pydantic_settings import BaseSettings
+
+BASE_DIR = Path(__file__).resolve().parent
+
+class Settings(BaseSettings):
+    # App Settings
+    APP_NAME: str = "Autonomous GTM Agent Platform"
+    HOST: str = "0.0.0.0"
+    PORT: int = 8000
+    DEBUG: bool = True
+    
+    # Database
+    DATABASE_PATH: str = str(BASE_DIR / "data" / "gtm_agent.db")
+    
+    # LLM Providers
+    GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
+    GROQ_MODEL: str = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+    
+    ZHIPU_API_KEY: str = os.getenv("ZHIPU_API_KEY", "")
+    GLM_MODEL: str = os.getenv("GLM_MODEL", "glm-4-flash")
+    
+    OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
+    OPENROUTER_MODEL: str = os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-r1:free")
+    
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
+    OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "llama3.3")
+
+    DEFAULT_LLM_PROVIDER: str = os.getenv("DEFAULT_LLM_PROVIDER", "groq")
+    
+    # Calendar & Booking
+    CALCOM_LINK: str = os.getenv("CALCOM_LINK", "https://cal.com/your-agency/15min")
+    DEMO_VIDEO_URL: str = os.getenv("DEMO_VIDEO_URL", "")
+    
+    # Outbound Email Limits & Safe Settings
+    DAILY_EMAIL_LIMIT: int = int(os.getenv("DAILY_EMAIL_LIMIT", 30)) # 30 emails/day cap
+    SEND_ON_SUNDAYS: bool = os.getenv("SEND_ON_SUNDAYS", "true").lower() in ("true", "1", "yes")
+    REQUIRE_OPTOUT_FOOTER: bool = os.getenv("REQUIRE_OPTOUT_FOOTER", "false").lower() in ("true", "1")
+    AUTO_REPLY_ENABLED: bool = os.getenv("AUTO_REPLY_ENABLED", "true").lower() in ("true", "1")
+    SMTP_HOST: str = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    SMTP_PORT: int = int(os.getenv("SMTP_PORT", 587))
+    SMTP_USER: str = os.getenv("SMTP_USER", "")
+    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+    FROM_EMAIL: str = os.getenv("FROM_EMAIL", "")
+    FROM_NAME: str = os.getenv("FROM_NAME", "Growth Team")
+    
+    PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000")
+
+    # Mobile & Remote Real-Time Alerts ($0 Budget)
+    ALERT_EMAIL: str = os.getenv("ALERT_EMAIL", "") # Personal phone email (Gmail/iCloud) for instant push alerts
+    TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
+    DISCORD_WEBHOOK_URL: str = os.getenv("DISCORD_WEBHOOK_URL", "")
+    NTFY_TOPIC: str = os.getenv("NTFY_TOPIC", "") # Free instant phone push via ntfy.sh app (zero signup)
+
+    class Config:
+        env_file = ".env"
+        extra = "ignore"
+
+settings = Settings()

@@ -1,0 +1,882 @@
+import asyncio
+import hashlib
+import httpx
+from typing import Dict, Any, Optional, List
+from config import settings
+from database import get_connection
+
+_DISPATCHED_DEDUP_KEYS: set = set()
+
+class RemoteNotifier:
+    """
+    Multi-Channel Instant Alert Engine ($0 Budget):
+    Alerts you instantly wherever you are (even when away from terminal/laptop):
+    1. Direct Personal Email Alert (Pushes to your phone's Gmail/Apple Mail app)
+    2. Telegram Bot (Instant push notification to phone lockscreen)
+    3. ntfy.sh (100% free open-source push notification, zero signup)
+    4. Discord Webhook (Push to your private #deals Discord channel)
+    5. High-visibility Terminal Banner
+    """
+
+    async def send_personal_email_alert(self, subject: str, body: str) -> bool:
+        """Sends an urgent email directly to your personal phone email address."""
+        if not settings.ALERT_EMAIL:
+            return False
+
+        try:
+            from core.safe_mailer import safe_mailer
+            res = await safe_mailer.send_plain_email(
+                to_email=settings.ALERT_EMAIL,
+                subject=f"🔥 [GTM ALERT] {subject}",
+                body=body
+            )
+            return res.get("success", False)
+        except Exception as e:
+            print(f"[Notifier] Email alert error: {e}")
+            return False
+
+    async def send_telegram_alert(self, text: str) -> bool:
+        """Sends an instant push notification to your Telegram on phone/desktop."""
+        import re as _re
+        if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_CHAT_ID:
+            return False
+
+        url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
+        safe_text = (text or "").strip()
+        if len(safe_text) > 4000:
+            safe_text = safe_text[:3980] + "\n...[truncated]"
+
+        payload = {
+            "chat_id": settings.TELEGRAM_CHAT_ID,
+            "text": safe_text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.post(url, json=payload)
+                if resp.status_code == 200:
+                    return True
+                print(f"[Notifier] Telegram HTML alert HTTP {resp.status_code}: {resp.text[:200]}")
+                # Fallback cleanly to plain text so malformed tags never silently drop alerts
+                if resp.status_code == 400:
+                    plain_text = _re.sub(r"<[^>]+>", "", safe_text)[:4000]
+                    fallback_resp = await client.post(
+                        url,
+                        json={
+                            "chat_id": settings.TELEGRAM_CHAT_ID,
+                            "text": plain_text,
+                            "disable_web_page_preview": True,
+                        },
+                    )
+                    if fallback_resp.status_code == 200:
+                        return True
+                    print(f"[Notifier] Telegram plain fallback HTTP {fallback_resp.status_code}: {fallback_resp.text[:200]}")
+                return False
+        except Exception as e:
+            print(f"[Notifier] Telegram alert error: {e}")
+            return False
+
+    async def send_daily_digest(self, summary: dict) -> bool:
+        """Pushes the 6-hour autonomous GTM work & email progress report to Telegram."""
+        import html as _html
+
+        window_h = int(summary.get("window_hours", 6) or 6)
+        sent_win = int(summary.get("emails_sent_window", 0) or 0)
+        new_win = int(summary.get("new_leads_sent_window", 0) or 0)
+        fu_win = int(summary.get("followups_sent_window", 0) or 0)
+        replies_win = int(summary.get("replies_sent_window", 0) or 0)
+        warmups_win = int(summary.get("warmups_window", 0) or 0)
+        leads_win = int(summary.get("leads_added_window", 0) or 0)
+        bounces_win = int(summary.get("bounces_window", 0) or 0)
+        inbox_rows = summary.get("per_inbox_summary") or []
+
+        sent_today = int(summary.get("sent_today", 0) or 0)
+        new_today = int(summary.get("new_leads_sent_today", 0) or 0)
+        fu_today = int(summary.get("followups_sent_today", 0) or 0)
+        total_cap = int(summary.get("total_capacity_today", 0) or 0)
+        followups_sent = int(summary.get("followups_sent", 0) or 0)
+        total_contacted = int(summary.get("total_contacted", 0) or 0)
+        replied = int(summary.get("total_replied", 0) or 0)
+        meetings = int(summary.get("meeting_booked", 0) or 0)
+        warmups_today = int(summary.get("warmups_today", 0) or 0)
+        discovered_ready = int(summary.get("discovered_ready", 0) or 0)
+        active_accounts = int(summary.get("active_accounts", 0) or 0)
+        auth_retrying = int(summary.get("auth_retrying_inboxes", 0) or 0)
+        degraded = summary.get("degraded_accounts") or []
+
+        lines = [
+            f"<b>⏱️ GTM Agent — {window_h}-Hour Autonomous Check-In</b>",
+            "",
+            f"<b>Work Done (Last {window_h} Hours):</b>",
+            f"• <b>Emails Sent ({window_h}h):</b> {sent_win} total ({new_win} new leads + {fu_win} follow-ups)",
+            f"• <b>Autonomous Replies Sent:</b> {replies_win}",
+            f"• <b>New Leads Scraped &amp; Verified:</b> +{leads_win}",
+            f"• <b>P2P Warmup Emails:</b> {warmups_win}",
+            f"• <b>Bounces Caught &amp; Cleaned:</b> {bounces_win}",
+            "",
+            "<b>Today's Pipeline &amp; Totals:</b>",
+            f"• <b>Emails Sent Today (PT):</b> {sent_today}" + (f" / {total_cap} cap" if total_cap else "") + f" ({new_today} new leads + {fu_today} follow-ups)",
+            f"• <b>Lifetime Follow-ups Sent:</b> {followups_sent}",
+            f"• <b>Total Contacted Leads:</b> {total_contacted}",
+            f"• <b>Ready Lead Buffer:</b> {discovered_ready}",
+            f"• <b>Genuine Replies:</b> {replied} | <b>Meetings Ready:</b> {meetings}",
+            f"• <b>Warmups Today:</b> {warmups_today} | <b>Active Inboxes:</b> {active_accounts}" + (f" | <b>Auto-Retrying Inboxes:</b> {auth_retrying}" if auth_retrying else ""),
+        ]
+
+        if inbox_rows:
+            lines.append("")
+            lines.append("<b>Per-Inbox Status:</b>")
+            for row in inbox_rows:
+                em = _html.escape(str(row.get("email", "")))
+                s_win = int(row.get("sent_window", 0) or 0)
+                s_tod = int(row.get("sent_today", 0) or 0)
+                st = _html.escape(str(row.get("status", "active")))
+                lines.append(f"  • <code>{em}</code>: {s_win} ({window_h}h) | {s_tod} today [{st}]")
+
+        auto_rehab = summary.get("auto_rehab_accounts") or []
+        if auto_rehab:
+            lines.append("")
+            lines.append("<b>🌱 Autonomous Self-Healing Active (0 action needed):</b>")
+            for acc in auto_rehab[:5]:
+                email = _html.escape(str(acc.get("email", "")))
+                cu = acc.get("cooldown_until")
+                if cu:
+                    time_str = str(cu)[11:16] + " UTC"
+                    lines.append(f"  • {email}: Domain resting in warmup (auto-resumes at {time_str})")
+                else:
+                    lines.append(f"  • {email}: Domain resting in peer warmup (auto-graduates)")
+
+        if degraded:
+            lines.append("")
+            lines.append("<b>⚠️ Inbox Attention Needed:</b>")
+            for acc in degraded[:5]:
+                email = _html.escape(str(acc.get("email", "")))
+                err = _html.escape(str(acc.get("last_error_message") or "check credentials")[:120])
+                lines.append(f"  - {email}: {err}")
+        else:
+            lines.append("")
+            lines.append("✅ Agent alive 24/7 — inbox reply listener active every 2.5 min.")
+
+        return await self.send_telegram_alert("\n".join(lines))
+
+    def build_warmup_report_summary(self, window_hours: int = 24) -> dict:
+        """
+        Collects 24h warmup volume and exact sending days remaining to reach 30/day.
+        Excludes already-aged accounts (warmup_mode=0) and previously-graduated accounts,
+        surfacing a graduated account ONLY on the day it finishes warming to 30/day.
+        """
+        from database import get_connection, get_system_state
+        from core.account_pool import account_pool
+
+        announced_raw = get_system_state("warmup_graduated_account_ids", "") or ""
+        already_announced = {int(x) for x in announced_raw.split(",") if x.strip().isdigit()}
+
+        win_modifier = f"-{int(window_hours)} hours"
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            rows = cur.execute("SELECT * FROM email_accounts ORDER BY id ASC").fetchall()
+            inboxes = []
+            newly_graduated_ids = []
+            warmup_24h_total = 0
+            warmup_lifetime_total = 0
+
+            for r in rows:
+                acc = dict(r)
+                acc_id = acc["id"]
+                mode = acc.get("is_warmup_enabled", 1)
+                if mode is None:
+                    mode = 1
+                # Already-aged accounts never appear in warmup reports
+                if mode == 0:
+                    continue
+
+                days_active = account_pool.get_account_active_days(acc_id)
+                if mode == 2:
+                    # FAST_AGED_SCHEDULE unlocks 30/day after active day 14 (on Day 15)
+                    days_left = max(0, 15 - days_active)
+                    ramp_label = f"Aged Ramp Day {days_active}/14"
+                else:
+                    # SCHEDULE unlocks 30/day after active day 28 (on Day 29)
+                    days_left = max(0, 29 - days_active)
+                    ramp_label = f"New Warmup Day {days_active}/28"
+
+                graduated_today = (days_left == 0)
+                if graduated_today and acc_id in already_announced:
+                    # Already announced as fully aged on a prior day — never mention again
+                    continue
+
+                target_daily = int(acc.get("daily_limit") or 30)
+                eff_limit = account_pool.calculate_effective_limit(acc) if acc.get("status") == "active" else 0
+
+                w24 = cur.execute(
+                    """
+                    SELECT COUNT(*) as cnt FROM outreach
+                    WHERE account_id = ? AND status = 'sent'
+                      AND COALESCE(is_warmup, 0) = 1
+                      AND sent_at >= datetime('now', ?)
+                    """,
+                    (acc_id, win_modifier),
+                ).fetchone()["cnt"]
+                wtot = cur.execute(
+                    """
+                    SELECT COUNT(*) as cnt FROM outreach
+                    WHERE account_id = ? AND status = 'sent'
+                      AND COALESCE(is_warmup, 0) = 1
+                    """,
+                    (acc_id,),
+                ).fetchone()["cnt"]
+
+                warmup_24h_total += int(w24 or 0)
+                warmup_lifetime_total += int(wtot or 0)
+
+                if graduated_today:
+                    newly_graduated_ids.append(acc_id)
+
+                inboxes.append({
+                    "id": acc_id,
+                    "email": acc.get("email", ""),
+                    "status": acc.get("status", "active"),
+                    "warmup_mode": mode,
+                    "ramp_label": ramp_label,
+                    "days_active": days_active,
+                    "days_left_to_30": days_left,
+                    "graduated_today": graduated_today,
+                    "current_limit": eff_limit,
+                    "target_limit": target_daily,
+                    "warmup_24h": int(w24 or 0),
+                    "warmup_total": int(wtot or 0),
+                })
+
+            return {
+                "window_hours": window_hours,
+                "warmup_24h_total": warmup_24h_total,
+                "warmup_lifetime_total": warmup_lifetime_total,
+                "inboxes": inboxes,
+                "newly_graduated_ids": newly_graduated_ids,
+            }
+        finally:
+            conn.close()
+
+    async def send_warmup_daily_report(self, summary: dict) -> bool:
+        """Pushes the once-every-24h Warmup Progress & Newly-Aged Readiness Report to Telegram."""
+        import html as _html
+        from database import get_system_state, set_system_state
+
+        win_h = int(summary.get("window_hours", 24) or 24)
+        w24_total = int(summary.get("warmup_24h_total", 0) or 0)
+        wlife_total = int(summary.get("warmup_lifetime_total", 0) or 0)
+        inboxes = summary.get("inboxes") or []
+
+        lines = [
+            f"<b>🔥 GTM Daily Warmup Report ({win_h}h)</b>",
+            "",
+            f"• <b>Warmup Emails Exchanged (Last {win_h}h):</b> {w24_total}",
+            f"• <b>Warming Inboxes Lifetime Warmups:</b> {wlife_total}",
+        ]
+        if inboxes:
+            lines.extend(["", "<b>Warming Inboxes (Target: 30/day):</b>"])
+            for box in inboxes:
+                em = _html.escape(str(box.get("email", "")))
+                st = str(box.get("status", "active"))
+                ramp = _html.escape(str(box.get("ramp_label", "")))
+                w24 = int(box.get("warmup_24h", 0) or 0)
+                wtot = int(box.get("warmup_total", 0) or 0)
+                cur_lim = int(box.get("current_limit", 0) or 0)
+                tgt = int(box.get("target_limit", 30) or 30)
+                d_left = int(box.get("days_left_to_30", 0) or 0)
+                grad_today = bool(box.get("graduated_today", False))
+
+                if st != "active":
+                    readiness = "🌱 Auto-Rehabilitating (resumes autonomously)"
+                elif grad_today or d_left == 0:
+                    readiness = f"🎓 FULLY AGED TODAY — Ready for {tgt}/day! (now {cur_lim}/day)"
+                else:
+                    readiness = f"⏳ {d_left} sending days left → {tgt}/day (now {cur_lim}/day)"
+
+                lines.append(
+                    f"• <code>{em}</code> ({ramp})\n"
+                    f"   Warmups: {w24} in {win_h}h / {wtot} total | {readiness}"
+                )
+        else:
+            lines.extend(["", "✅ All active accounts are fully aged at 30/day (no accounts currently ramping)."])
+
+        lines.extend(["", "✅ Agent alive 24/7 — autonomous warmup & outreach running."])
+        ok = await self.send_telegram_alert("\n".join(lines))
+        if ok and summary.get("newly_graduated_ids"):
+            existing_raw = get_system_state("warmup_graduated_account_ids", "") or ""
+            known = {int(x) for x in existing_raw.split(",") if x.strip().isdigit()}
+            for gid in summary["newly_graduated_ids"]:
+                if isinstance(gid, int) or str(gid).isdigit():
+                    known.add(int(gid))
+            set_system_state("warmup_graduated_account_ids", ",".join(str(x) for x in sorted(known)))
+        return ok
+
+    def build_daily_digest_summary(self, window_hours: int = 6) -> dict:
+        """Collects last-N-hours work + daily outreach, reply, pipeline, and inbox health telemetry."""
+        from database import get_connection
+        from core.account_pool import get_pacific_day_start_utc_str
+
+        pt_start_utc = get_pacific_day_start_utc_str()
+        win_modifier = f"-{int(window_hours)} hours"
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN sequence_step = 1 THEN 1 ELSE 0 END) as new_cnt,
+                    SUM(CASE WHEN sequence_step BETWEEN 2 AND 5 THEN 1 ELSE 0 END) as fu_cnt
+                FROM outreach
+                WHERE status = 'sent' AND COALESCE(is_warmup, 0) = 0
+                  AND sequence_step BETWEEN 1 AND 5 AND sent_at >= datetime('now', ?)
+                """,
+                (win_modifier,),
+            )
+            win_row = cur.fetchone()
+            new_leads_sent_window = int(win_row["new_cnt"] or 0)
+            followups_sent_window = int(win_row["fu_cnt"] or 0)
+            emails_sent_window = new_leads_sent_window + followups_sent_window
+
+            cur.execute(
+                """
+                SELECT COUNT(*) as cnt FROM outreach
+                WHERE status = 'replied' AND sequence_step = 99
+                  AND sent_at >= datetime('now', ?)
+                """,
+                (win_modifier,),
+            )
+            replies_sent_window = cur.fetchone()["cnt"]
+
+            cur.execute(
+                """
+                SELECT COUNT(*) as cnt FROM outreach
+                WHERE status = 'sent' AND COALESCE(is_warmup, 0) = 1
+                  AND sent_at >= datetime('now', ?)
+                """,
+                (win_modifier,),
+            )
+            warmups_window = cur.fetchone()["cnt"]
+
+            cur.execute(
+                "SELECT COUNT(*) as cnt FROM leads WHERE created_at >= datetime('now', ?)",
+                (win_modifier,),
+            )
+            leads_added_window = cur.fetchone()["cnt"]
+
+            cur.execute(
+                """
+                SELECT COUNT(*) as cnt FROM outreach
+                WHERE status = 'bounced' AND COALESCE(sent_at, created_at) >= datetime('now', ?)
+                """,
+                (win_modifier,),
+            )
+            bounces_window = cur.fetchone()["cnt"]
+
+            cur.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN sequence_step = 1 THEN 1 ELSE 0 END) as new_today,
+                    SUM(CASE WHEN sequence_step BETWEEN 2 AND 5 THEN 1 ELSE 0 END) as fu_today
+                FROM outreach
+                WHERE status = 'sent' AND COALESCE(is_warmup, 0) = 0
+                  AND sequence_step BETWEEN 1 AND 5 AND sent_at >= ?
+                """,
+                (pt_start_utc,),
+            )
+            tod_row = cur.fetchone()
+            new_leads_sent_today = int(tod_row["new_today"] or 0)
+            followups_sent_today = int(tod_row["fu_today"] or 0)
+            sent_today = new_leads_sent_today + followups_sent_today
+
+            cur.execute(
+                """
+                SELECT COUNT(*) as cnt FROM outreach
+                WHERE status = 'sent' AND COALESCE(is_warmup, 0) = 0
+                  AND sequence_step BETWEEN 2 AND 5
+                """
+            )
+            followups_sent = cur.fetchone()["cnt"]
+
+            cur.execute(
+                """
+                SELECT COUNT(*) as cnt FROM outreach
+                WHERE status = 'sent' AND is_warmup = 1 AND sent_at >= ?
+                """,
+                (pt_start_utc,),
+            )
+            warmups_today = cur.fetchone()["cnt"]
+
+            cur.execute(
+                "SELECT COUNT(*) as cnt FROM leads WHERE status IN ('contacted', 'replied', 'meeting_booked', 'hot_deal_in_progress')"
+            )
+            total_contacted = cur.fetchone()["cnt"]
+
+            cur.execute(
+                "SELECT COUNT(*) as cnt FROM leads WHERE status IN ('replied', 'meeting_booked', 'hot_deal_in_progress')"
+            )
+            total_replied = cur.fetchone()["cnt"]
+
+            cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE status = 'meeting_booked'")
+            meeting_booked = cur.fetchone()["cnt"]
+
+            cur.execute(
+                """
+                SELECT COUNT(*) as cnt FROM leads l
+                JOIN campaigns c ON l.campaign_id = c.id
+                WHERE l.status = 'discovered' AND c.status = 'active'
+                """
+            )
+            discovered_ready = cur.fetchone()["cnt"]
+
+            cur.execute("SELECT COUNT(*) as cnt FROM email_accounts WHERE status = 'active'")
+            active_accounts = cur.fetchone()["cnt"]
+
+            cur.execute(
+                """
+                SELECT ea.id, ea.email, ea.status,
+                       (SELECT COUNT(*) FROM outreach o
+                        WHERE o.account_id = ea.id AND o.status = 'sent'
+                          AND COALESCE(o.is_warmup, 0) = 0 AND o.sequence_step BETWEEN 1 AND 5
+                          AND o.sent_at >= datetime('now', ?)) as sent_window,
+                       (SELECT COUNT(*) FROM outreach o
+                        WHERE o.account_id = ea.id AND o.status = 'sent'
+                          AND COALESCE(o.is_warmup, 0) = 0 AND o.sequence_step BETWEEN 1 AND 5
+                          AND o.sent_at >= ?) as sent_today
+                FROM email_accounts ea
+                ORDER BY ea.id ASC
+                """,
+                (win_modifier, pt_start_utc),
+            )
+            per_inbox_summary = [dict(r) for r in cur.fetchall()]
+
+            cur.execute(
+                """
+                SELECT email, COALESCE(last_error_message, '') as last_error_message, cooldown_until
+                FROM email_accounts
+                WHERE (
+                    status = 'warmup_only'
+                    OR (cooldown_until IS NOT NULL AND cooldown_until > CURRENT_TIMESTAMP)
+                    OR last_error_message LIKE 'Auto-rehabilitating%'
+                    OR last_error_message LIKE 'Rehabilitating%'
+                )
+                  AND status != 'auth_required'
+                ORDER BY id ASC
+                """
+            )
+            auto_rehab_accounts = [dict(r) for r in cur.fetchall()]
+
+            cur.execute(
+                """
+                SELECT email, COALESCE(last_error_message, '') as last_error_message
+                FROM email_accounts
+                WHERE status = 'paused'
+                   OR (
+                       health_status = 'degraded'
+                       AND status != 'auth_required'
+                       AND status != 'warmup_only'
+                       AND (cooldown_until IS NULL OR cooldown_until <= CURRENT_TIMESTAMP)
+                       AND last_error_message NOT LIKE 'Auto-rehabilitating%'
+                       AND last_error_message NOT LIKE 'Rehabilitating%'
+                   )
+                ORDER BY id ASC
+                """
+            )
+            degraded_accounts = [dict(r) for r in cur.fetchall()]
+
+            cur.execute("SELECT COUNT(*) as cnt FROM email_accounts WHERE status = 'auth_required'")
+            auth_retrying_inboxes = cur.fetchone()["cnt"]
+
+            return {
+                "window_hours": window_hours,
+                "emails_sent_window": emails_sent_window,
+                "new_leads_sent_window": new_leads_sent_window,
+                "followups_sent_window": followups_sent_window,
+                "replies_sent_window": replies_sent_window,
+                "warmups_window": warmups_window,
+                "leads_added_window": leads_added_window,
+                "bounces_window": bounces_window,
+                "per_inbox_summary": per_inbox_summary,
+                "sent_today": sent_today,
+                "new_leads_sent_today": new_leads_sent_today,
+                "followups_sent_today": followups_sent_today,
+                "followups_sent": followups_sent,
+                "total_contacted": total_contacted,
+                "warmups_today": warmups_today,
+                "total_replied": total_replied,
+                "meeting_booked": meeting_booked,
+                "discovered_ready": discovered_ready,
+                "active_accounts": active_accounts,
+                "auth_retrying_inboxes": auth_retrying_inboxes,
+                "auto_rehab_accounts": auto_rehab_accounts,
+                "degraded_accounts": degraded_accounts,
+            }
+        finally:
+            conn.close()
+
+    async def send_ntfy_alert(self, title: str, message: str) -> bool:
+        """
+        Sends an instant push notification to your phone via free ntfy.sh app.
+        Zero signup required. Just subscribe to the topic on your phone!
+        """
+        if not settings.NTFY_TOPIC:
+            return False
+
+        url = f"https://ntfy.sh/{settings.NTFY_TOPIC}"
+        headers = {
+            "Title": title,
+            "Priority": "urgent",
+            "Tags": "fire,moneybag"
+        }
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.post(url, content=message.encode("utf-8"), headers=headers)
+                return resp.status_code == 200
+        except Exception as e:
+            print(f"[Notifier] ntfy.sh alert error: {e}")
+            return False
+
+    async def send_discord_alert(self, title: str, description: str, fields: list = None) -> bool:
+        """Sends rich embed card to a private Discord channel webhook on your phone."""
+        if not settings.DISCORD_WEBHOOK_URL:
+            return False
+
+        embed = {
+            "title": f"🔥 {title}",
+            "description": description,
+            "color": 15158332, # Fire Red
+            "fields": fields or []
+        }
+        payload = {"embeds": [embed]}
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.post(settings.DISCORD_WEBHOOK_URL, json=payload)
+                return resp.status_code in (200, 204)
+        except Exception as e:
+            print(f"[Notifier] Discord alert error: {e}")
+            return False
+
+    async def dispatch_hot_lead_alert(
+        self,
+        company_name: str,
+        prospect_email: str,
+        intent: str,
+        prospect_reply: str,
+        recommended_reply: str,
+        website: str = "",
+        inbox_email: str = "",
+        lead_source: str = "",
+        conversation_summary: str = "",
+        actions_taken: Optional[List[str]] = None,
+        dedup_key: str = "",
+        auto_replied: Optional[bool] = None,
+        auto_reply_error: str = "",
+    ) -> Dict[str, bool]:
+        """
+        Master Alert Dispatcher:
+        Fires strictly ONCE per unique incoming prospect reply with inbox attribution,
+        lead source, autonomous reply confirmation, and full conversation summary when meeting/deal ready.
+        """
+        effective_dedup = (dedup_key or "").strip() or hashlib.sha256(
+            f"{(prospect_email or '').strip().lower()}|{(intent or '').strip()}|{(prospect_reply or '').strip()[:300]}".encode("utf-8", errors="ignore")
+        ).hexdigest()
+
+        if effective_dedup in _DISPATCHED_DEDUP_KEYS:
+            return {"deduplicated": True, "email_alert": False, "telegram_alert": False, "ntfy_alert": False, "discord_alert": False}
+
+        # Persistent dedup check across daemon restarts
+        try:
+            conn_d = get_connection()
+            cur_d = conn_d.cursor()
+            cur_d.execute("""
+            CREATE TABLE IF NOT EXISTS system_notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                status TEXT DEFAULT 'unread',
+                dedup_key TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+            """)
+            cols = [r[1] for r in cur_d.execute("PRAGMA table_info(system_notifications)").fetchall()]
+            if "dedup_key" not in cols:
+                cur_d.execute("ALTER TABLE system_notifications ADD COLUMN dedup_key TEXT")
+            existing = cur_d.execute(
+                "SELECT id FROM system_notifications WHERE dedup_key = ? LIMIT 1",
+                (effective_dedup,),
+            ).fetchone()
+            conn_d.commit()
+            conn_d.close()
+            if existing:
+                _DISPATCHED_DEDUP_KEYS.add(effective_dedup)
+                return {"deduplicated": True, "email_alert": False, "telegram_alert": False, "ntfy_alert": False, "discord_alert": False}
+        except Exception as e:
+            print(f"[Notifier] Dedup check notice: {e}")
+
+        _DISPATCHED_DEDUP_KEYS.add(effective_dedup)
+        title = f"Hot Lead Ready: {company_name} ({intent})"
+
+        if auto_replied is True:
+            reply_label_plain = "🚀 AI Auto-Reply Sent"
+            reply_label_html = "🚀 <b>AI Auto-Reply Sent:</b>"
+        elif auto_replied is False and auto_reply_error:
+            reply_label_plain = f"⚠️ Auto-Reply Failed ({auto_reply_error[:120]})"
+            reply_label_html = "⚠️ <b>Auto-Reply Failed:</b>"
+        elif auto_replied is False:
+            reply_label_plain = "📝 AI Reply Draft (Auto-Reply Disabled / Handled)"
+            reply_label_html = "📝 <b>AI Reply Draft (Auto-Reply Disabled):</b>"
+        else:
+            reply_label_plain = "🚀 Autonomous AI Reply"
+            reply_label_html = "🚀 <b>Autonomous AI Reply:</b>"
+
+        # 1. Terminal High-Visibility Banner
+        print("\n" + "🔥" * 32)
+        print(f"🔥 [HOT OPPORTUNITY ALERT] {company_name} ({prospect_email}) via {inbox_email or 'unknown inbox'} ({intent})")
+        print(f"🔥 Prospect said: \"{prospect_reply}\"")
+        print(f"🔥 {reply_label_plain}:\n{recommended_reply}")
+        print("🔥" * 32 + "\n")
+
+        # 2. Record in SQLite Notifications (with dedup_key)
+        try:
+            conn = get_connection()
+            cursor = conn.cursor()
+            cursor.execute("""
+            INSERT INTO system_notifications (title, message, channel, dedup_key)
+            VALUES (?, ?, ?, ?)
+            """, (title, f"Inbox: {inbox_email}\nSource: {lead_source}\nProspect: {prospect_reply}\n\n{reply_label_plain}: {recommended_reply}", "hot_lead", effective_dedup))
+            conn.commit()
+            conn.close()
+        except Exception as e:
+            print(f"[Notifier] DB record error: {e}")
+
+        import html as _html
+        if auto_replied is False and auto_reply_error:
+            reply_label_html = f"⚠️ <b>Auto-Reply Failed</b> (<code>{_html.escape(str(auto_reply_error)[:120])}</code>):"
+
+        # Formatted messages for mobile push (HTML-escaped to prevent 400 drops on '&', '<', '>')
+        safe_intent = _html.escape(str(intent or ""))
+        safe_company = _html.escape(str(company_name or ""))
+        safe_email = _html.escape(str(prospect_email or ""))
+        safe_website = _html.escape(str(website or "N/A"))
+        safe_inbox = _html.escape(str(inbox_email or "Check assigned Gmail inbox"))
+        safe_source = _html.escape(str(lead_source or ""))
+        clean_actions = [a for a in (actions_taken or []) if a and a != "NONE"]
+        safe_actions = _html.escape(", ".join(clean_actions))
+        safe_reply = _html.escape(str(prospect_reply or "")[:1100])
+        safe_rec = _html.escape(str(recommended_reply or "")[:1100])
+        safe_summary = _html.escape(str(conversation_summary or "")[:1200])
+
+        if intent == "MEETING_READY":
+            header = f"📅 <b>MEETING READY — {safe_company}</b>"
+        elif intent == "ASYNC_DEAL_READY":
+            header = f"💰 <b>DEAL READY — {safe_company}</b>"
+        else:
+            header = f"📩 <b>PROSPECT REPLY ({safe_intent}) — {safe_company}</b>"
+
+        tg_parts = [
+            header,
+            "",
+            f"📥 <b>Gmail Inbox:</b> <code>{safe_inbox}</code>",
+            f"👤 <b>Prospect:</b> {safe_email}",
+            f"🌐 <b>Website:</b> {safe_website}",
+        ]
+        if safe_source:
+            tg_parts.append(f"🧭 <b>Source:</b> {safe_source}")
+        if safe_actions:
+            tg_parts.append(f"🛠️ <b>Actions / Attachments:</b> {safe_actions}")
+        tg_parts.extend([
+            "",
+            f"<b>Prospect Said:</b>\n<i>\"{safe_reply}\"</i>",
+            "",
+            f"{reply_label_html}\n<code>{safe_rec}</code>",
+        ])
+        if safe_summary:
+            tg_parts.extend(["", f"🧾 <b>Conversation Summary:</b>\n{safe_summary}"])
+
+        telegram_html = "\n".join(tg_parts)
+
+        email_body = (
+            f"HOT LEAD ALERT: {company_name} has replied!\n\n"
+            f"Your Gmail Inbox: {inbox_email or 'Unknown'}\n"
+            f"Intent: {intent}\n"
+            f"Company: {company_name}\n"
+            f"Email: {prospect_email}\n"
+            f"Website: {website}\n"
+            f"Source: {lead_source or 'N/A'}\n\n"
+            f"--- PROSPECT'S MESSAGE ---\n"
+            f"\"{prospect_reply}\"\n\n"
+            f"--- {reply_label_plain.upper()} ---\n"
+            f"{recommended_reply}\n"
+            + (f"\n--- FULL CONVERSATION SUMMARY ---\n{conversation_summary}\n" if conversation_summary else "")
+            + f"\nSent/logged automatically in {inbox_email or 'Gmail'}."
+        )
+
+        discord_fields = [
+            {"name": "Gmail Inbox", "value": inbox_email or "N/A", "inline": True},
+            {"name": "Company", "value": company_name, "inline": True},
+            {"name": "Intent", "value": intent, "inline": True},
+            {"name": "Prospect Said", "value": f"\"{prospect_reply[:300]}\"", "inline": False},
+            {"name": reply_label_plain, "value": recommended_reply[:500], "inline": False}
+        ]
+
+        # Execute parallel dispatch across all active notification channels
+        tasks = [
+            self.send_personal_email_alert(title, email_body),
+            self.send_telegram_alert(telegram_html),
+            self.send_ntfy_alert(title, f"{company_name}: \"{prospect_reply[:100]}\"\n\nReply: {recommended_reply[:150]}"),
+            self.send_discord_alert(title, f"**Prospect Said:** \"{prospect_reply[:200]}\"", discord_fields)
+        ]
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        return {
+            "email_alert": bool(results[0]) if not isinstance(results[0], Exception) else False,
+            "telegram_alert": bool(results[1]) if not isinstance(results[1], Exception) else False,
+            "ntfy_alert": bool(results[2]) if not isinstance(results[2], Exception) else False,
+            "discord_alert": bool(results[3]) if not isinstance(results[3], Exception) else False
+        }
+
+    _last_startup_alert_at: float = 0.0
+
+    async def send_startup_alert(self, trigger_source: str = "System Startup / Watchdog") -> bool:
+        """Sends an autonomous Telegram notification whenever the agent starts or restarts."""
+        import time
+        import html as _html
+        from zoneinfo import ZoneInfo
+        from datetime import datetime
+        from config import settings
+        from database import get_connection
+        from core.account_pool import account_pool
+
+        # 45-second debounce so rapid supervisor cycles never duplicate messages
+        now_ts = time.time()
+        if (now_ts - self._last_startup_alert_at) < 45.0:
+            return False
+        self._last_startup_alert_at = now_ts
+
+        now_ist = datetime.now()
+        et_tz = ZoneInfo("America/New_York")
+        now_et = datetime.now(et_tz)
+
+        ist_str = now_ist.strftime("%I:%M %p IST (%d %b)")
+        et_str = now_et.strftime("%I:%M %p ET")
+
+        # Business hours check (8:00 AM to 5:30 PM ET)
+        et_hour = now_et.hour + (now_et.minute / 60.0)
+        is_biz_hours = (8.0 <= et_hour <= 17.5) and (now_et.weekday() < 6 or settings.SEND_ON_SUNDAYS)
+
+        if is_biz_hours:
+            biz_status = f"🟢 <b>US Business Hours OPEN ({et_str}):</b> Dispatching cold leads with 4-min interleaved delays."
+        else:
+            biz_status = f"🌙 <b>Outside US Hours ({et_str}):</b> Holding cold sends to protect domain reputation. Auto-dispatch will begin at 8:00 AM ET (~6:30 PM IST)."
+
+        conn = get_connection()
+        c = conn.cursor()
+
+        # Drafted uncontacted leads
+        ready_leads = 0
+        try:
+            row_l = c.execute("""
+                SELECT COUNT(DISTINCT l.id) as cnt
+                FROM leads l
+                JOIN outreach o ON l.id = o.lead_id
+                WHERE l.status IN ('discovered', 'ready_for_outreach')
+                  AND o.sequence_step = 1 AND o.status = 'drafted'
+                  AND l.email != '' AND l.email IS NOT NULL
+            """).fetchone()
+            ready_leads = row_l["cnt"] if row_l else 0
+        except Exception:
+            pass
+
+        # Inboxes
+        accounts = []
+        try:
+            accounts = c.execute("SELECT id, email, status, is_warmup_enabled, cooldown_until FROM email_accounts ORDER BY id ASC").fetchall()
+        except Exception:
+            pass
+        conn.close()
+
+        inbox_lines = []
+        active_count = 0
+        cooldown_count = 0
+        for acc in accounts:
+            em = _html.escape(acc["email"])
+            st = acc["status"]
+            if st == "active":
+                active_count += 1
+                days = account_pool.get_account_active_days(acc["id"])
+                eff = account_pool.calculate_effective_limit(dict(acc))
+                stage_lbl = account_pool.get_warmup_stage_label(dict(acc), days_active=days)
+                inbox_lines.append(f"  • <code>{em}</code>: <b>Active</b> ({stage_lbl} | {eff}/day limit)")
+            elif st == "warmup_only":
+                cooldown_count += 1
+                inbox_lines.append(f"  • <code>{em}</code>: <b>Warmup-Only</b> (recovers on Nov 15 5:00 PM IST)")
+            else:
+                inbox_lines.append(f"  • <code>{em}</code>: <b>{st.capitalize()}</b>")
+
+        lines = [
+            "🚀 <b>GTM Autonomous Agent Started & Online</b>",
+            "",
+            f"• <b>Trigger:</b> {_html.escape(trigger_source)}",
+            f"• <b>Current Time:</b> {ist_str} | {et_str}",
+            f"• <b>Inboxes:</b> {active_count} active sending ({cooldown_count} in warmup cooldown)",
+            f"• <b>Lead Buffer:</b> {ready_leads} verified prospects queued in CRM",
+            "",
+            "<b>Inboxes Status:</b>",
+            *inbox_lines,
+            "",
+            "<b>Current Work & Immediate Schedule:</b>",
+            f"• <b>Cold Outreach:</b> {biz_status}",
+            "• <b>Reply Listener:</b> 🟢 Active 24/7 (polling every 2.5 min for replies, objections & bounces)",
+            "• <b>Peer Warmup:</b> 🟢 Active (scheduled peer-to-peer exchanges across inboxes)",
+            "• <b>Self-Healing Watchdog:</b> 🟢 Active (reboots automatically if laptop sleeps)",
+            "",
+            "✅ <i>Agent is working autonomously in background. No manual action needed.</i>"
+        ]
+
+        msg = "\n".join(lines)
+        return await self.send_telegram_alert(msg)
+
+    async def send_wake_alert(self, asleep_minutes: int = 0) -> bool:
+        """Sends an autonomous Telegram notification whenever the machine resumes from sleep/standby/lid closed."""
+        import os
+        import html as _html
+        from zoneinfo import ZoneInfo
+        from datetime import datetime
+        from database import get_connection
+        from core.account_pool import account_pool
+
+        now_ist = datetime.now()
+        et_tz = ZoneInfo("America/New_York")
+        now_et = datetime.now(et_tz)
+
+        ist_str = now_ist.strftime("%I:%M %p IST")
+        et_str = now_et.strftime("%I:%M %p ET")
+
+        summary = account_pool.get_pool_summary()
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE status IN ('contacted', 'replied', 'meeting_booked')")
+        total_contacted = cur.fetchone()["cnt"]
+        cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE status IN ('discovered', 'ready_for_outreach')")
+        ready_leads = cur.fetchone()["cnt"]
+        conn.close()
+
+        lines = [
+            "⚡ <b>GTM Agent Resumed / Laptop Reopened</b>",
+            "",
+            f"• <b>Standby Duration:</b> ~{asleep_minutes} mins (resumed at {ist_str} | {et_str})",
+            f"• <b>Process Status:</b> 🟢 Running (PID {os.getpid()})",
+            f"• <b>Emails Sent Today:</b> {summary.get('total_sent_today', 0)} / {summary.get('total_capacity_today', 0)} daily limit",
+            f"• <b>Total Contacted Leads:</b> {total_contacted}",
+            f"• <b>Lead Buffer:</b> {ready_leads} drafted prospects ready",
+            f"• <b>Active Inboxes:</b> {summary.get('total_accounts', 0)} connected",
+            "",
+            "✅ <i>Background outreach, reply listener & peer warmup immediately resumed.</i>"
+        ]
+        return await self.send_telegram_alert("\n".join(lines))
+
+notifier = RemoteNotifier()
+

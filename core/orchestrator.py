@@ -1,0 +1,202 @@
+import asyncio
+from typing import Dict, Any, List, Optional
+from core.planner import generate_gtm_strategy
+from scrapers.lead_discovery import search_leads
+from scrapers.crawl_engine import crawl_website
+from scrapers.social_reach import inspect_social_reach
+from core.human_lead_finder import extract_verified_human_lead
+from core.clean_copywriter import generate_safe_sequence
+from auditor.pain_point_engine import audit_lead_pain_points
+from generator.funnel_builder import generate_dynamic_funnel_html
+from generator.dossier_builder import build_pre_call_dossier
+from core.safe_mailer import safe_mailer
+from database import (
+    save_campaign, save_lead, update_lead_status,
+    save_audit, save_funnel, save_outreach, save_dossier,
+    get_campaign_leads
+)
+
+class GTMOrchestrator:
+    """The master orchestrator coordinating all autonomous GTM agent nodes."""
+
+    async def run_pipeline(
+        self,
+        offer: str,
+        icp: str,
+        location: str = "",
+        lead_limit: int = 5,
+        auto_send_first_email: bool = False,
+        progress_callback = None
+    ) -> Dict[str, Any]:
+        """
+        Executes the human-first plain-text GTM cycle:
+        Plan -> Discover -> Verify Email -> Crawl4AI -> Agent-Reach -> Audit Pain Points -> Draft 8-Day Sequence -> Build Sales Dossier
+        """
+        async def notify(stage: str, message: str):
+            print(f"[{stage.upper()}] {message}")
+            if progress_callback:
+                await progress_callback(stage, message)
+
+        # 1. Strategy & Planning Node
+        await notify("planning", f"Planning anti-spam outreach strategy for: {offer[:35]}...")
+        strategy = await generate_gtm_strategy(offer, icp, location)
+        
+        campaign_id = save_campaign(
+            offer=offer,
+            icp=icp,
+            location=location,
+            name=f"{icp} - {offer[:25]}",
+            strategy=strategy
+        )
+
+        # 2. Lead Discovery Node
+        search_queries = strategy.get("search_queries") or [f"{icp} {location}"]
+        search_query = search_queries[0] if search_queries else f"{icp} {location}"
+        await notify("prospecting", f"Hunting live business entities for: '{search_query}'...")
+        raw_leads = await search_leads(query=search_query, location=location, limit=lead_limit)
+        await notify("prospecting", f"Discovered {len(raw_leads)} targets.")
+
+        processed_leads = []
+
+        # 3. Process Each Lead through the Anti-Spam Pipeline with Fault Isolation
+        for idx, lead_info in enumerate(raw_leads):
+            company_name = lead_info["company_name"]
+            website = lead_info["website"]
+            await notify("crawling", f"({idx+1}/{len(raw_leads)}) Crawling {company_name} for verified human email & site health...")
+
+            try:
+                # Extract real verified email + decision maker + MX verification
+                lead_extraction = await extract_verified_human_lead(company_name, website)
+                lead_info["email"] = lead_extraction.get("verified_email", "")
+                lead_info["decision_maker"] = lead_extraction.get("decision_maker", "")
+                lead_info["mx_valid"] = lead_extraction.get("mx_valid", True)
+
+                # Zero Bounce Protection: skip domains that cannot receive email
+                if not lead_info["mx_valid"]:
+                    await notify("crawling", f"Skipped {company_name} ({lead_info['email']}): Zero MX records found. Deliverability protected.")
+                    continue
+
+                # Crawl website using Crawl4AI
+                crawl_data = await crawl_website(website)
+
+                # Inspect genuine multi-channel social footprint using Agent-Reach discovery
+                social_data = inspect_social_reach(
+                    company_name=company_name,
+                    website=website,
+                    external_links=crawl_data.get("external_links", []),
+                    page_text=crawl_data.get("markdown", "")
+                )
+                lead_info["social_profiles"] = social_data.get("profiles", {})
+
+                # Save initial lead record in CRM
+                lead_id = save_lead(campaign_id, lead_info)
+
+                # Audit & Scoring Node
+                await notify("auditing", f"Auditing pain points & calculating Propensity Score for {company_name}...")
+                audit_result = await audit_lead_pain_points(
+                    company_name=company_name,
+                    website=website,
+                    crawl_data=crawl_data,
+                    offer=offer,
+                    icp=icp,
+                    rating=lead_info.get("rating", 0.0),
+                    review_count=lead_info.get("review_count", 0)
+                )
+
+                # Save Audit
+                audit_slug = f"audit-{lead_id}-{company_name.lower().replace(' ', '-')[:20]}"
+                audit_result["audit_slug"] = audit_slug
+                save_audit(lead_id, audit_result)
+
+                # Update Lead in CRM with Score
+                update_lead_status(
+                    lead_id=lead_id,
+                    status="audited",
+                    lead_score=audit_result["lead_score"],
+                    score_breakdown=audit_result["score_breakdown"]
+                )
+
+                # 4. Generate 5-Touch High-Converting Sequence (Strict <70 words on Touch 1, <35 words follow-ups)
+                await notify("copywriting", f"Drafting 5-touch high-converting follow-up sequence for {company_name}...")
+                primary_pain = audit_result.get("identified_pain_points", ["friction in mobile client intake"])[0]
+                seq = await generate_safe_sequence(
+                    company_name=company_name,
+                    website=website,
+                    offer=offer,
+                    detected_pain=primary_pain,
+                    decision_maker=lead_info.get("decision_maker", ""),
+                    icp=icp
+                )
+
+                # Save all 5 spaced sequence steps (Touch 1 to Touch 5: Days 1, 3, 7, 11, 15)
+                for s in range(1, 6):
+                    body_text = seq.get(f"step_{s}") or seq.get(f"day_{s}", "")
+                    step_subj = seq["subject"] if s == 1 else f"Re: {seq['subject']}"
+                    save_outreach(lead_id, channel="email", subject=step_subj, body=body_text, step=s)
+
+                # Optional Funnel asset kept in background
+                funnel_data = generate_dynamic_funnel_html(
+                    company_name=company_name,
+                    website=website,
+                    offer=offer,
+                    audit_data=audit_result
+                )
+                save_funnel(lead_id, funnel_data["slug"], funnel_data["headline"], funnel_data["subheadline"], funnel_data["html_content"])
+
+                # 5. Pre-Call Sales Dossier & Dynamic Pricing Node
+                await notify("dossier", f"Generating pre-call sales briefing & pricing playbook for {company_name}...")
+                dossier_data = await build_pre_call_dossier(
+                    company_name=company_name,
+                    website=website,
+                    offer=offer,
+                    icp=icp,
+                    audit_data=audit_result
+                )
+                save_dossier(lead_id, dossier_data)
+
+                # 6. Auto-send Step 1 if requested and daily cap allows
+                if auto_send_first_email and lead_info["email"]:
+                    if safe_mailer.can_send_today():
+                        await notify("outbound", f"Safely dispatching Day 1 email to {lead_info['email']}...")
+                        res = await safe_mailer.send_plain_email(
+                            to_email=lead_info["email"],
+                            subject=seq["subject"],
+                            body=seq["day_1"]
+                        )
+                        if res.get("success"):
+                            acc_id = res.get("account_id")
+                            update_lead_status(lead_id, status="contacted")
+                            from database import get_connection
+                            conn = get_connection()
+                            cursor = conn.cursor()
+                            cursor.execute("UPDATE leads SET assigned_account_id = ? WHERE id = ?", (acc_id, lead_id))
+                            cursor.execute("""
+                            UPDATE outreach SET status = 'sent', account_id = ?, sent_at = CURRENT_TIMESTAMP 
+                            WHERE lead_id = ? AND sequence_step = 1
+                            """, (acc_id, lead_id))
+                            conn.commit()
+                            conn.close()
+                            await safe_mailer.wait_human_delay()
+                    else:
+                        await notify("outbound", f"Daily volume cap reached. Queued for tomorrow.")
+                        update_lead_status(lead_id, status="queued")
+                else:
+                    update_lead_status(lead_id, status="ready_for_outreach")
+
+                processed_leads.append(lead_id)
+                await asyncio.sleep(1.0) # Free tier token smoothing
+
+            except Exception as err:
+                print(f"[Orchestrator] Warning processing lead {company_name}: {err}")
+                await notify("warning", f"Notice for {company_name}: {err}. Continuing pipeline...")
+                continue
+
+        await notify("completed", f"Cycle complete! {len(processed_leads)} leads ready with verified emails and 8-day sequences.")
+        return {
+            "campaign_id": campaign_id,
+            "leads_processed": len(processed_leads),
+            "leads": get_campaign_leads(campaign_id),
+            "strategy": strategy
+        }
+
+gtm_orchestrator = GTMOrchestrator()

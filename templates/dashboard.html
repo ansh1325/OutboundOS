@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Autonomous GTM Agent | 20-Inbox Multi-Account Control</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Plus Jakarta Sans', sans-serif; }
+        .mono { font-family: 'JetBrains Mono', monospace; }
+        .glass { background: rgba(15, 23, 42, 0.75); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.08); }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased flex flex-col">
+
+    <!-- Top Navigation Bar -->
+    <header class="border-b border-slate-800 bg-slate-900/60 sticky top-0 z-50 backdrop-blur-md">
+        <div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
+            <div class="flex items-center space-x-3">
+                <div class="h-9 w-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-lg text-white shadow-lg shadow-blue-500/20">
+                    ⚡
+                </div>
+                <div>
+                    <span class="font-extrabold text-base tracking-tight text-white flex items-center gap-2">
+                        RADHA GTM <span class="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">20-Inbox Pool</span>
+                    </span>
+                    <span class="text-xs text-slate-400 block -mt-1">Round-Robin Rotation • Auto-Warmup Ramp</span>
+                </div>
+            </div>
+
+            <div class="flex items-center space-x-3 text-xs">
+                <!-- Targeting Chat Button -->
+                <a href="/chat" class="px-3 py-1.5 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/35 text-indigo-300 border border-indigo-500/40 transition flex items-center gap-1.5 font-semibold">
+                    <span>💬</span> Targeting Chat
+                </a>
+                <!-- Followups Button -->
+                <a href="/followups" class="px-3 py-1.5 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 transition flex items-center gap-1.5 font-semibold">
+                    <span>📨</span> Follow-ups Pipeline
+                </a>
+                <!-- Pool Capacity Badge -->
+                <div class="flex items-center space-x-2 bg-slate-900/90 border border-slate-700/80 px-3 py-1.5 rounded-xl">
+                    <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                    <span class="text-slate-400">Total Pool Capacity:</span>
+                    <span id="navPoolCapacity" class="font-mono font-bold text-white">0 / 0 Today</span>
+                </div>
+                <div class="text-slate-400 hidden sm:block">
+                    Brain: <span class="text-blue-400 font-mono font-semibold">Groq 120B</span>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-6 py-8 space-y-8">
+
+        <!-- Top Overview & Launch Control -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            
+            <!-- Left: Campaign Launch Control Form -->
+            <div class="lg:col-span-7 glass rounded-3xl p-6 sm:p-8 space-y-6">
+                <div>
+                    <h2 class="text-xl sm:text-2xl font-extrabold text-white flex items-center gap-2">
+                        <span>🎯</span> Deploy Multi-Account Outreach
+                    </h2>
+                    <p class="text-xs sm:text-sm text-slate-400 mt-1">
+                        Discovers verified decision-maker emails, crawls for real friction, and generates 8-day daily plain-text sequences (strictly &lt;100 words, 30-40 char subjects, 0 links on Day 1).
+                    </p>
+                </div>
+
+                <form id="launchForm" class="space-y-4">
+                    <div>
+                        <label class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                            Your Agency Service / Offer
+                        </label>
+                        <input type="text" id="offerInput" required
+                            class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
+                            placeholder="e.g. AI Inbound Voice Bot & Speed-to-Lead Automation"
+                            value="AI Inbound Voice Agent & Speed-to-Lead Automation">
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                            <label class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                                Target ICP / Niche
+                            </label>
+                            <input type="text" id="icpInput" required
+                                class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
+                                placeholder="e.g. Cosmetic Dentists, Emergency Plumbers, Med-Spas"
+                                value="Cosmetic Dentists">
+                        </div>
+
+                        <div>
+                            <label class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                                Target City / Location
+                            </label>
+                            <input type="text" id="locationInput"
+                                class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
+                                placeholder="e.g. Dallas, TX or London, UK"
+                                value="Dallas, TX">
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-between pt-2">
+                        <div class="flex items-center space-x-2 text-xs text-slate-400">
+                            <span>Prospecting Batch:</span>
+                            <select id="batchLimit" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200 text-xs">
+                                <option value="3" selected>3 Leads (Fast Demo)</option>
+                                <option value="5">5 Leads</option>
+                                <option value="10">10 Leads (Daily Batch)</option>
+                                <option value="20">20 Leads (Full Batch)</option>
+                            </select>
+                        </div>
+
+                        <button type="submit" id="submitBtn"
+                            class="inline-flex items-center justify-center px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 font-bold text-sm text-white shadow-lg shadow-blue-600/30 transition transform hover:-translate-y-0.5">
+                            <span id="btnText">Deploy Outreach Agent 🚀</span>
+                            <svg id="btnSpinner" class="hidden animate-spin -ml-1 mr-3 h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
+                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+                            </svg>
+                        </button>
+                    </div>
+                </form>
+            </div>
+
+            <!-- Right: Live Activity Stream -->
+            <div class="lg:col-span-5 glass rounded-3xl p-6 sm:p-8 flex flex-col justify-between">
+                <div>
+                    <div class="flex items-center justify-between mb-3">
+                        <h3 class="text-sm font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                            Live Outreach Stream
+                        </h3>
+                        <span class="text-[10px] mono text-slate-500">Human Jitter: 180-420s</span>
+                    </div>
+                    <div id="logStream" class="h-64 overflow-y-auto bg-slate-950/80 rounded-2xl p-4 border border-slate-800/80 space-y-2 mono text-xs text-slate-300">
+                        <div class="text-slate-500">// Ready. 20-account inbox pool active.</div>
+                        <div class="text-slate-500">// Rule 1: Subject lines max 30-40 characters.</div>
+                        <div class="text-slate-500">// Rule 2: Body length strictly under 100 words.</div>
+                        <div class="text-slate-500">// Rule 3: Zero links in Email 1 to ensure primary inbox.</div>
+                    </div>
+                </div>
+
+                <div class="mt-4 pt-4 border-t border-slate-800/60 flex items-center justify-between text-xs text-slate-400">
+                    <div>Status: <span id="agentStatusText" class="text-emerald-400 font-medium">Idle</span></div>
+                    <button onclick="clearLogs()" class="text-slate-500 hover:text-slate-300 transition text-[11px]">Clear</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 20-Account Inbox Pool Manager Section -->
+        <div class="glass rounded-3xl p-6 sm:p-8 space-y-6 border border-emerald-500/20">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                    <h3 class="text-xl font-bold text-white flex items-center gap-2">
+                        <span>📬</span> 20-Inbox Account Pool & Warmup Monitor
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-0.5">
+                        Add up to 20 free Gmail/Outlook accounts. The agent rotates through them automatically and enforces the 14-day warmup ramp (5 → 12 → 20 → 30/day).
+                    </p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button onclick="pollInboxesForReplies()" class="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 font-bold text-xs text-white shadow-lg shadow-purple-600/20 transition flex items-center gap-1.5">
+                        <span>📥</span> Check Inboxes for Replies
+                    </button>
+                    <button onclick="toggleAddAccountModal()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-xs text-white shadow-lg shadow-emerald-600/20 transition">
+                        + Add Email Account
+                    </button>
+                </div>
+            </div>
+
+            <!-- Pool KPI Grid -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                    <span class="text-[11px] text-slate-400 font-medium">Inboxes in Pool</span>
+                    <div id="statTotalAccounts" class="text-2xl font-bold text-white mt-1">0 / 20</div>
+                </div>
+                <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                    <span class="text-[11px] text-slate-400 font-medium">Total Daily Capacity</span>
+                    <div id="statTotalCapacity" class="text-2xl font-bold text-emerald-400 mt-1">0 / day</div>
+                </div>
+                <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                    <span class="text-[11px] text-slate-400 font-medium">Emails Sent Today</span>
+                    <div id="statSentToday" class="text-2xl font-bold text-blue-400 mt-1">0</div>
+                </div>
+                <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
+                    <span class="text-[11px] text-slate-400 font-medium">Remaining Capacity</span>
+                    <div id="statRemainingCapacity" class="text-2xl font-bold text-indigo-400 mt-1">0</div>
+                </div>
+            </div>
+
+            <!-- Connected Accounts Table -->
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                    <thead>
+                        <tr class="border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider font-bold">
+                            <th class="py-2.5 px-3">Sender Email</th>
+                            <th class="py-2.5 px-3">Provider</th>
+                            <th class="py-2.5 px-3">Warmup Stage</th>
+                            <th class="py-2.5 px-3">Today's Cap</th>
+                            <th class="py-2.5 px-3">Sent Today</th>
+                            <th class="py-2.5 px-3 text-right">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="accountsTableBody" class="divide-y divide-slate-800/40">
+                        <tr>
+                            <td colspan="6" class="py-6 text-center text-slate-500">
+                                No accounts added yet. Click "+ Add Email Account" to connect your first Gmail or Outlook inbox!
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- CRM Leads Table with 8-Day Sequence & Reply Simulator -->
+        <div class="glass rounded-3xl p-6 sm:p-8 space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                    <h3 class="text-xl font-bold text-white flex items-center gap-2">
+                        <span>👥</span> Leads & Outreach Queue
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-0.5">
+                        Verified human emails, 5-touch strategic cadence (Days 1, 3, 7, 11, 15), 30/day cap per inbox, and instant stop-on-reply.
+                    </p>
+                </div>
+                <div class="flex items-center space-x-2">
+                    <button onclick="toggleCsvImportModal()" class="px-3 py-1.5 rounded-lg border border-blue-500/30 bg-blue-950/40 text-xs font-semibold text-blue-300 hover:bg-blue-900/50 transition flex items-center gap-1.5">
+                        📥 Import CSV (Apollo / Clay)
+                    </button>
+                    <button onclick="triggerCadence()" class="px-3 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-950/40 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/50 transition flex items-center gap-1.5">
+                        ⚡ Run Daily 30-Email Cycle
+                    </button>
+                    <button onclick="loadLeads()" class="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs text-slate-300 hover:bg-slate-800 transition">
+                        ↻ Refresh
+                    </button>
+                </div>
+            </div>
+
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs sm:text-sm">
+                    <thead>
+                        <tr class="border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider font-bold">
+                            <th class="py-3 px-4">Company & Verified Email</th>
+                            <th class="py-3 px-4">Opportunity Score</th>
+                            <th class="py-3 px-4">Discovered Pain Point</th>
+                            <th class="py-3 px-4">Outreach Status</th>
+                            <th class="py-3 px-4 text-right">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="leadsTableBody" class="divide-y divide-slate-800/60">
+                        <tr>
+                            <td colspan="5" class="py-12 text-center text-slate-500 text-xs">
+                                No leads yet. Click "Deploy Outreach Agent 🚀" above to start hunting.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </main>
+
+    <!-- Modal for Adding Email Accounts -->
+    <div id="accountModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 sm:p-8 space-y-5 shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                <h3 class="text-lg font-bold text-white">Connect Email Account</h3>
+                <button onclick="toggleAddAccountModal()" class="h-8 w-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center">✕</button>
+            </div>
+            
+            <form id="addAccountForm" class="space-y-4 text-xs">
+                <div>
+                    <label class="block font-bold uppercase text-slate-300 mb-1">Email Address</label>
+                    <input type="email" id="accEmail" required placeholder="e.g. mike.growth@gmail.com"
+                        class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold uppercase text-slate-300 mb-1">Display Name</label>
+                        <input type="text" id="accDisplayName" placeholder="e.g. Mike from Growth Team"
+                            class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white" value="Growth Team">
+                    </div>
+                    <div>
+                        <label class="block font-bold uppercase text-slate-300 mb-1">Provider Type</label>
+                        <select id="accProvider" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                            <option value="gmail" selected>Gmail / Google</option>
+                            <option value="outlook">Outlook / Hotmail</option>
+                            <option value="custom">Other SMTP</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block font-bold uppercase text-slate-300 mb-1">App Password / Password</label>
+                    <input type="password" id="accPassword" required placeholder="16-letter Google App Password or Outlook password"
+                        class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                    <span class="text-[10px] text-slate-500 block mt-1">For Gmail: Use your 16-letter App Password from myaccount.google.com/apppasswords</span>
+                </div>
+
+                <div>
+                    <label class="block font-bold uppercase text-slate-300 mb-1">Account Age & Warmup Mode</label>
+                    <select id="accWarmupMode" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                        <option value="1">Brand New Inbox (28-Day Safe Warmup: 5 → 10 → 18 → 25 → 30/day)</option>
+                        <option value="2">Old / Aged Inbox — Never Cold-Mailed (10-Day Fast Ramp: 10 → 18 → 25 → 30/day)</option>
+                        <option value="0">Old &amp; Already Actively Cold-Mailed (Full Speed: 28–30/day)</option>
+                    </select>
+                </div>
+
+                <div class="pt-3 border-t border-slate-800 flex justify-end space-x-2">
+                    <button type="button" onclick="toggleAddAccountModal()" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300">Cancel</button>
+                    <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-white">Save Account</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Modal for 8-Day Sequence, Dossier, and Inbound Reply Testing -->
+    <div id="detailModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+        <div class="bg-slate-900 border border-slate-700/80 rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-6 shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-4">
+                <div>
+                    <h3 id="modalTitle" class="text-xl font-bold text-white">Lead Details</h3>
+                    <span id="modalSubtitle" class="text-xs text-slate-400 font-mono"></span>
+                </div>
+                <button onclick="closeModal()" class="h-8 w-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center">
+                    ✕
+                </button>
+            </div>
+
+            <!-- Tab Selection -->
+            <div class="flex space-x-2 border-b border-slate-800 pb-2 text-xs">
+                <button onclick="switchModalTab('sequence')" id="tabBtnSeq" class="px-4 py-2 font-bold rounded-lg bg-blue-600 text-white">5-Touch Cadence (15-Day)</button>
+                <button onclick="switchModalTab('reply_sim')" id="tabBtnReply" class="px-4 py-2 font-medium rounded-lg text-slate-400 hover:text-white">Inbound Reply Agent</button>
+                <button onclick="switchModalTab('dossier')" id="tabBtnDossier" class="px-4 py-2 font-medium rounded-lg text-slate-400 hover:text-white">Pre-Call Sales Dossier</button>
+            </div>
+
+            <!-- Tab Content -->
+            <div id="modalBody" class="space-y-4 text-xs sm:text-sm text-slate-300">
+            </div>
+        </div>
+    </div>
+
+    <!-- Frontend Script -->
+    <script>
+        let currentCampaignId = null;
+        let currentLeadData = {};
+
+        function addLog(stage, msg) {
+            const stream = document.getElementById("logStream");
+            const div = document.createElement("div");
+            const time = new Date().toLocaleTimeString();
+            div.innerHTML = `<span class="text-slate-500">[${time}]</span> <span class="text-emerald-400 font-bold uppercase">[${stage}]</span> <span>${msg}</span>`;
+            stream.appendChild(div);
+            stream.scrollTop = stream.scrollHeight;
+        }
+
+        function clearLogs() {
+            document.getElementById("logStream").innerHTML = '<div class="text-slate-500">// Logs cleared. Ready.</div>';
+        }
+
+        function toggleAddAccountModal() {
+            document.getElementById("accountModal").classList.toggle("hidden");
+        }
+
+        async function updatePoolStats() {
+            try {
+                const res = await fetch("/api/pool-stats");
+                const data = await res.json();
+                document.getElementById("navPoolCapacity").innerText = `${data.total_sent_today} / ${data.total_capacity_today} Today`;
+                document.getElementById("statTotalAccounts").innerText = `${data.total_accounts} / 20`;
+                document.getElementById("statTotalCapacity").innerText = `${data.total_capacity_today} / day`;
+                document.getElementById("statSentToday").innerText = data.total_sent_today;
+                document.getElementById("statRemainingCapacity").innerText = data.remaining_capacity;
+
+                const tbody = document.getElementById("accountsTableBody");
+                if (!data.accounts || !data.accounts.length) {
+                    tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-500">No accounts in pool yet. Add your Gmail/Outlook accounts to enable 600/day rotation!</td></tr>`;
+                    return;
+                }
+
+                tbody.innerHTML = data.accounts.map(acc => {
+                    const isPaused = acc.status === 'paused';
+                    const stage = acc.stage || (acc.is_warmup ? 'Warmup Ramp' : 'Aged / Full (30/day)');
+                    const badgeCls = isPaused
+                        ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+                        : 'bg-blue-500/10 text-blue-400 border-blue-500/20';
+                    const resumeBtn = isPaused
+                        ? `<button onclick="resumeAccount(${acc.id})" class="text-emerald-400 hover:text-emerald-300 text-xs mr-3 font-semibold">Resume</button>`
+                        : '';
+                    return `
+                    <tr class="hover:bg-slate-900/40 transition">
+                        <td class="py-3 px-3 font-bold text-white font-mono">${acc.email}</td>
+                        <td class="py-3 px-3 text-slate-400">${acc.display_name}</td>
+                        <td class="py-3 px-3"><span title="${acc.last_error || ''}" class="px-2 py-0.5 rounded text-[10px] font-semibold border ${badgeCls}">${stage}</span></td>
+                        <td class="py-3 px-3 font-mono font-bold text-emerald-400">${acc.effective_limit} / day</td>
+                        <td class="py-3 px-3 font-mono text-slate-300">${acc.sent_today} sent</td>
+                        <td class="py-3 px-3 text-right">
+                            ${resumeBtn}<button onclick="deleteAccount(${acc.id})" class="text-rose-400 hover:text-rose-300 text-xs">Remove</button>
+                        </td>
+                    </tr>`;
+                }).join("");
+            } catch (e) {}
+        }
+
+        document.getElementById("addAccountForm").addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const email = document.getElementById("accEmail").value;
+            const displayName = document.getElementById("accDisplayName").value;
+            const password = document.getElementById("accPassword").value;
+            const provider = document.getElementById("accProvider").value;
+            const isWarmup = parseInt(document.getElementById("accWarmupMode").value, 10);
+
+            let host = "smtp.gmail.com";
+            let port = 587;
+            if (provider === "outlook") {
+                host = "smtp-mail.outlook.com";
+                port = 587;
+            }
+
+            try {
+                const res = await fetch("/api/accounts", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        email,
+                        smtp_user: email,
+                        smtp_password: password,
+                        smtp_host: host,
+                        smtp_port: port,
+                        display_name: displayName,
+                        is_warmup: isWarmup,
+                        daily_limit: 30
+                    })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    toggleAddAccountModal();
+                    document.getElementById("addAccountForm").reset();
+                    updatePoolStats();
+                    addLog("account", `Added ${email} to rotating inbox pool!`);
+                }
+            } catch (err) {
+                alert("Failed adding account: " + err.message);
+            }
+        });
+
+        async function resumeAccount(id) {
+            await fetch(`/api/accounts/${id}/resume`, { method: "POST" });
+            updatePoolStats();
+            addLog("account", "Account resumed & 7-day health counter reset.");
+        }
+
+        async function deleteAccount(id) {
+            if (!confirm("Remove this account from the pool?")) return;
+            await fetch(`/api/accounts/${id}`, { method: "DELETE" });
+            updatePoolStats();
+        }
+
+        document.getElementById("launchForm").addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const offer = document.getElementById("offerInput").value;
+            const icp = document.getElementById("icpInput").value;
+            const location = document.getElementById("locationInput").value;
+            const limit = parseInt(document.getElementById("batchLimit").value);
+
+            const submitBtn = document.getElementById("submitBtn");
+            const btnText = document.getElementById("btnText");
+            const btnSpinner = document.getElementById("btnSpinner");
+            const statusText = document.getElementById("agentStatusText");
+
+            submitBtn.disabled = true;
+            btnText.innerText = "Hunting Leads...";
+            btnSpinner.classList.remove("hidden");
+            statusText.innerText = "Prospecting & Verifying";
+            statusText.className = "text-amber-400 font-bold animate-pulse";
+
+            addLog("init", `Starting campaign for "${offer}" targeting "${icp}" in "${location}"...`);
+
+            try {
+                const res = await fetch("/api/launch-campaign", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ offer, icp, location, limit, auto_send: false })
+                });
+                const data = await res.json();
+                
+                if (data.success) {
+                    currentCampaignId = data.campaign_id;
+                    addLog("success", `Processed ${data.leads_processed} leads with 8-day daily sequences prepared!`);
+                    statusText.innerText = "Cycle Completed";
+                    statusText.className = "text-emerald-400 font-bold";
+                    await loadLeads();
+                } else {
+                    addLog("error", `Notice: ${data.error || 'Failed'}`);
+                }
+            } catch (err) {
+                addLog("error", `Error: ${err.message}`);
+            } finally {
+                submitBtn.disabled = false;
+                btnText.innerText = "Deploy Outreach Agent 🚀";
+                btnSpinner.classList.add("hidden");
+                updatePoolStats();
+            }
+        });
+
+        async function loadLeads() {
+            try {
+                const res = await fetch(`/api/leads${currentCampaignId ? '?campaign_id=' + currentCampaignId : ''}`);
+                const data = await res.json();
+                renderLeads(data.leads || []);
+            } catch (err) {
+                console.error("Failed loading leads", err);
+            }
+        }
+
+        function renderLeads(leads) {
+            const tbody = document.getElementById("leadsTableBody");
+            if (!leads.length) {
+                tbody.innerHTML = `<tr><td colspan="5" class="py-8 text-center text-slate-500 text-xs">No leads recorded yet.</td></tr>`;
+                return;
+            }
+
+            tbody.innerHTML = leads.map(lead => {
+                const scoreColor = lead.lead_score >= 80 ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" : "bg-amber-500/10 text-amber-400 border-amber-500/20";
+                return `
+                <tr class="hover:bg-slate-900/40 transition">
+                    <td class="py-4 px-4">
+                        <div class="font-bold text-white flex items-center gap-2">
+                            ${lead.company_name}
+                            ${lead.decision_maker ? `<span class="px-2 py-0.5 rounded text-[10px] bg-purple-500/20 text-purple-300 font-mono">👤 ${lead.decision_maker}</span>` : ''}
+                        </div>
+                        <div class="text-xs text-emerald-400 font-mono mt-0.5 flex items-center gap-1.5">
+                            <span>${lead.email || 'Pending email'}</span>
+                            ${lead.mx_valid !== 0 ? `<span class="text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded border border-emerald-500/20">🛡️ MX Verified</span>` : `<span class="text-[10px] text-rose-400 bg-rose-500/10 px-1.5 py-0.2 rounded border border-rose-500/20">⚠️ No MX</span>`}
+                        </div>
+                        <span class="text-[11px] text-slate-500 block">${lead.location || 'Local Metro'} • ${lead.rating}★ (${lead.review_count} reviews)</span>
+                    </td>
+                    <td class="py-4 px-4">
+                        <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${scoreColor}">
+                            ${lead.lead_score}/100
+                        </span>
+                    </td>
+                    <td class="py-4 px-4 max-w-xs text-xs text-slate-300">
+                        ${lead.recommended_angle ? lead.recommended_angle.slice(0, 80) + '...' : 'Audited and qualified'}
+                    </td>
+                    <td class="py-4 px-4">
+                        <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300">
+                            ${lead.status}
+                        </span>
+                    </td>
+                    <td class="py-4 px-4 text-right space-x-2">
+                        <button onclick="sendStepOne(${lead.id})" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 border border-emerald-500/30 text-xs font-semibold transition">
+                            ✉️ Send Day 1 Safely
+                        </button>
+                        <button onclick="openLeadModal(${lead.id})" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition">
+                            📋 View Sequence
+                        </button>
+                    </td>
+                </tr>`;
+            }).join("");
+        }
+
+        async function sendStepOne(leadId) {
+            if (!confirm("Dispatch Day 1 email with rotating inbox pool pacing?")) return;
+            addLog("send", `Dispatching Day 1 email through rotating pool...`);
+            try {
+                const res = await fetch("/api/send-email", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ lead_id: leadId, step: 1 })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    addLog("sent", `Email dispatched via ${data.account_used} (${data.simulated ? 'Simulated' : 'Live'}). Marked as Contacted.`);
+                    loadLeads();
+                    updatePoolStats();
+                } else {
+                    addLog("notice", `Dispatch notice: ${data.reason || data.error}`);
+                }
+            } catch (e) {
+                addLog("error", `Send error: ${e.message}`);
+            }
+        }
+
+        async function pollInboxesForReplies() {
+            addLog("poll", "Connecting to IMAP across all pool accounts to check for prospect replies...");
+            try {
+                const res = await fetch("/api/imap/poll", { method: "POST" });
+                const data = await res.json();
+                if (data.success) {
+                    const replies = data.data.replies || [];
+                    if (replies.length === 0) {
+                        addLog("poll", `Checked ${data.data.accounts_checked} connected inboxes. No new prospect replies.`);
+                    } else {
+                        addLog("reply", `🚨 Detected ${replies.length} incoming reply! Automated sequences halted.`);
+                        replies.forEach(r => {
+                            addLog("reply", `From ${r.company_name} (${r.from_email}): Intent = ${r.intent}`);
+                        });
+                        loadLeads();
+                    }
+                }
+            } catch (e) {
+                addLog("error", "Error polling inboxes: " + e.message);
+            }
+        }
+
+        async function triggerCadence() {
+            addLog("cadence", "Running master daily cycle: checking due follow-ups, filling quota with new leads, and polling inboxes...");
+            try {
+                const res = await fetch("/api/run-cadence", { method: "POST" });
+                const data = await res.json();
+                const r = data.result || {};
+                addLog("cadence", `Cycle Result: ${r.followups_sent || 0} follow-ups dispatched, ${r.new_leads_contacted || 0} fresh Day 1 emails sent. Total today: ${r.total_sent_today || 0}. Remaining capacity: ${r.remaining_daily_capacity || 0}.`);
+                loadLeads();
+                updatePoolStats();
+            } catch (e) {
+                addLog("error", `Cadence error: ${e.message}`);
+            }
+        }
+
+        async function openLeadModal(leadId) {
+            try {
+                const res = await fetch(`/api/lead/${leadId}`);
+                const data = await res.json();
+                currentLeadData = data.lead;
+                document.getElementById("modalTitle").innerText = currentLeadData.company_name;
+                document.getElementById("modalSubtitle").innerText = `Email: ${currentLeadData.email} • Opportunity Score: ${currentLeadData.lead_score}/100`;
+                document.getElementById("detailModal").classList.remove("hidden");
+                switchModalTab('sequence');
+            } catch (err) {
+                alert("Failed loading lead assets");
+            }
+        }
+
+        function closeModal() {
+            document.getElementById("detailModal").classList.add("hidden");
+        }
+
+        function switchModalTab(tab) {
+            const body = document.getElementById("modalBody");
+            const btnSeq = document.getElementById("tabBtnSeq");
+            const btnReply = document.getElementById("tabBtnReply");
+            const btnDossier = document.getElementById("tabBtnDossier");
+
+            [btnSeq, btnReply, btnDossier].forEach(b => {
+                b.className = "px-4 py-2 font-medium rounded-lg text-slate-400 hover:text-white";
+            });
+
+            if (tab === 'sequence') {
+                btnSeq.className = "px-4 py-2 font-bold rounded-lg bg-blue-600 text-white";
+                const outreach = currentLeadData.outreach || [];
+                
+                const touchMeta = [
+                    { step: 1, day: "Day 1", timing: "Immediate Opener", label: "Touch 1: Observation & Value Hook", color: "text-emerald-400" },
+                    { step: 2, day: "Day 3", timing: "+2 Days", label: "Touch 2: Specific Leak Detail", color: "text-blue-400" },
+                    { step: 3, day: "Day 7", timing: "+4 Days", label: "Touch 3: Peer Benchmark & Social Proof", color: "text-indigo-400" },
+                    { step: 4, day: "Day 11", timing: "+4 Days", label: "Touch 4: Micro-Asset / Screenshot Offer", color: "text-purple-400" },
+                    { step: 5, day: "Day 15", timing: "+4 Days", label: "Touch 5: Polite Respectful Breakup", color: "text-rose-400" }
+                ];
+
+                const stepsHtml = [];
+                for (const meta of touchMeta) {
+                    const step = outreach.find(o => o.sequence_step === meta.step) || {};
+                    const bodyText = step.body || 'Drafting step...';
+                    const words = bodyText.trim().split(/\s+/).filter(Boolean).length;
+
+                    stepsHtml.push(`
+                    <div class="bg-slate-950 p-4 rounded-xl border border-slate-800">
+                        <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-1 gap-1">
+                            <div class="flex items-center gap-2">
+                                <span class="font-bold ${meta.color} text-xs uppercase">${meta.label}</span>
+                                <span class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 font-mono">${meta.day} (${meta.timing})</span>
+                                <span class="text-slate-400 text-[10px]">(${words} words)</span>
+                            </div>
+                            <span class="text-slate-500 text-[11px] mono">${meta.step === 1 ? 'Subject: ' + (step.subject || '') + ' (' + (step.subject||'').length + ' chars)' : 'Threaded Re: ' + (step.subject || '')}</span>
+                        </div>
+                        <div class="whitespace-pre-line text-slate-200 text-xs bg-slate-900/60 p-3 rounded-lg font-mono">${bodyText}</div>
+                    </div>`);
+                }
+
+                body.innerHTML = `
+                <div class="space-y-4">
+                    <div class="p-3 rounded-xl bg-emerald-950/20 border border-emerald-800/30 text-xs text-emerald-300">
+                        ⚡ <strong>High-Converting Cadence:</strong> 5-Touch Strategic Sequence spaced across 15 days (Day 1, 3, 7, 11, 15). If a reply is received at ANY point, this automated sequence halts immediately and custom 1-on-1 AI conversation begins.
+                    </div>
+                    ${stepsHtml.join('')}
+                </div>`;
+            } else if (tab === 'reply_sim') {
+                btnReply.className = "px-4 py-2 font-bold rounded-lg bg-blue-600 text-white";
+                body.innerHTML = `
+                <div class="space-y-4">
+                    <div class="p-4 rounded-xl bg-blue-950/20 border border-blue-800/30 text-xs text-blue-200">
+                        ⚡ <strong>Autonomous Reply Agent (Groq 120B):</strong> When a prospect replies to any of your inboxes, this agent halts automated sequences, classifies their intent, and drafts a custom 1-on-1 response.
+                    </div>
+
+                    <div>
+                        <label class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1">
+                            Test / Process Incoming Prospect Reply
+                        </label>
+                        <textarea id="incomingReplyInput" rows="3"
+                            class="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                            placeholder="e.g. 'Hey, how much do you charge for this?' or 'Sounds interesting, send over a calendar link' or 'Not interested, take me off your list'"></textarea>
+                    </div>
+
+                    <div class="flex justify-between items-center">
+                        <button onclick="testInboundReply()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 font-bold text-xs text-white transition">
+                            Analyze & Draft Response →
+                        </button>
+                    </div>
+
+                    <div id="replyResultBox" class="hidden p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
+                        <div class="flex justify-between items-center">
+                            <span class="font-bold uppercase text-[11px] text-emerald-400" id="replyIntentBadge">INTENT: MEETING_READY</span>
+                            <span class="text-slate-500 text-[11px]" id="replyHotBadge"></span>
+                        </div>
+                        <div class="p-3 bg-slate-900 rounded-lg text-slate-200 font-mono whitespace-pre-line" id="replyDraftText"></div>
+                    </div>
+                </div>`;
+            } else if (tab === 'dossier') {
+                btnDossier.className = "px-4 py-2 font-bold rounded-lg bg-blue-600 text-white";
+                const d = currentLeadData.dossier || {};
+                const pricing = d.pricing_recommendation || {};
+                const openers = d.conversation_openers || [];
+
+                body.innerHTML = `
+                <div class="space-y-4">
+                    <div class="p-4 rounded-xl bg-slate-950 border border-slate-800">
+                        <span class="font-bold text-blue-400 text-xs uppercase block mb-1">Executive Summary</span>
+                        <p class="text-slate-200 text-xs">${d.company_summary || 'Summary ready'}</p>
+                    </div>
+
+                    <div>
+                        <span class="font-bold text-white text-xs uppercase block mb-2">🎯 3 Diagnostic Questions for the Discovery Call</span>
+                        <div class="space-y-1.5">
+                            ${openers.map(op => `<div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300">🗣 "${op}"</div>`).join('')}
+                        </div>
+                    </div>
+
+                    <div>
+                        <span class="font-bold text-emerald-400 text-xs uppercase block mb-2">💰 Dynamic Pricing Playbook</span>
+                        <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-2">
+                            <div><strong class="text-white">Starter:</strong> <span class="text-slate-300 font-mono">${typeof pricing.starter_package === 'object' ? pricing.starter_package.price + ' - ' + pricing.starter_package.name : pricing.starter_package || '$1,500/mo'}</span></div>
+                            <div><strong class="text-blue-400">Growth (Recommended):</strong> <span class="text-white font-mono">${typeof pricing.growth_package === 'object' ? pricing.growth_package.price + ' - ' + pricing.growth_package.name : pricing.growth_package || '$3,000/mo'}</span></div>
+                            <div><strong class="text-indigo-400">Enterprise:</strong> <span class="text-slate-300 font-mono">${typeof pricing.premium_package === 'object' ? pricing.premium_package.price + ' - ' + pricing.premium_package.name : pricing.premium_package || '$5,000/mo'}</span></div>
+                        </div>
+                    </div>
+                </div>`;
+            }
+        }
+
+        async function testInboundReply() {
+            const replyText = document.getElementById("incomingReplyInput").value;
+            if (!replyText.trim()) return alert("Please enter a sample reply.");
+
+            try {
+                const res = await fetch("/api/handle-reply", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ lead_id: currentLeadData.id, reply_text: replyText })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    const box = document.getElementById("replyResultBox");
+                    box.classList.remove("hidden");
+                    document.getElementById("replyIntentBadge").innerText = `CLASSIFIED INTENT: ${data.data.intent}`;
+                    document.getElementById("replyHotBadge").innerText = data.data.is_hot_lead ? "🔥 High Priority Lead" : "Standard Inquiry";
+                    document.getElementById("replyDraftText").innerText = data.data.response_draft;
+                }
+            } catch (e) {
+                alert("Reply test error: " + e.message);
+            }
+        }
+
+        function toggleCsvImportModal() {
+            const m = document.getElementById("csvImportModal");
+            m.classList.toggle("hidden");
+        }
+
+        async function submitCsvImport(e) {
+            e.preventDefault();
+            const fileInput = document.getElementById("csvFileInput");
+            const rawText = document.getElementById("csvRawTextInput").value;
+            const btn = document.getElementById("csvSubmitBtn");
+            const statusDiv = document.getElementById("csvImportStatus");
+
+            if (!fileInput.files.length && !rawText.trim()) {
+                return alert("Please select a CSV file or paste CSV text.");
+            }
+
+            btn.disabled = true;
+            btn.innerText = "Importing & Verifying...";
+            statusDiv.classList.remove("hidden");
+            statusDiv.innerHTML = '<span class="text-blue-400">Processing rows & checking DNS MX records...</span>';
+
+            const formData = new FormData();
+            if (fileInput.files.length) {
+                formData.append("file", fileInput.files[0]);
+            } else {
+                formData.append("raw_csv", rawText);
+            }
+            formData.append("campaign_id", "7");
+
+            try {
+                const res = await fetch("/api/leads/import-csv", {
+                    method: "POST",
+                    body: formData
+                });
+                const data = await res.json();
+                if (data.success) {
+                    statusDiv.innerHTML = `<span class="text-emerald-400 font-bold">✅ Imported ${data.imported} verified leads! (${data.skipped_duplicates} duplicates, ${data.skipped_bounces} suppressed, ${data.skipped_invalid} invalid skipped)</span>`;
+                    loadLeads();
+                    setTimeout(() => {
+                        toggleCsvImportModal();
+                        btn.disabled = false;
+                        btn.innerText = "Upload & Ingest Leads";
+                        statusDiv.classList.add("hidden");
+                    }, 2500);
+                } else {
+                    statusDiv.innerHTML = `<span class="text-rose-400">Error: ${data.detail || "Import failed"}</span>`;
+                    btn.disabled = false;
+                    btn.innerText = "Upload & Ingest Leads";
+                }
+            } catch (err) {
+                statusDiv.innerHTML = `<span class="text-rose-400">Error: ${err.message}</span>`;
+                btn.disabled = false;
+                btn.innerText = "Upload & Ingest Leads";
+            }
+        }
+
+        // Init
+        loadLeads();
+        updatePoolStats();
+    </script>
+
+    <!-- Modal for CSV Lead Import (Apollo / Clay / ListKit) -->
+    <div id="csvImportModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 sm:p-8 space-y-5 shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                    <span>📥</span> Import Verified Leads (Apollo / Clay / CSV)
+                </h3>
+                <button onclick="toggleCsvImportModal()" class="h-8 w-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center">✕</button>
+            </div>
+            
+            <form onsubmit="submitCsvImport(event)" class="space-y-4 text-xs">
+                <p class="text-slate-400">
+                    Upload an export from <strong class="text-white">Apollo.io</strong>, <strong class="text-white">Clay</strong>, <strong class="text-white">ListKit</strong>, or any custom CSV. 
+                    Columns mapped automatically: <code class="text-blue-400">Email</code>, <code class="text-blue-400">Company Name</code>, <code class="text-blue-400">First Name</code>, <code class="text-blue-400">Website</code>, <code class="text-blue-400">Phone</code>, <code class="text-blue-400">City</code>, <code class="text-blue-400">State</code>.
+                </p>
+
+                <div>
+                    <label class="block font-bold uppercase text-slate-300 mb-1">Upload CSV File</label>
+                    <input type="file" id="csvFileInput" accept=".csv,text/csv"
+                        class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white file:mr-4 file:py-1 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-500">
+                </div>
+
+                <div class="text-center text-slate-500 font-bold uppercase tracking-wider text-[10px]">— OR PASTE RAW CSV —</div>
+
+                <div>
+                    <textarea id="csvRawTextInput" rows="4" placeholder="email,company_name,first_name,website,city,state&#10;john@smithrestoration.com,Smith Restoration,John,https://smithrestoration.com,Austin,TX"
+                        class="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white font-mono text-[11px]"></textarea>
+                </div>
+
+                <div id="csvImportStatus" class="hidden p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs"></div>
+
+                <div class="pt-3 border-t border-slate-800 flex justify-end space-x-2">
+                    <button type="button" onclick="toggleCsvImportModal()" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300">Cancel</button>
+                    <button type="submit" id="csvSubmitBtn" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 font-bold text-white shadow-lg shadow-blue-600/20">Upload & Ingest Leads</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</body>
+</html>

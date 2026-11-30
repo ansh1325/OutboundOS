@@ -1,0 +1,53 @@
+# Python & Virtual Environments
+.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Local Secrets & Credentials (NEVER COMMIT)
+.env
+/.txt
+*.pem
+*.key
+*.cert
+scripts/
+scratch/
+service_delivery/
+
+# Scratch & Errant files
+=
+
+# Upstream Clones & Third-Party Repos
+repos/
+
+# Local Databases & Runtime Telemetry
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+data/*.db-journal
+data/*.db-wal
+data/*.db-shm
+
+# Runtime Daemon Logs & PIDs
+logs/
+*.log
+*.pid
+*.lock
+*.flag
+
+# IDEs & System files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
