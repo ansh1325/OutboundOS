@@ -13,14 +13,20 @@ OPT_OUT_PATTERNS = (
     r"\bstpo\b",
     r"\bunsubscribe\b",
     r"\bopt[\s-]*out\b",
-    r"\bremove\s+me\b",
-    r"\btake\s+me\s+off\b",
-    r"\bdo\s+not\s+(?:email|contact|message|reach\s+out)\b",
+    r"\bremove\s+(?:me|us|my\s+email)\b",
+    r"\btake\s+(?:me|us)\s+off\b",
+    r"\bdo\s+not\s+(?:email|contact|message|reach\s+out|send)\b",
     r"\bdon'?t\s+(?:email|contact|message|send)\b",
     r"\bstop\s+(?:emailing|sending|contacting|messaging)\b",
     r"\bstip\s+(?:emailing|sending|contacting|messaging)\b",
+    r"\bquit\s+(?:emailing|sending|contacting)\b",
     r"\bno\s+more\s+emails?\b",
-    r"\bleave\s+me\s+alone\b",
+    r"\bleave\s+(?:me|us)\s+alone\b",
+    r"\bnot\s+interested\b",
+    r"\bno\s+thanks\b",
+    r"\bno\s+thank\s+you\b",
+    r"\bwrong\s+(?:person|email|company)\b",
+    r"\b(?:spam|harass|harassing|harassment|fuck\s+off)\b",
 )
 
 
@@ -266,8 +272,25 @@ Return a JSON object with keys:
         else:
             analysis = await llm.generate_json(prompt, system_prompt)
 
-        intent = str(analysis.get("intent", "QUESTION")).upper()
-        is_hot = bool(analysis.get("is_hot_lead", False)) or intent in ("MEETING_READY", "ASYNC_DEAL_READY")
+        # If LLM failed or returned unparsed/mock output, NEVER auto-send canned fallback copy!
+        llm_failed = (
+            not isinstance(analysis, dict)
+            or "raw_response" in analysis
+            or not analysis.get("intent")
+        )
+        if llm_failed:
+            intent = "NEEDS_HUMAN_REVIEW"
+            is_hot = True
+            analysis = {
+                "intent": "NEEDS_HUMAN_REVIEW",
+                "is_hot_lead": True,
+                "chosen_actions": ["NONE"],
+                "recommended_response": "",
+                "reasoning": "LLM unavailable or unparsed; holding automated reply for human review.",
+            }
+        else:
+            intent = str(analysis.get("intent", "QUESTION")).upper()
+            is_hot = bool(analysis.get("is_hot_lead", False)) or intent in ("MEETING_READY", "ASYNC_DEAL_READY")
 
         raw_actions = analysis.get("chosen_actions") or []
         if isinstance(raw_actions, str):
@@ -351,7 +374,7 @@ Return JSON: {{"recommended_response": string}}
             f"{pricing_fallback_para}"
             f"How are you guys currently handling calls when nobody can pick up right away?"
         )
-        if intent in ("OUT_OF_OFFICE", "UNSUBSCRIBE"):
+        if intent in ("OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW"):
             response_draft = ""
         elif not response_draft:
             response_draft = fallback_draft
@@ -362,7 +385,7 @@ Return JSON: {{"recommended_response": string}}
         ):
             response_draft = fallback_draft
 
-        if response_draft and intent not in ("OUT_OF_OFFICE", "UNSUBSCRIBE"):
+        if response_draft and intent not in ("OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW"):
             raw_dm = (lead.get("decision_maker") or "").strip()
             dm_first = ""
             if raw_dm and raw_dm.lower() not in ("owner", "team", "owner / dispatch", "dispatch", "manager", "unknown"):

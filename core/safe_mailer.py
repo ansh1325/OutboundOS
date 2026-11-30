@@ -99,6 +99,31 @@ class SafeMailer:
             print(f"[SuppressionGuard] Dispatch blocked to {to_email}: Address is permanently suppressed.")
             return {"success": False, "held": True, "error": f"{to_email} is on permanent suppression list."}
 
+        # Defense-in-depth: block sending if lead opted out/bounced, or if we already emailed them <3 mins ago
+        try:
+            conn_g = get_connection()
+            cur_g = conn_g.cursor()
+            cur_g.execute("SELECT id, status FROM leads WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1", (to_email,))
+            l_row = cur_g.fetchone()
+            if l_row:
+                if l_row["status"] in ("unsubscribed", "bounced", "not_interested"):
+                    conn_g.close()
+                    print(f"[SafeMailer] 🛑 Blocked send to {to_email}: Lead status is '{l_row['status']}'.")
+                    return {"success": False, "held": True, "error": f"Blocked: lead status is {l_row['status']}"}
+                cur_g.execute("""
+                    SELECT id FROM outreach
+                    WHERE lead_id = ? AND status = 'sent' AND COALESCE(is_warmup, 0) = 0
+                      AND sent_at >= datetime('now', '-3 minutes')
+                    LIMIT 1
+                """, (l_row["id"],))
+                if cur_g.fetchone():
+                    conn_g.close()
+                    print(f"[SafeMailer] ⏳ Rapid-fire lock: already emailed {to_email} <3 mins ago.")
+                    return {"success": False, "held": True, "error": "Rapid-fire protection: emailed <3 mins ago."}
+            conn_g.close()
+        except Exception:
+            pass
+
         # Zero-Bounce Pre-Flight Mailbox Verification (protects Gmail sender reputation from hard bounces)
         if not is_reply:
             try:

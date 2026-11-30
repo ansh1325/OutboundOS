@@ -312,6 +312,11 @@ class IMAPPoller:
             if not lead:
                 continue
 
+            from database import is_email_suppressed
+            if is_email_suppressed(from_email):
+                loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
+                continue
+
             msg_id = reply["message_id"]
 
             # 2. DEDUPLICATION CHECK: Have we already processed this exact reply before?
