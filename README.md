@@ -59,7 +59,7 @@ The AI Strategist will ask smart follow-ups until you both agree on the exact cu
 
 ## 🔥 What Just Dropped
 
-- **🏢 Full-Stack $100k/Month Autonomous Sales Team Suite:**
+- **🏢 Full-Stack Autonomous Sales Team Suite:**
   - **VP of Sales Pre-Send QA Gate (`core/sales_qa_gate.py`):** Grades every cold Touch 1–5 email (`0–100`) before SMTP dispatch — blocking spam triggers, unresolved placeholders, raw cold URLs, and fabricated facts, with automatic 1-shot LLM rewrite when needed.
   - **Account Executive (AE) Deal Room & Objection Playbooks (`core/ae_deal_room.py`):** Detects common B2B objections (`answering_service`, `too_busy`, `send_info`, `skeptical_ai`), injects peer-to-peer AE counter-playbooks into `ReplyAgent`, and auto-generates a 15-minute Pre-Call Cheat Sheet in `dossiers` for `MEETING_READY` / `ASYNC_DEAL_READY` leads.
   - **CRO & RevOps Executive Intelligence (`core/revops_intel.py` & `GET /api/revops/executive-summary`):** Live pipeline funnel, conversion rates, sequence step attribution (Touches 1–5), Lead Quality Tiering (`Tier A/B/C`), top-converting subjects, and CRO action recommendations.
