@@ -176,6 +176,23 @@ class AutoScheduler:
             print(f"[AutoScheduler] 24h warmup report notice: {e}")
         return False
 
+    async def _maybe_run_daily_promo(self) -> bool:
+        """Runs the 90-day promo article publisher once per day if scripts/promo_agent.py is present."""
+        if not self._hours_since_state("last_promo_run", min_hours=20.0):
+            return False
+        try:
+            from scripts.promo_agent import run_daily_promo
+        except ImportError:
+            return False
+        try:
+            res = await run_daily_promo(dry_run=False)
+            set_system_state("last_promo_run", datetime.now().isoformat())
+            print(f"[AutoScheduler] Daily promo article check: {res.get('status')} (Day {res.get('day_number', '-')})")
+            return True
+        except Exception as e:
+            print(f"[AutoScheduler] Daily promo article notice: {e}")
+        return False
+
     def _get_primary_active_campaign_id(self) -> Optional[int]:
         conn = get_connection()
         cursor = conn.cursor()
@@ -359,6 +376,7 @@ class AutoScheduler:
 
                 await self._maybe_send_periodic_report()
                 await self._maybe_send_warmup_report()
+                await self._maybe_run_daily_promo()
 
                 # Autonomous Deliverability Sweeper: guarantees 100% of peer warmup emails are read, starred, and replied
                 if self._hours_since_state("last_warmup_sweep_run", min_hours=2.0):
