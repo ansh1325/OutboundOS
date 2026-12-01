@@ -59,6 +59,12 @@ The AI Strategist will ask smart follow-ups until you both agree on the exact cu
 
 ## 🔥 What Just Dropped
 
+- **🏢 Full-Stack $100k/Month Autonomous Sales Team Suite:**
+  - **VP of Sales Pre-Send QA Gate (`core/sales_qa_gate.py`):** Grades every cold Touch 1–5 email (`0–100`) before SMTP dispatch — blocking spam triggers, unresolved placeholders, raw cold URLs, and fabricated facts, with automatic 1-shot LLM rewrite when needed.
+  - **Account Executive (AE) Deal Room & Objection Playbooks (`core/ae_deal_room.py`):** Detects common B2B objections (`answering_service`, `too_busy`, `send_info`, `skeptical_ai`), injects peer-to-peer AE counter-playbooks into `ReplyAgent`, and auto-generates a 15-minute Pre-Call Cheat Sheet in `dossiers` for `MEETING_READY` / `ASYNC_DEAL_READY` leads.
+  - **CRO & RevOps Executive Intelligence (`core/revops_intel.py` & `GET /api/revops/executive-summary`):** Live pipeline funnel, conversion rates, sequence step attribution (Touches 1–5), Lead Quality Tiering (`Tier A/B/C`), top-converting subjects, and CRO action recommendations.
+  - **Sender Domain SPF/DMARC Health Audit (`GET /api/accounts/dns-health`):** Checks `v=spf1` and `_dmarc.<domain>` DNS TXT records across all active and warmup sender domains.
+  - **Enterprise Reliability & Opt-Out Hardening:** Deterministic pre-LLM opt-out shield (`stop`, `unsubscribe`, quoted-thread stripping), priority lead scoring (`personal@` over `info@`, blocking `.gov`/`.edu`/`chamber.`/`directory`), anti-hallucination `SecondBrainOS` memory guard, UTC-accurate 12-hour inbox soak windows, and transient-network retry protection.
 - **💬 Antigravity-Style Targeting Workspace (`/chat` & `python chat.py`):**
   - Configure **any LLM API key** (**OpenAI ChatGPT**, **Anthropic Claude**, **Google Gemini**, **Groq**, **OpenRouter**, **Zhipu GLM**, or **Local Llama via Ollama**) directly in the UI with **Auto-Fallback** across configured keys — plus optional **Anymail Finder** enrichment.
   - Talk to the **AI Targeting Strategist** like ChatGPT/Claude: start vague (*"plumbers"* or *"SaaS"*), let the agent push back, refine niche/location/decision-maker together, and confirm in plain English (*"looks good, start targeting"*) to launch immediately.
@@ -192,10 +198,15 @@ docker compose up -d --build
 │   ├── safe_mailer.py          # SMTP dispatcher, pacing & bounce suppression
 │   ├── imap_poller.py          # 2.5-min inbox listener, spam rescue & auto-starring
 │   ├── peer_warmup_engine.py   # $0 P2P warmup mesh & deliverability sweeper
-│   ├── reply_agent.py          # AI inbound sentiment & objection closer
-│   ├── lead_replenisher.py     # Lead scraper & DNS MX / Null MX validator
+│   ├── reply_agent.py          # AI inbound sentiment, opt-out shield & AE closer
+│   ├── ae_deal_room.py         # AE objection counter-playbooks & pre-call deal briefs
+│   ├── sales_qa_gate.py        # VP of Sales pre-send copy, spam & hallucination QA gate
+│   ├── revops_intel.py         # CRO pipeline funnel, step attribution & tiering API
+│   ├── sequence_manager.py     # 5-touch cadence engine & just-in-time follow-ups
+│   ├── reactivation_agent.py   # 7-day ghosted lead one-shot reactivation engine
+│   ├── lead_replenisher.py     # Lead scraper, priority scoring & DNS MX / Null MX shield
 │   ├── timezone_helper.py      # Prospect timezone & 30+ industry peak windows
-│   ├── feedback_loop.py        # SecondBrainOS self-improvement loop
+│   ├── feedback_loop.py        # SecondBrainOS self-improvement loop (anti-hallucination)
 │   ├── power_manager.py        # Windows Modern Standby keep-alive (no-op on Linux)
 │   ├── clean_copywriter.py     # Dynamic plain-text sequence generator
 │   └── notifier.py             # Telegram, Discord, ntfy.sh & Email alerts
