@@ -41,6 +41,7 @@ BAD_NAME_TOKENS = {
     "operated", "yemailform", "ship", "and", "service", "services", "manager",
     "dispatch", "support", "info", "sales", "office", "home", "form", "submit",
     "water", "damage", "restoration", "plumbing", "plumber", "emergency", "repair",
+    "master", "heaters", "drains", "mold", "remediation",
 }
 
 
@@ -76,6 +77,8 @@ def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
         for b in (
             "contact ", "24 hour", "24/7", "emergency mitigation", "home",
             "about us", "water damage repair", "service team", "your team",
+            "drains &", "water heaters", "orlando plumber", "atlanta plumber",
+            "professional mold",
         )
     )
     if clean and 3 <= len(clean) <= 28 and not bad_company:

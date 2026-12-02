@@ -235,7 +235,7 @@ class AutoScheduler:
                     low_threshold = max(20, int(daily_cap * 0.5))
                     low_buffer = (current_buf < low_threshold) and remaining_cap > 0
                     should_replenish = self._hours_since_state("last_replenish_run", min_hours=20.0) or (
-                        low_buffer and self._hours_since_state("last_replenish_run", min_hours=1.0)
+                        low_buffer and self._hours_since_state("last_replenish_run", min_hours=0.25)
                     )
                     if should_replenish:
                         target_buffer = max(40, int(daily_cap * 1.5))

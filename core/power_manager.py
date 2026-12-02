@@ -42,21 +42,14 @@ def _is_on_ac_power() -> bool:
 def _keep_awake_worker():
     global _is_active
     import ctypes
-    ac_flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED
-    print("[PowerManager] 🛡️ Win32 AC-Aware Keep-Awake started (allows display sleep & respects battery).")
-    on_battery_released = False
+    flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED
+    print("[PowerManager] 🛡️ Win32 24/7 Keep-Awake started (CPU & Network stay active continuously; display can dim).")
     while _is_active:
         try:
-            if _is_on_ac_power():
-                ctypes.windll.kernel32.SetThreadExecutionState(ac_flags)
-                on_battery_released = False
-            elif not on_battery_released:
-                # Never force laptop awake on battery! Release execution state immediately.
-                ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
-                on_battery_released = True
+            ctypes.windll.kernel32.SetThreadExecutionState(flags)
         except Exception:
             pass
-        time.sleep(30)
+        time.sleep(25)
 
 def enable_always_on():
     """

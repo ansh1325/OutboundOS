@@ -57,6 +57,17 @@ PUSHY_SALES_PHRASES = (
     "$4,000‑$8,000",
 )
 
+BAD_GREETING_TOKENS = (
+    "document",
+    "yemailform",
+    "operated",
+    "ship and",
+    "contact emergency",
+    "24 hour service",
+    "drains & water heaters",
+    "master plumber",
+)
+
 PLACEHOLDER_PATTERN = re.compile(
     r"\[(?:first\s*name|name|company(?:\s*name)?|city|your\s*name|sender\s*name|insert[^\]]*)\]"
     r"|\{(?:first_name|name|company(?:_name)?|city|sender_name)\}",
@@ -89,10 +100,15 @@ class SalesQAGate:
             issues.append("empty_body")
             return {"score": 0, "passed": False, "issues": issues}
 
-        # 1. Placeholders
+        # 1. Placeholders & corrupted scraped greetings
         if PLACEHOLDER_PATTERN.search(subj) or PLACEHOLDER_PATTERN.search(txt):
             issues.append("unresolved_placeholder")
             score -= 40
+        first_line = (txt.splitlines()[0] if txt.splitlines() else "").lower()
+        for bg in BAD_GREETING_TOKENS:
+            if bg in first_line:
+                issues.append(f"bad_greeting:{bg}")
+                score -= 60
 
         # 2. Fabricated hallucinations & robotic jargon
         for h in HALLUCINATION_PHRASES:

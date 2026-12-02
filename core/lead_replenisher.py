@@ -39,18 +39,18 @@ GENERIC_ROLE_PREFIXES = ('info@', 'contact@', 'office@', 'support@', 'admin@', '
 
 def _score_lead_priority(email: str, decision_maker: str, pitch_angle: str = "", source: str = "web_serp") -> float:
     """Scores leads 0-100 so personal decision-maker emails and hiring-intent leads are contacted FIRST."""
-    score = 80.0
+    score = 84.0
     em = (email or "").lower().strip()
     if any(em.startswith(p) for p in GENERIC_ROLE_PREFIXES):
-        score -= 18.0
+        score = 45.0
     else:
         score += 12.0
-    if decision_maker and decision_maker.strip().lower() not in ("owner", "team", "unknown", ""):
-        score += 6.0
+    if decision_maker and decision_maker.strip().lower() not in ("owner", "team", "unknown", "", "master plumber"):
+        score += 4.0
     if pitch_angle:
         score += 4.0
     if source == "hiring_intent":
-        score += 8.0
+        score += 6.0
     return max(30.0, min(100.0, score))
 
 # 240+ High-Priority US Metros & Suburban Hubs ranked by water loss risk, storm frequency & population
@@ -172,7 +172,7 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
         return False
     if any(b in email_domain for b in ('servpro', 'puroclean', 'pauldavis', 'servicemaster', 'advantaclean', 'mrrooter', 'rooter2', 'restoration1', 'restorationone')):
         return False
-    if any(j in el for j in ('sentry', 'wixpress', 'support', 'privacy', 'abuse', 'noreply', 'no-reply', 'mailer-daemon', 'donotreply', 'webmaster', 'admin@', 'helpdesk@', 'billing@', 'postmaster@')):
+    if any(j in el for j in ('sentry', 'wixpress', 'support@', 'privacy@', 'abuse@', 'noreply', 'no-reply', 'mailer-daemon', 'donotreply', 'webmaster@', 'admin@', 'helpdesk@', 'billing@', 'postmaster@', 'careers@', 'jobs@', 'hr@', 'marketing@', 'press@', 'media@', 'feedback@', 'sales@')):
         return False
     if website_domain and email_domain not in FREE_EMAIL_DOMAINS:
         site_root = _root_domain(website_domain)
@@ -229,13 +229,15 @@ async def _extract_site_intelligence_with_llm(site_text: str, url: str) -> Dict[
         from core.llm_client import llm
         prompt = (
             f"WEBSITE: {url}\nPAGE TEXT:\n{snippet}\n\n"
-            "Extract the real founder/owner/president/CEO name if explicitly mentioned on this page (do NOT invent names), "
-            "their title, and one concise 1-sentence outreach pitch angle based strictly on what this company does.\n"
-            'Return ONLY JSON: {"owner_name": "", "owner_title": "", "pitch_angle": ""}'
+            "Extract the company's real short brand name (never a generic SEO phrase like 'Atlanta Plumber'), "
+            "the founder/owner/president/CEO name if explicitly mentioned on this page (do NOT invent names), "
+            "their title, and one concise 1-sentence factual note about what this company does.\n"
+            'Return ONLY JSON: {"company_name": "", "owner_name": "", "owner_title": "", "pitch_angle": ""}'
         )
-        res = await llm.generate_json(prompt, "You extract factual business owner metadata from website text. Never guess names.")
+        res = await llm.generate_json(prompt, "You extract factual business brand and owner metadata from website text. Never guess names.")
         if isinstance(res, dict):
             return {
+                "company_name": str(res.get("company_name") or "").strip(),
                 "owner_name": str(res.get("owner_name") or "").strip(),
                 "owner_title": str(res.get("owner_title") or "").strip(),
                 "pitch_angle": str(res.get("pitch_angle") or "").strip(),
@@ -251,7 +253,7 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
     If email is missing or generic (info@/contact@), extracts owner name via LLM and runs
     catch-all-safe Nominative Email Enrichment (+ optional Anymail Finder fallback).
     """
-    details = {'email': '', 'phone': '', 'decision_maker': '', 'pitch_angle': ''}
+    details = {'email': '', 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': ''}
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
     parsed = urlparse(url)
     root_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else url.rstrip('/')
@@ -338,6 +340,8 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
             details['decision_maker'] = owner_name
         if intel.get("pitch_angle"):
             details['pitch_angle'] = intel["pitch_angle"]
+        if intel.get("company_name") and 3 <= len(intel["company_name"]) <= 40:
+            details['company_name'] = intel["company_name"]
 
         name_parts = [p for p in re.split(r"\s+", details['decision_maker']) if p.isalpha()]
         if is_generic_email and len(name_parts) >= 2 and site_host and "." in site_host:
@@ -660,6 +664,9 @@ class LeadReplenisher:
                 phone = site_info.get('phone') or ""
                 dm = site_info.get('decision_maker') or "Owner"
                 pitch_angle = site_info.get('pitch_angle') or ""
+                llm_co = (site_info.get('company_name') or "").strip()
+                if llm_co and 3 <= len(llm_co) <= 38:
+                    clean_name = llm_co
 
                 # Live DNS MX check (Zero Hard Bounce Guarantee) inside worker thread
                 if not await loop.run_in_executor(None, verify_mx, email):

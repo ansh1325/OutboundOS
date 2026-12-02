@@ -217,21 +217,21 @@ Return a valid JSON object with EXACT keys:
             return bool(low.strip()) and not any(tok in low for tok in bad_mem_tokens)
 
         for hook in learning_insights.get("winning_hooks", []):
-            if _is_clean_memory(hook):
+            if self._is_clean_memory(hook):
                 cursor.execute("""
                 INSERT INTO second_brain_memory (category, content, performance_score)
                 VALUES ('winning_hook', ?, 1.5)
                 """, (hook,))
 
         for dead in learning_insights.get("pruned_patterns", []):
-            if _is_clean_memory(dead):
+            if self._is_clean_memory(dead):
                 cursor.execute("""
                 INSERT INTO second_brain_memory (category, content, performance_score)
                 VALUES ('pruned_pattern', ?, 0.0)
                 """, (dead,))
 
         directives = learning_insights.get("copy_directives", "")
-        if directives and _is_clean_memory(str(directives)):
+        if directives and self._is_clean_memory(str(directives)):
             cursor.execute("""
             INSERT INTO second_brain_memory (category, content, performance_score)
             VALUES ('core_directive', ?, 1.2)
@@ -268,37 +268,56 @@ Return a valid JSON object with EXACT keys:
             "timestamp": datetime.now().isoformat()
         }
 
+    BANNED_MEMORY_TOKENS = (
+        "riverside", "maple st", "main st", "you posted", "posted last week",
+        "instagram post", "flood cleanup you posted", "downtown water",
+        "aurora award", "recent local award", "certification or award", "regulation change",
+        "intake log", "dispatch ticket", "photo text-back", "photo text-backs",
+        "capture flow", "backend logistics", "would that be worth hearing more",
+        "walking out the door", "no strings attached", "pain right now", "$4,000-$8,000",
+    )
+
+    @classmethod
+    def _is_clean_memory(cls, txt: str) -> bool:
+        low = (txt or "").lower()
+        return bool(low.strip()) and not any(tok in low for tok in cls.BANNED_MEMORY_TOKENS)
+
     def get_second_brain_heuristics(self) -> str:
-        """Returns active winning rules, pruned anti-patterns, directives, and objection handlers for all outbound/reply agents."""
+        """Returns active clean winning rules, pruned anti-patterns, directives, and objection handlers."""
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute("""
         SELECT content FROM second_brain_memory
         WHERE category = 'winning_hook'
-        ORDER BY id DESC LIMIT 3
+        ORDER BY id DESC LIMIT 8
         """)
-        hooks = [r["content"] for r in cursor.fetchall()]
+        hooks = [r["content"] for r in cursor.fetchall() if self._is_clean_memory(r["content"])][:3]
 
         cursor.execute("""
         SELECT content FROM second_brain_memory
         WHERE category = 'pruned_pattern'
-        ORDER BY id DESC LIMIT 3
+        ORDER BY id DESC LIMIT 8
         """)
-        pruned = [r["content"] for r in cursor.fetchall()]
+        pruned = [r["content"] for r in cursor.fetchall() if self._is_clean_memory(r["content"])][:3]
 
         cursor.execute("""
         SELECT content FROM second_brain_memory
         WHERE category = 'core_directive'
-        ORDER BY id DESC LIMIT 1
+        ORDER BY id DESC LIMIT 5
         """)
-        dir_row = cursor.fetchone()
+        clean_dirs = [r["content"] for r in cursor.fetchall() if self._is_clean_memory(r["content"])]
+        dir_row = {"content": clean_dirs[0]} if clean_dirs else None
 
         cursor.execute("""
         SELECT sample_quote, content FROM second_brain_memory
         WHERE category = 'objection_handled'
-        ORDER BY id DESC LIMIT 2
+        ORDER BY id DESC LIMIT 5
         """)
-        objs = [f"Objection '{r['sample_quote']}': counter with '{r['content']}'" for r in cursor.fetchall() if r["sample_quote"]]
+        objs = [
+            f"Objection '{r['sample_quote']}': counter with '{r['content']}'"
+            for r in cursor.fetchall()
+            if r["sample_quote"] and self._is_clean_memory(r["content"])
+        ][:2]
         conn.close()
 
         heuristics = []
