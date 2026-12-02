@@ -189,6 +189,10 @@ def init_db():
         cursor.execute("ALTER TABLE leads ADD COLUMN mx_valid INTEGER DEFAULT 1")
     except Exception:
         pass
+    try:
+        cursor.execute("ALTER TABLE outreach ADD COLUMN angle_tag TEXT")
+    except Exception:
+        pass
 
     # =========================================================================
     # HIGH-SCALE PERFORMANCE INDEXES (Optimized for 100,000+ leads & 20+ inboxes)
@@ -666,7 +670,7 @@ def save_funnel(lead_id: int, slug: str, headline: str, subheadline: str, html_c
 
 
 
-def save_outreach(lead_id: int, channel: str, subject: str, body: str, step: int = 1, account_id: Optional[int] = None):
+def save_outreach(lead_id: int, channel: str, subject: str, body: str, step: int = 1, account_id: Optional[int] = None, angle_tag: Optional[str] = None):
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -693,9 +697,9 @@ def save_outreach(lead_id: int, channel: str, subject: str, body: str, step: int
         return None
 
     cursor.execute("""
-    INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, account_id)
-    VALUES (?, ?, ?, ?, ?, ?)
-    """, (lead_id, channel, subject, body, step, account_id))
+    INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, account_id, angle_tag)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (lead_id, channel, subject, body, step, account_id, angle_tag))
     outreach_id = cursor.lastrowid
     conn.commit()
     conn.close()

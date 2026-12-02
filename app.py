@@ -682,6 +682,77 @@ async def get_revops_executive_summary(campaign_id: Optional[int] = None):
     from core.revops_intel import revops_intel
     return {"success": True, "summary": revops_intel.get_executive_summary(campaign_id)}
 
+@app.post("/api/webhooks/stripe-onboard")
+async def stripe_auto_onboard(request: Request):
+    """Autonomous post-payment onboarding webhook: provisions branded intake workflow & marks deal 'won'."""
+    payload = await request.json()
+    expected_secret = getattr(settings, "STRIPE_WEBHOOK_SECRET", "")
+    if expected_secret:
+        provided = request.headers.get("x-webhook-secret", "") or request.headers.get("stripe-signature", "")
+        if not provided or expected_secret not in provided:
+            raise HTTPException(status_code=403, detail="Invalid webhook secret")
+
+    # Normalize either Stripe checkout.session.completed payload or direct JSON
+    obj = (payload.get("data") or {}).get("object") or payload
+    meta = obj.get("metadata") or {}
+    cust_details = obj.get("customer_details") or {}
+
+    email = (cust_details.get("email") or obj.get("customer_email") or payload.get("email") or "").strip().lower()
+    owner_name = (cust_details.get("name") or meta.get("owner_name") or payload.get("owner_name") or "Owner").strip()
+    company_name = (meta.get("company_name") or payload.get("company_name") or (email.split("@")[1].split(".")[0].title() if "@" in email else "Partner")).strip()
+    contractor_cell = (cust_details.get("phone") or meta.get("contractor_cell") or payload.get("contractor_cell") or "").strip()
+    city = (meta.get("city") or payload.get("city") or "USA").strip()
+    amount_raw = obj.get("amount_total")
+    deal_value = float(amount_raw) / 100.0 if isinstance(amount_raw, (int, float)) and amount_raw > 50 else float(payload.get("deal_value", 497.0))
+
+    try:
+        from service_delivery.provisioning_agent import ClientProvisioningAgent
+        prov = ClientProvisioningAgent().provision_client(
+            company_name=company_name,
+            owner_name=owner_name,
+            contractor_cell=contractor_cell,
+            city=city,
+            email=email,
+            domain_base=getattr(settings, "PUBLIC_BASE_URL", "http://localhost:8050"),
+        )
+    except ImportError:
+        prov = {
+            "client": {
+                "company_name": company_name,
+                "owner_name": owner_name,
+                "city": city,
+                "email": email,
+                "status": "active",
+                "live_intake_url": f"{getattr(settings, 'PUBLIC_BASE_URL', 'http://localhost:8050')}/intake",
+            }
+        }
+
+    if email:
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (email,))
+        row = cur.fetchone()
+        if row:
+            lid = row["id"]
+            cur.execute("UPDATE leads SET status = 'won' WHERE id = ?", (lid,))
+            cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lid,))
+            cur.execute("UPDATE dossiers SET deal_outcome = 'won', deal_value = ? WHERE lead_id = ?", (deal_value, lid))
+        conn.commit()
+        conn.close()
+
+    try:
+        from core.notifier import notifier
+        await notifier.send_telegram_alert(
+            f"💰 <b>DEAL WON & AUTO-ONBOARDED!</b>\n\n"
+            f"🏢 <b>{company_name}</b> ({city})\n"
+            f"📧 {email or 'N/A'} | Value: <b>${deal_value:,.2f}</b>\n"
+            f"🔗 Live Intake URL: <code>{prov['client']['live_intake_url']}</code>"
+        )
+    except Exception:
+        pass
+
+    return {"success": True, "provisioned": prov["client"], "deal_value": deal_value}
+
 @app.post("/api/second-brain/evolve")
 async def trigger_second_brain_evolution(campaign_id: Optional[int] = None):
     """Triggers autonomous Groq self-improvement cycle to synthesize winning patterns."""

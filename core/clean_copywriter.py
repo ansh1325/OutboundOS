@@ -395,18 +395,35 @@ async def generate_dynamic_touch1(
         pass
 
     if is_water:
-        hypotheses = [
-            "humble question on how they cover overflow calls when techs are tied up on a job, mentioning how sending an automatic check-in text from their existing number helps save jobs before homeowners dial the next shop on Google, with a low-pressure out",
-            "peer-to-peer note on keeping stressed homeowners from hanging up on voicemail during busy hours without needing an extra dispatcher or new phone number",
-            "calm observation comparing answering-service hold time vs letting a missed caller immediately text back their address and photo straight to the owner's phone",
-            "respectful check-in asking whether they already have 24/7 live dispatch covering overflow or if catching missed calls smoothly still matters to them",
+        named_hypotheses = [
+            ("overflow_peer_check", "humble question on how they cover overflow calls when techs are tied up on a job, mentioning how sending an automatic check-in text from their existing number helps save jobs before homeowners dial the next shop on Google, with a low-pressure out"),
+            ("busy_line_text_backup", "peer-to-peer note on keeping stressed homeowners from hanging up on voicemail during busy hours without needing an extra dispatcher or new phone number"),
+            ("voicemail_dropoff", "calm observation comparing answering-service hold time vs letting a missed caller immediately text back their address and photo straight to the owner's phone"),
+            ("live_dispatch_check", "respectful check-in asking whether they already have 24/7 live dispatch covering overflow or if catching missed calls smoothly still matters to them"),
         ]
     else:
-        hypotheses = [
-            f"humble peer question on how they keep new customer inquiries from slipping during busy hours, and how {offer or 'a lightweight follow-up'} saves booked jobs with a respectful zero-pressure out",
-            f"respectful note focused on helping their team book more jobs around {offer or 'incoming inquiries'} without adding extra admin work",
+        named_hypotheses = [
+            ("generic_overflow_check", f"humble peer question on how they keep new customer inquiries from slipping during busy hours, and how {offer or 'a lightweight follow-up'} saves booked jobs with a respectful zero-pressure out"),
+            ("generic_booking_helper", f"respectful note focused on helping their team book more jobs around {offer or 'incoming inquiries'} without adding extra admin work"),
         ]
-    focus_angle = hypotheses[lead_idx % len(hypotheses)]
+
+    # Multi-Armed Bandit Exploitation (75%) / Exploration (25%) when a winning angle emerges
+    winner_tag = None
+    try:
+        from core.revops_intel import revops_intel
+        winner_tag = revops_intel.get_winning_angle(min_replies=3)
+    except Exception:
+        winner_tag = None
+
+    selected = None
+    if winner_tag and (lead_idx % 4 != 0):
+        for tag, desc in named_hypotheses:
+            if tag == winner_tag:
+                selected = (tag, desc)
+                break
+    if not selected:
+        selected = named_hypotheses[lead_idx % len(named_hypotheses)]
+    angle_tag, focus_angle = selected
 
     target_role = icp or "US water damage restoration business owner"
     safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer).strip() if offer else ""
@@ -447,7 +464,7 @@ ANTI-SALESMAN & OUTCOME RULES (MOST IMPORTANT):
         ))
         has_jargon = any(j in b_low for j in JARGON_PHRASES)
         if subj and body and len(body.split()) >= 25 and "http" not in b_low and not has_bad and not has_jargon:
-            return {"subject": subj, "body": body}
+            return {"subject": subj, "body": body, "angle_tag": angle_tag}
     except Exception:
         pass
 
@@ -473,5 +490,6 @@ ANTI-SALESMAN & OUTCOME RULES (MOST IMPORTANT):
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]
     return {
         "subject": sanitize_subject(subj_fb, clean_company),
-        "body": sanitize_body(body_fb, max_words=100)
+        "body": sanitize_body(body_fb, max_words=100),
+        "angle_tag": angle_tag,
     }

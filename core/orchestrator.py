@@ -65,8 +65,11 @@ class GTMOrchestrator:
             await notify("crawling", f"({idx+1}/{len(raw_leads)}) Crawling {company_name} for verified human email & site health...")
 
             try:
-                # Extract real verified email + decision maker + MX verification
+                # Extract real verified email + decision maker + MX verification (Hybrid Regex + AI Qualifier)
                 lead_extraction = await extract_verified_human_lead(company_name, website)
+                if not lead_extraction:
+                    await notify("crawling", f"Skipped {company_name}: Low ICP fit or no verified email found.")
+                    continue
                 lead_info["email"] = lead_extraction.get("verified_email", "")
                 lead_info["decision_maker"] = lead_extraction.get("decision_maker", "")
                 lead_info["mx_valid"] = lead_extraction.get("mx_valid", True)

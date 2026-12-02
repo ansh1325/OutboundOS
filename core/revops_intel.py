@@ -113,6 +113,30 @@ class RevOpsIntelligence:
         """)
         top_subjects = [dict(r) for r in cursor.fetchall()]
 
+        # 4b. Multi-Armed Bandit Angle Attribution
+        cursor.execute("""
+        SELECT
+            o.angle_tag,
+            COUNT(*) AS sends,
+            SUM(CASE WHEN l.status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'won') THEN 1 ELSE 0 END) AS replies,
+            SUM(CASE WHEN l.status = 'unsubscribed' THEN 1 ELSE 0 END) AS opt_outs
+        FROM outreach o
+        JOIN leads l ON o.lead_id = l.id
+        WHERE COALESCE(o.is_warmup, 0) = 0
+          AND o.sequence_step = 1
+          AND o.status = 'sent'
+          AND o.angle_tag IS NOT NULL AND o.angle_tag != ''
+        GROUP BY o.angle_tag
+        ORDER BY replies DESC, sends DESC
+        """)
+        angle_attribution = []
+        for r in cursor.fetchall():
+            d = dict(r)
+            s = d["sends"] or 0
+            rep = d["replies"] or 0
+            d["reply_rate_pct"] = round((rep / s) * 100.0, 2) if s > 0 else 0.0
+            angle_attribution.append(d)
+
         conn.close()
 
         # 5. Fleet & Capacity Health
@@ -136,10 +160,38 @@ class RevOpsIntelligence:
             "rates": rates,
             "lead_tiers": lead_tiers,
             "step_attribution": step_attribution,
+            "angle_attribution": angle_attribution,
             "top_subjects": top_subjects,
             "fleet_health": pool_summary,
             "recommendations": recommendations,
         }
+
+    def get_winning_angle(self, min_replies: int = 3) -> Optional[str]:
+        """Returns highest-converting angle_tag once empirical replies reach statistical floor."""
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+            SELECT
+                o.angle_tag,
+                COUNT(*) AS sends,
+                SUM(CASE WHEN l.status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'won') THEN 1 ELSE 0 END) AS replies
+            FROM outreach o
+            JOIN leads l ON o.lead_id = l.id
+            WHERE COALESCE(o.is_warmup, 0) = 0
+              AND o.sequence_step = 1
+              AND o.status = 'sent'
+              AND o.angle_tag IS NOT NULL AND o.angle_tag != ''
+            GROUP BY o.angle_tag
+            HAVING replies >= ? AND sends >= 10
+            ORDER BY (CAST(replies AS REAL) / sends) DESC, replies DESC
+            LIMIT 1
+            """, (min_replies,))
+            row = cur.fetchone()
+            conn.close()
+            return row["angle_tag"] if row else None
+        except Exception:
+            return None
 
 
 revops_intel = RevOpsIntelligence()

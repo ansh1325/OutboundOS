@@ -6,7 +6,7 @@ import dns.resolver
 from ddgs import DDGS
 import httpx
 from bs4 import BeautifulSoup
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from database import get_connection, save_lead, save_outreach, get_system_state, set_system_state, is_email_suppressed
 from core.notifier import notifier
 
@@ -220,23 +220,36 @@ def verify_mx(email: str) -> bool:
             pass
     return True
 
-async def _extract_site_intelligence_with_llm(site_text: str, url: str) -> Dict[str, str]:
-    """Uses LLM to extract owner name, title, and a pitch angle from unstructured website text."""
+async def _extract_site_intelligence_with_llm(site_text: str, url: str, candidate_emails: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Uses AI to score ICP fit, pick the highest-value decision-maker email, extract true brand & owner name, and find a factual pitch angle."""
     snippet = (site_text or "").strip()[:1800]
     if len(snippet) < 80:
         return {}
     try:
         from core.llm_client import llm
+        cands = ", ".join((candidate_emails or [])[:10]) or "None"
         prompt = (
-            f"WEBSITE: {url}\nPAGE TEXT:\n{snippet}\n\n"
-            "Extract the company's real short brand name (never a generic SEO phrase like 'Atlanta Plumber'), "
-            "the founder/owner/president/CEO name if explicitly mentioned on this page (do NOT invent names), "
-            "their title, and one concise 1-sentence factual note about what this company does.\n"
-            'Return ONLY JSON: {"company_name": "", "owner_name": "", "owner_title": "", "pitch_angle": ""}'
+            f"WEBSITE: {url}\nCANDIDATE EMAILS FOUND: {cands}\nPAGE TEXT:\n{snippet}\n\n"
+            "Analyze this company:\n"
+            "1. icp_fit_score (0-100): score <50 if this is a blog, directory, franchise, or unrelated vendor rather than an operating local service business.\n"
+            "2. best_email: pick the highest-value email from CANDIDATE EMAILS FOUND (prefer real owner/personal email over info@, never invent emails).\n"
+            "3. company_name: real short brand name (never a generic SEO title like 'Atlanta Plumber').\n"
+            "4. owner_name & owner_title: explicit founder/owner/president/CEO name ONLY if written on this page (do NOT invent).\n"
+            "5. pitch_angle: one concise 1-sentence factual observation strictly from PAGE TEXT.\n"
+            'Return ONLY JSON: {"icp_fit_score": 80, "best_email": "", "company_name": "", "owner_name": "", "owner_title": "", "pitch_angle": ""}'
         )
-        res = await llm.generate_json(prompt, "You extract factual business brand and owner metadata from website text. Never guess names.")
+        res = await llm.generate_json(prompt, "You qualify local businesses and pick the highest-value decision-maker email from real website text without guessing.")
         if isinstance(res, dict):
+            best_em = str(res.get("best_email") or "").strip().lower()
+            if best_em and candidate_emails and best_em not in candidate_emails:
+                best_em = ""
+            try:
+                fit = max(0, min(100, int(res.get("icp_fit_score", 75))))
+            except Exception:
+                fit = 75
             return {
+                "icp_fit_score": fit,
+                "best_email": best_em,
                 "company_name": str(res.get("company_name") or "").strip(),
                 "owner_name": str(res.get("owner_name") or "").strip(),
                 "owner_title": str(res.get("owner_title") or "").strip(),
@@ -259,9 +272,12 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
     root_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else url.rstrip('/')
     site_host = (parsed.netloc or "").lower().lstrip("www.")
     collected_text_chunks: List[str] = []
+    all_clean_candidates: List[str] = []
 
     def extract_from_html(html: str):
         decoded = html.replace("%40", "@").replace("&#64;", "@").replace("&#064;", "@")
+        decoded = re.sub(r"\s*(?:\[at\]|\(at\))\s*", "@", decoded, flags=re.IGNORECASE)
+        decoded = re.sub(r"\s*(?:\[dot\]|\(dot\))\s*", ".", decoded, flags=re.IGNORECASE)
         mailto_emails = re.findall(r'mailto:([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)', decoded, re.I)
         body_emails = EMAIL_REGEX.findall(decoded)
         raw_emails = mailto_emails + [e for e in body_emails if e not in mailto_emails]
@@ -273,6 +289,8 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
                 continue
             if el not in clean_emails:
                 clean_emails.append(el)
+            if el not in all_clean_candidates:
+                all_clean_candidates.append(el)
 
         chosen = ""
         for e in clean_emails:
@@ -328,12 +346,24 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
     except Exception:
         pass
 
-    # Step 2 + Step 1: LLM owner/angle extraction + Nominative Enrichment when email is missing or generic
+    # Step 2 + Step 1: Hybrid AI ICP Qualification + Decision-Maker Ranking + Nominative Enrichment
     is_generic_email = (not details['email']) or any(
         details['email'].startswith(p + "@") for p in ("info", "contact", "admin", "office", "service", "sales", "hello")
     )
-    if (is_generic_email or not details['decision_maker']) and collected_text_chunks:
-        intel = await _extract_site_intelligence_with_llm(" ".join(collected_text_chunks), root_url)
+    if (is_generic_email or not details['decision_maker'] or len(all_clean_candidates) > 1) and collected_text_chunks:
+        intel = await _extract_site_intelligence_with_llm(
+            " ".join(collected_text_chunks),
+            root_url,
+            candidate_emails=all_clean_candidates,
+        )
+        if intel and intel.get("icp_fit_score", 75) < 50:
+            details['email'] = ''
+            return details
+        if intel.get("best_email") and is_clean_lead_email(intel["best_email"], website_domain=site_host):
+            details['email'] = intel["best_email"]
+            is_generic_email = any(
+                details['email'].startswith(p + "@") for p in ("info", "contact", "admin", "office", "service", "sales", "hello")
+            )
         owner_name = intel.get("owner_name", "")
         from core.clean_copywriter import _safe_first_name
         if owner_name and not details['decision_maker'] and len(owner_name.split()) <= 4 and _safe_first_name(owner_name):
@@ -726,7 +756,14 @@ class LeadReplenisher:
                 subject = t1["subject"]
                 body = t1["body"]
 
-                outreach_id = save_outreach(lead_id, channel="email", subject=subject, body=body, step=1)
+                outreach_id = save_outreach(
+                    lead_id,
+                    channel="email",
+                    subject=subject,
+                    body=body,
+                    step=1,
+                    angle_tag=t1.get("angle_tag"),
+                )
                 if outreach_id:
                     added_leads.append(lead_data)
                     print(f"[LeadReplenisher] Verified & drafted lead: {clean_name} ({email}) in {city}")
@@ -734,10 +771,17 @@ class LeadReplenisher:
         # Save next metro index for progressive coverage
         set_system_state("lead_replenish_metro_idx", str(metro_idx))
 
-        # Supplemental Multi-Channel Discovery: Hiring Intent + Social Bio / Niche Communities
-        if len(added_leads) < target_count and ("hiring_intent" in discovery_channels or "social_bio" in discovery_channels):
+        # Supplemental Multi-Channel Discovery: High-Intent Buying Signals, Hiring Intent & Social Bios
+        if len(added_leads) < target_count:
             extra_candidates: List[Dict[str, Any]] = []
-            if "hiring_intent" in discovery_channels:
+            try:
+                from scrapers.buying_signal_hunter import hunt_buying_signal_leads
+                sig_niche = camp_icp or (camp_queries[0] if camp_queries else "water damage restoration")
+                extra_candidates.extend(await hunt_buying_signal_leads(sig_niche, camp_loc, limit=max(4, min(8, target_count - len(added_leads)))))
+            except Exception as e:
+                print(f"[LeadReplenisher] BuyingSignalHunter notice: {e}")
+
+            if "hiring_intent" in discovery_channels and len(added_leads) + len(extra_candidates) < target_count:
                 try:
                     from scrapers.intent_hunter import hunt_hiring_intent_leads
                     role_kw = hiring_signal or camp_icp or (camp_queries[0] if camp_queries else "operations")

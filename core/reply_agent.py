@@ -179,6 +179,8 @@ class ReplyAgent:
         thread_context = "\n".join(thread_lines[-8:]) if thread_lines else "First inbound reply after cold outreach."
 
         cal_link = settings.CALCOM_LINK
+        stripe_link = getattr(settings, "STRIPE_PAYMENT_LINK", "") or ""
+        stripe_note = f"\nCHECKOUT / ONBOARDING LINK (ONLY include when intent == ASYNC_DEAL_READY and they are ready to pay/activate now): {stripe_link}\n" if stripe_link else ""
         from core.feedback_loop import second_brain
         from core.ae_deal_room import ae_deal_room
         brain_heuristics = second_brain.get_second_brain_heuristics()
@@ -232,6 +234,7 @@ INCOMING PROSPECT REPLY (CURRENT MESSAGE):
 
 CALENDAR BOOKING LINK (ONLY include when intent is MEETING_READY):
 {cal_link}
+{stripe_note}
 
 AUTONOMOUS RESOURCES & SMALL TASKS YOU CAN EXECUTE BEFORE REPLYING:
 Choose up to 2 from this exact list ONLY when executing them removes friction or helps convert the prospect to a 15-min meeting:

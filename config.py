@@ -35,9 +35,11 @@ class Settings(BaseSettings):
 
     DEFAULT_LLM_PROVIDER: str = os.getenv("DEFAULT_LLM_PROVIDER", "groq")
     
-    # Calendar & Booking
+    # Calendar, Booking & Self-Onboarding Payment
     CALCOM_LINK: str = os.getenv("CALCOM_LINK", "https://cal.com/your-agency/15min")
     DEMO_VIDEO_URL: str = os.getenv("DEMO_VIDEO_URL", "")
+    STRIPE_PAYMENT_LINK: str = os.getenv("STRIPE_PAYMENT_LINK", "")
+    STRIPE_WEBHOOK_SECRET: str = os.getenv("STRIPE_WEBHOOK_SECRET", "")
     
     # Outbound Email Limits & Safe Settings
     DAILY_EMAIL_LIMIT: int = int(os.getenv("DAILY_EMAIL_LIMIT", 30)) # 30 emails/day cap

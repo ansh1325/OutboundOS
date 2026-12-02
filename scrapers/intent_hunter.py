@@ -38,10 +38,17 @@ async def hunt_hiring_intent_leads(
             break
         try:
             def _run(query=q):
-                with DDGS() as ddg:
-                    return list(ddg.text(query, max_results=15))
+                for backend_name in ("bing", "yahoo", "google"):
+                    try:
+                        with DDGS(timeout=5) as ddg:
+                            res = list(ddg.text(query, backend=backend_name, max_results=15))
+                            if res:
+                                return res
+                    except Exception:
+                        continue
+                return []
 
-            rows = await loop.run_in_executor(None, _run)
+            rows = await asyncio.wait_for(loop.run_in_executor(None, _run), timeout=14.0)
             for item in rows:
                 href = (item.get("href") or "").strip()
                 title = (item.get("title") or "").strip()
