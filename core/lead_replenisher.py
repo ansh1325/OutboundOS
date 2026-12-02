@@ -141,6 +141,19 @@ def _root_domain(host: str) -> str:
         return ".".join(parts[-2:])
     return h
 
+def _ddg_search(query: str, max_results: int = 20) -> List[Dict[str, Any]]:
+    """Queries fast working search backends (google, bing, yahoo) with short timeouts so replenishment never stalls."""
+    for backend_name in ("google", "bing", "yahoo"):
+        try:
+            with DDGS(timeout=8) as ddg:
+                res = list(ddg.text(query, backend=backend_name, max_results=max_results))
+                if res:
+                    return res
+        except Exception:
+            continue
+    return []
+
+
 def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
     """Rejects placeholder, template, non-US TLD, franchise, and off-domain theme developer emails."""
     el = (email or "").lower().strip().rstrip(".,;:!?")
@@ -276,18 +289,21 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
         dm = ""
         m = OWNER_TITLE_REGEX.search(decoded)
         if m:
-            dm = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+            cand_dm = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+            from core.clean_copywriter import _safe_first_name
+            if _safe_first_name(cand_dm):
+                dm = cand_dm
 
         return chosen, phone, dm
 
     candidate_urls = [url]
-    for path in ("/about", "/about-us", "/our-team", "/team", "/contact", "/contact-us"):
+    for path in ("/contact", "/contact-us", "/about"):
         u = f"{root_url}{path}"
         if u.rstrip('/') != url.rstrip('/') and u not in candidate_urls:
             candidate_urls.append(u)
 
     try:
-        async with httpx.AsyncClient(timeout=4.0, follow_redirects=True, headers=headers) as client:
+        async with httpx.AsyncClient(timeout=3.0, follow_redirects=True, headers=headers) as client:
             for target_url in candidate_urls:
                 try:
                     resp = await client.get(target_url)
@@ -317,7 +333,8 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
     if (is_generic_email or not details['decision_maker']) and collected_text_chunks:
         intel = await _extract_site_intelligence_with_llm(" ".join(collected_text_chunks), root_url)
         owner_name = intel.get("owner_name", "")
-        if owner_name and not details['decision_maker'] and len(owner_name.split()) <= 4:
+        from core.clean_copywriter import _safe_first_name
+        if owner_name and not details['decision_maker'] and len(owner_name.split()) <= 4 and _safe_first_name(owner_name):
             details['decision_maker'] = owner_name
         if intel.get("pitch_angle"):
             details['pitch_angle'] = intel["pitch_angle"]
@@ -442,16 +459,37 @@ class LeadReplenisher:
         added_leads = []
         metros_searched = []
 
+        # Parse multi-metro campaign strings like "High-Storm US Metros (Houston, Dallas, Atlanta, Tampa, Orlando, Austin)"
+        custom_metro_list = []
+        loc_low = camp_loc.lower()
+        single_city_mode = False
+        if camp_loc and loc_low not in ("us", "usa", "united states", "nationwide"):
+            paren_match = re.search(r"\(([^)]+)\)", camp_loc)
+            raw_list_str = paren_match.group(1) if paren_match else camp_loc
+            # Check if comma-separated cities (excluding normal "City, ST" two-token pairs)
+            comma_parts = [p.strip() for p in raw_list_str.split(",") if p.strip()]
+            is_city_st = (len(comma_parts) == 2 and len(comma_parts[1]) == 2 and comma_parts[1].isalpha())
+            if "(" in camp_loc or "metros" in loc_low or "us " in loc_low or (len(comma_parts) >= 2 and not is_city_st):
+                metro_state_map = {c.lower(): st for c, st in TARGET_METROS}
+                for cp in comma_parts:
+                    cp_clean = re.sub(r"\s+[A-Z]{2}$", "", cp).strip()
+                    if cp_clean:
+                        custom_metro_list.append((cp_clean, metro_state_map.get(cp_clean.lower(), "")))
+            else:
+                single_city_mode = True
+
         attempts = 0
-        max_attempts_per_cycle = min(len(TARGET_METROS), 20)
+        max_attempts_per_cycle = min(len(TARGET_METROS), 15)
         while len(added_leads) < target_count and attempts < max_attempts_per_cycle:
             if attempts > 0:
                 await asyncio.sleep(2.0)
 
-            use_custom_loc = bool(camp_loc) and camp_loc.lower() not in ("us", "usa", "united states", "nationwide")
-            if use_custom_loc:
-                city, state = camp_loc, ""
+            if single_city_mode:
+                city, state = camp_loc.split(",")[0].strip(), (camp_loc.split(",")[1].strip() if "," in camp_loc else "")
                 full_loc = camp_loc
+            elif custom_metro_list and attempts < len(custom_metro_list):
+                city, state = custom_metro_list[(metro_idx) % len(custom_metro_list)]
+                full_loc = f"{city}, {state}".strip(", ")
             else:
                 city, state = TARGET_METROS[metro_idx % len(TARGET_METROS)]
                 full_loc = f"{city}, {state}"
@@ -510,10 +548,7 @@ class LeadReplenisher:
                         break
                     await asyncio.sleep(2.0)
                 try:
-                    def run_ddgs(query=q):
-                        with DDGS() as ddg:
-                            return list(ddg.text(query, max_results=20))
-                    batch = await loop.run_in_executor(None, run_ddgs)
+                    batch = await loop.run_in_executor(None, _ddg_search, q, 20)
                     for item in batch:
                         h = (item.get("href") or "").strip()
                         if h and h not in seen_hrefs:
@@ -526,10 +561,7 @@ class LeadReplenisher:
                 fallback_q = f"water damage restoration {city} {state}"
                 try:
                     await asyncio.sleep(1.0)
-                    def run_fallback(query=fallback_q):
-                        with DDGS() as ddg:
-                            return list(ddg.text(query, max_results=20))
-                    batch = await loop.run_in_executor(None, run_fallback)
+                    batch = await loop.run_in_executor(None, _ddg_search, fallback_q, 20)
                     for item in batch:
                         h = (item.get("href") or "").strip()
                         if h and h not in seen_hrefs:
@@ -583,7 +615,10 @@ class LeadReplenisher:
 
                 def _clean_brand(raw_title: str, dom_slug: str) -> str:
                     parts = [p.strip() for p in re.split(r'\s*(?:\||—|–|-|:)\s*', raw_title) if p.strip()]
-                    generic_starts = ("water damage", "24/7", "emergency water", "flood damage", "water, fire", "contact", "home")
+                    generic_starts = (
+                        "water damage", "24/7", "24 hour", "emergency ", "flood damage",
+                        "water, fire", "contact", "home", "about", "service",
+                    )
                     chosen = ""
                     for p in parts:
                         low = p.lower()

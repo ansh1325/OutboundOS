@@ -203,8 +203,14 @@ Return a valid JSON object with EXACT keys:
                 "copy_directives": "Rotate fresh operational hooks across new leads, vary subject styles instead of identical prefixes, and never ask for a call on unread cold sequences."
             }
 
-        # 5. Save evolving patterns into second_brain_memory table (with anti-hallucination filter)
-        bad_mem_tokens = ("riverside", "maple st", "you posted", "posted last week", "instagram post", "flood cleanup you posted")
+        # 5. Save evolving patterns into second_brain_memory table (with anti-hallucination & anti-jargon filter)
+        bad_mem_tokens = (
+            "riverside", "maple st", "main st", "you posted", "posted last week",
+            "instagram post", "flood cleanup you posted", "downtown water",
+            "aurora award", "recent local award", "certification or award", "regulation change",
+            "intake log", "dispatch ticket", "photo text-back", "photo text-backs",
+            "capture flow", "backend logistics", "would that be worth hearing more",
+        )
         def _is_clean_memory(txt: str) -> bool:
             low = (txt or "").lower()
             return bool(low.strip()) and not any(tok in low for tok in bad_mem_tokens)

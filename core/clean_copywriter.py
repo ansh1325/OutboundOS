@@ -23,6 +23,66 @@ BANNED_PHRASES = [
     "revolutionary"
 ]
 
+JARGON_PHRASES = (
+    "intake log",
+    "dispatch ticket",
+    "intake data",
+    "photo text-back",
+    "photo text-backs",
+    "15-sec photo text-back",
+    "15-second photo text-back",
+    "capture flow",
+    "our system works quietly",
+    "already extracted on a job",
+)
+
+BAD_NAME_TOKENS = {
+    "owner", "team", "admin", "contact", "founder", "none", "unknown", "document",
+    "operated", "yemailform", "ship", "and", "service", "services", "manager",
+    "dispatch", "support", "info", "sales", "office", "home", "form", "submit",
+    "water", "damage", "restoration", "plumbing", "plumber", "emergency", "repair",
+}
+
+
+def _safe_first_name(decision_maker: Optional[str]) -> str:
+    """Extracts a clean human first name only if it looks like a real person name."""
+    raw = (decision_maker or "").strip()
+    if not raw:
+        return ""
+    tokens = [re.sub(r"[^a-zA-Z.]", "", t) for t in raw.split() if t]
+    if not tokens:
+        return ""
+    if tokens[0].lower() in ("dr.", "doctor") and len(tokens) >= 2:
+        cand = tokens[1]
+        if cand.isalpha() and 2 <= len(cand) <= 16 and cand.lower() not in BAD_NAME_TOKENS:
+            return f"Dr. {cand.capitalize()}"
+    first = tokens[0]
+    if not first.isalpha() or not (2 <= len(first) <= 15):
+        return ""
+    if first.lower() in BAD_NAME_TOKENS:
+        return ""
+    if any(t.lower() in ("yemailform", "document", "operated", "ship") for t in tokens):
+        return ""
+    return first.capitalize()
+
+
+def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
+    if first_name:
+        return f"Hi {first_name},"
+    clean = (company_name or "").strip()
+    low = clean.lower()
+    bad_company = any(
+        b in low
+        for b in (
+            "contact ", "24 hour", "24/7", "emergency mitigation", "home",
+            "about us", "water damage repair", "service team", "your team",
+        )
+    )
+    if clean and 3 <= len(clean) <= 28 and not bad_company:
+        return f"Hey {clean} team,"
+    return "Hi there,"
+
+
 def spin_text(text: str) -> str:
     """
     Evaluates nested or simple spintax {option1|option2|option3} to produce unique variations
@@ -172,17 +232,10 @@ async def generate_safe_sequence(
     asset_name_text = ind_profile.get("asset_name", "the 1-tap mobile mockup")
     solution_desc_text = ind_profile.get("solution_desc", "schedule directly without waiting for a callback")
 
-    # Parse decision maker name if valid
-    first_name = ""
-    if decision_maker and decision_maker.strip().lower() not in ["none", "team", "owner", "admin", "contact", "founder"]:
-        raw_dm = decision_maker.strip()
-        if raw_dm.lower().startswith("dr.") or raw_dm.lower().startswith("doctor "):
-            first_name = " ".join(raw_dm.split()[:2])
-        else:
-            first_name = raw_dm.split()[0].capitalize()
-
+    # Parse decision maker name safely (never use HTML tokens or generic words as names)
+    first_name = _safe_first_name(decision_maker)
     has_name = bool(first_name)
-    salutation = f"Hi {first_name}," if has_name else (f"Hey {company_name} team," if len(company_name) < 25 else "Hi there,")
+    salutation = _safe_company_greeting(company_name, first_name)
 
     # Assess whether we have deep verified data or sparse data
     has_deep_data = bool(
@@ -218,15 +271,15 @@ Write an ideal 5-touch plain-text email sequence tailored specifically for the {
 - Strategic Copy Angle: {angle_instructions}
 {f"- SECOND BRAIN OPTIMIZATION DIRECTIVES:\n{second_brain_directives}" if second_brain_directives else ""}
 
-INDUSTRY-SPECIFIC NATURAL VOCABULARY RULES:
-1. Speak as a trusted peer/expert in the {ind_key} space, NEVER as a generic outsourced marketer.
-2. Refer to their customers as "{client_noun}" (e.g., patients for dental/medical, homeowners for roofing/trades, diners for restaurants, drivers for auto repair).
-3. HARD WORD COUNT LIMIT: Every single email must be STRICTLY UNDER 50 WORDS (Target: 30 to 42 words max).
-   - Touch 1 (Day 1): 30 to 42 words max. Zero links. Low-friction permission question CTA.
-   - Touch 2 (Day 3): 15 to 25 words max.
-   - Touch 3 (Day 7): 20 to 30 words max.
-   - Touch 4 (Day 11): 15 to 25 words max.
-   - Touch 5 (Day 15): 15 to 25 words max.
+WORD COUNT & OUTCOME COPY RULES:
+1. Speak as a trusted peer in the {ind_key} space — plain everyday business English, NEVER technical jargon (NEVER say "intake log", "photo text-backs", "dispatch ticket", "capture flow", "workflow", or "our system works quietly").
+2. Talk about the REAL BUSINESS OUTCOME they achieve (e.g., not losing a $4,000-$8,000 emergency job to the next company on Google when a call gets missed after hours or while the crew is on a job).
+3. WORD COUNT BUDGET (UP TO 100 WORDS): Write naturally and genuinely without cramping sentences.
+   - Touch 1 (Day 1): 65 to 95 words max (strict ceiling 100 words). Clear outcome + simple explanation of how it runs behind their current number + easy low-friction question or live sample text offer. Zero links.
+   - Touch 2 (Day 3): 45 to 80 words max (up to 100 words). Explain what the homeowner experiences and the revenue outcome.
+   - Touch 3 (Day 7): 45 to 80 words max (up to 100 words). Local peer benchmark: {peer_benchmark_text}.
+   - Touch 4 (Day 11): 45 to 80 words max (up to 100 words). Offer to send a live test text to their phone so they can judge it firsthand. Do NOT ask for a meeting/call or promise video.
+   - Touch 5 (Day 15): 25 to 55 words max. Clean, respectful breakup.
 4. STRICT PROHIBITIONS (NEVER WRITE THESE):
    - ZERO lecturing the prospect about their business (NEVER say 'studies show', 'most mobile traffic bounces').
    - ZERO fake agency case study brags (NEVER say 'we helped a similar practice' or 'in week one we rescued').
@@ -248,7 +301,7 @@ Return a valid JSON object with keys:
 "subject", "step_1", "step_2", "step_3", "step_4", "step_5"
 """
 
-    system_prompt = f"You write ultra-concise, natural human cold emails for {ind_key} businesses. No salesy brags, no lecturing, no fluff. Under 42 words."
+    system_prompt = f"You write genuine, persuasive 65-95 word plain-English emails for {ind_key} owners focused on real business outcomes (saved jobs & revenue), with zero technical jargon."
 
     result = await llm.generate_json(prompt, system_prompt)
 
@@ -292,9 +345,8 @@ Return a valid JSON object with keys:
             elif not raw_content.startswith(salutation):
                 raw_content = f"{salutation}\n\n{raw_content}"
 
-        # Enforce strict word count per touch (Strictly <= 100 words max)
-        max_words = 75 if s == 1 else 35
-        clean_text = sanitize_body(raw_content, max_words=max_words)
+        # Allow genuine, well-crafted emails up to 100 words across touches
+        clean_text = sanitize_body(raw_content, max_words=100)
         steps[key] = clean_text
         # Backward compatibility alias
         steps[f"day_{s}"] = clean_text
@@ -320,6 +372,8 @@ async def generate_dynamic_touch1(
     from core.feedback_loop import second_brain
 
     clean_company = company_name.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "").strip() or "your team"
+    safe_first = _safe_first_name(decision_maker)
+    greeting = _safe_company_greeting(clean_company, safe_first)
     is_water = (not icp) or any(k in (icp or "").lower() for k in ("water", "restoration", "flood", "mitigation"))
     heuristics = second_brain.get_second_brain_heuristics() if is_water else ""
 
@@ -336,52 +390,56 @@ async def generate_dynamic_touch1(
 
     if is_water:
         hypotheses = [
-            "Aaron Shepherd 3-Part Value Stack: at no charge set up 15-sec photo text-backs, show on-call tech workflow, give intake log. Hook: would that be worth hearing more?",
-            "after-hours voicemail / call-out leak when techs are already on an active job",
-            "answering service hold-time abandonment vs immediate 15-second SMS job capture",
-            "locking down homeowner property address and damage photo before they dial the next contractor"
+            "Outcome: stopping $4,000-$8,000 midnight burst-pipe callers from hanging up on voicemail and dialing the next Google listing, with a free live test text to their phone",
+            "Outcome: booking more emergency dry-out jobs when techs are already tied up on site, without hiring night dispatchers or changing phone numbers",
+            "Outcome: getting panicked homeowners to reply with their address and flood photo in seconds so the owner calls back with job details in hand before competitors",
+            "Outcome: honest check on how they avoid losing after-hours emergency jobs to voicemail or slow answering services",
         ]
     else:
         hypotheses = [
-            f"Aaron Shepherd 3-Part Value Stack tailored to {offer or 'their workflow'} without adding extra work",
-            f"eliminating manual bottlenecks around {offer or 'customer onboarding and follow-up'}",
-            f"saving team hours each week on {offer or 'core operations'} with zero new dashboards"
+            f"Outcome: helping them win more booked revenue via {offer or 'faster lead response'} without adding staff or extra busywork",
+            f"Outcome: eliminating lost customer inquiries around {offer or 'after-hours requests'} in {city}",
+            f"Outcome: saving hours each week and turning missed inquiries into booked jobs via {offer or 'direct follow-up'}",
         ]
     focus_angle = hypotheses[lead_idx % len(hypotheses)]
 
     target_role = icp or "US water damage restoration business owner"
-    offer_hint = f"- Offer / Value Prop: {offer}\n" if offer else ""
+    safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer).strip() if offer else ""
+    offer_hint = f"- Core Outcome We Deliver (explain in everyday words, NEVER copy as a product title or mention pricing): {safe_offer}\n" if safe_offer else ""
     signal_hint = f"- Factual Observation From Their Website: {pitch_angle}\n" if pitch_angle else ""
     prompt = f"""
-Write a short, peer-to-peer plain-text cold Touch 1 email to: {target_role}.
+Write a genuine, peer-to-peer plain-text cold Touch 1 email to: {target_role}.
 
 PROSPECT:
+- Greeting to start with verbatim: "{greeting}"
 - Company: {clean_company}
 - City: {city}
-- Contact: {decision_maker or "Owner / Decision Maker"}
-{offer_hint}{signal_hint}- Strategic Copy Angle to Test: {focus_angle}
+{offer_hint}{signal_hint}- Strategic Outcome Angle to Write Around: {focus_angle}
 
 {f"PLAYBOOK PRINCIPLES:\n{kb_principles}\n" if kb_principles else ""}
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY THESE LEARNINGS):\n{heuristics}" if heuristics else ""}
 
-STRICT RULES (AARON SHEPHERD 4,000-CALL FRAMEWORK):
-- Subject line must be 2 to 4 words max, strictly lowercase, no punctuation (e.g. 'quick question', 'after hours workflow').
-- NEVER invent fake streets (e.g. 'Riverside St.'), fake jobs, or fake social media posts ('saw your post'). Only state facts you actually know.
-- If testing the 3-Part Value Stack angle: use the formula: 'If we could [Value 1] at no charge, show you [Value 2], and give you [Value 3], would that be worth hearing more?'
-- Zero friction CTA: use 'would that be worth hearing more?' or easy operational question.
-- NEVER push for a meeting, call, or demo link in Touch 1.
-- NEVER mention videos.
-- Keep body strictly 35 to 60 words, conversational, zero hype.
-- Do NOT include personal sign-offs like 'Warm regards, [Name]'. End directly on the conversational CTA question.
+OUTCOME-FIRST & NATURAL COPY RULES:
+- Word count: write a genuine, natural, unhurried note between 65 and 95 words (NEVER exceed 100 words).
+- Speak in plain, everyday business-owner English focused on the REAL OUTCOME (e.g., saving a $4,000-$8,000 emergency water job instead of watching panicked callers go to voicemail and call a competitor).
+- ZERO TECHNICAL JARGON OR ROBOTIC BUZZWORDS: NEVER write "intake log", "photo text-backs", "dispatch ticket", "capture flow", "workflow", "webhook", "our system", or "friction".
+- Start directly with the exact Greeting above (never use garbage placeholders).
+- Subject line: 2 to 4 words max, strictly lowercase, no punctuation (e.g. 'missed emergency calls', 'after hours jobs {city.lower()[:12]}').
+- NEVER invent fake streets (e.g. 'Riverside St.', 'Main St'), fake awards, fake partnerships, or fake social posts. Only state facts from Website Observation above if provided.
+- End with an easy, genuine low-pressure question (e.g., asking if catching missed emergency calls is even a pain right now, or offering to text a live sample straight to their phone so they can judge it themselves).
+- NEVER push for a meeting link, calendar link, or dollar pricing ($497, $99/mo, etc.) in Touch 1.
+- NEVER copy internal offer titles verbatim or say "I've helped companies like yours" — speak simply in plain everyday language about how their business keeps the job.
+- Do NOT include formal sign-offs like 'Warm regards, [Name]'. End cleanly on your question.
 - Return ONLY JSON with keys: "subject", "body".
 """
     try:
-        res = await llm.generate_json(prompt, "You write authentic peer-to-peer cold emails with varied angles that earn genuine replies without pushing calls or inventing fake jobs.")
+        res = await llm.generate_json(prompt, "You write authentic, warm, outcome-focused 65-95 word cold emails for local service business owners with zero technical jargon.")
         subj = sanitize_subject(res.get("subject", ""), clean_company)
-        body = sanitize_body(res.get("body", ""), max_words=75)
+        body = sanitize_body(res.get("body", ""), max_words=100)
         b_low = body.lower()
-        has_fake_obs = any(tok in b_low for tok in ("riverside", "maple st", "you posted", "posted last week", "instagram post"))
-        if subj and body and len(body.split()) >= 15 and "http" not in b_low and not has_fake_obs:
+        has_bad = any(tok in b_low for tok in ("riverside", "maple st", "main st", "you posted", "posted last week", "instagram post", "aurora award", "$497", "$99/mo", "i've helped companies", "i’ve helped companies"))
+        has_jargon = any(j in b_low for j in JARGON_PHRASES)
+        if subj and body and len(body.split()) >= 25 and "http" not in b_low and not has_bad and not has_jargon:
             return {"subject": subj, "body": body}
     except Exception:
         pass
@@ -391,34 +449,30 @@ STRICT RULES (AARON SHEPHERD 4,000-CALL FRAMEWORK):
         fallbacks = [
             (
                 f"quick question for {clean_company.lower()[:16]}",
-                f"Hey {clean_company} team,\n\nSaw what you're building in {city}. Quick question—if we could help you with {offer.lower()} without adding extra work for your team, would that be worth hearing more?"
+                f"{greeting}\n\nI was looking at what you guys do in {city}. Quick question—when a new customer tries to reach out after hours or while your team is busy on jobs, do those inquiries ever slip through the cracks?\n\nWe help local shops lock in those jobs automatically via {offer.lower()} so you add extra booked work each month without hiring extra office staff.\n\nIf I sent over a quick example of how it looks for a customer, would you be open to checking it out?"
             ),
             (
-                f"idea for {clean_company.lower()[:18]}",
-                f"Hey {clean_company} team,\n\nWorking with a few teams in {city} on {offer.lower()}.\n\nCurious how you're currently handling that on your end?"
+                f"after hours leads {city.lower()[:14]}",
+                f"{greeting}\n\nMost owners I talk to in {city} hate paying for ads only to watch missed calls and evening inquiries bounce to a competitor.\n\nWe set up {offer.lower()} behind your existing phone line so every missed caller hears back in seconds and you keep the revenue.\n\nHow are you guys catching overflow inquiries right now?"
             ),
         ]
     else:
         fallbacks = [
             (
-                f"emergency dispatch {city.lower()}",
-                f"Hey {clean_company} team,\n\nIf we could set up 15-second instant photo text-backs on your line at no charge, show your on-call tech how to lock down claims before competitors are called, and give you the intake log—would that be worth hearing more?\n\nPS - Built specifically for restoration crews to capture after-hours water calls."
+                f"missed emergency calls {city.lower()[:12]}",
+                f"{greeting}\n\nWhen a homeowner in {city} has a burst pipe at night—or calls while your crew is already out on a job—if nobody picks up on the first few rings, they usually don't leave a voicemail. They just dial the next company down on Google.\n\nOne missed emergency dry-out is easily $4,000+ lost. We plug a simple auto-text behind your existing phone number so missed callers reply with their address and a photo straight to your cell, helping you lock in the job first.\n\nWant me to trigger a free test text to your phone so you can see how it feels?"
             ),
             (
-                f"after hours calls for {clean_company.lower()[:16]}",
-                f"Hey {clean_company} team,\n\nSaw your crew handles emergency water work in {city}. Quick curiosity—when two jobs hit at once after hours and calls ring out, do those roll to voicemail or an answering service?\n\nWe set up 15-sec text-backs for local crews so callers send their address and photo right away.\n\nHow do you cover overflow right now?"
+                f"after hours jobs in {city.lower()[:14]}",
+                f"{greeting}\n\nSaw your crew handles 24/7 water work around {city}. Curious—when two emergency calls come in at the same time after hours, what usually happens to the second caller?\n\nInstead of letting a $5,000 water loss hang up on voicemail, we send an instant text from your business number that grabs the homeowner's address and damage photo and pings your on-call phone in seconds—no new apps or numbers needed.\n\nWorth trying a quick sample on your own cell to see if it fits your crew?"
             ),
             (
-                f"question about {city.lower()} dispatch",
-                f"Hey {clean_company} team,\n\nA lot of crews in {city} told us callers hang up on answering services while waiting on hold and dial the next listing.\n\nIf you automatically texted missed emergency callers within seconds to grab photos, would that save your on-call tech any lost jobs?"
-            ),
-            (
-                f"missed water jobs in {city.lower()}",
-                f"Hey {clean_company} team,\n\nWhen everyone on your crew is already extracted on a job in {city} and an urgent call rings in, what typically happens to that caller?\n\nHelping independent shops capture those callers' photos by text before they call around.\n\nCurious how you handle it today?"
+                f"quick question {city.lower()[:16]}",
+                f"{greeting}\n\nA lot of independent restoration owners told us their biggest quiet leak isn't marketing—it's good emergency calls hanging up while held by an answering service or sitting in voicemail.\n\nEven rescuing 1 extra flooded basement a month puts $4,000-$8,000 back in your pocket. We run quietly behind your existing number only when calls go unanswered, collecting the address and flood photo straight to your phone before they call a competitor.\n\nAre missed calls costing you jobs right now, or do you feel pretty covered?"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]
     return {
         "subject": sanitize_subject(subj_fb, clean_company),
-        "body": sanitize_body(body_fb, max_words=75)
+        "body": sanitize_body(body_fb, max_words=100)
     }

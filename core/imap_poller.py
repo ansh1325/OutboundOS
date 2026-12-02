@@ -84,7 +84,7 @@ class IMAPPoller:
             new_replies = []
             mail = None
             try:
-                mail = imaplib.IMAP4_SSL(imap_host, 993, timeout=15)
+                mail = imaplib.IMAP4_SSL(imap_host, 993, timeout=22)
                 mail.login(user, pwd)
 
                 # 0. Spam Rescue for internal peer warmup emails ($0 P2P Warmup Deliverability Engine)
@@ -393,8 +393,8 @@ class IMAPPoller:
         if not accounts:
             return {"accounts_checked": 0, "new_replies_found": 0, "replies": []}
 
-        # Check up to 10 inboxes concurrently to prevent thread exhaustion while polling fast
-        sem = asyncio.Semaphore(10)
+        # Check up to 5 inboxes concurrently to prevent socket timeouts & WiFi congestion
+        sem = asyncio.Semaphore(5)
 
         async def sem_poll(acc):
             async with sem:

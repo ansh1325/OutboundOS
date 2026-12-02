@@ -19,14 +19,18 @@ async def search_leads(query: str, location: str = "", limit: int = 10) -> List[
     leads: List[Dict[str, Any]] = []
     full_query = f"{query} {location}".strip()
     
-    # 1. Try DuckDuckGo structured search
+    # 1. Try fast search backends (google, bing, yahoo) before falling back
     try:
         def sync_ddgs():
-            results = []
-            with DDGS() as ddg:
-                for r in ddg.text(full_query, max_results=limit * 2):
-                    results.append(r)
-            return results
+            for backend_name in ("google", "bing", "yahoo"):
+                try:
+                    with DDGS(timeout=8) as ddg:
+                        res = list(ddg.text(full_query, backend=backend_name, max_results=limit * 2))
+                        if res:
+                            return res
+                except Exception:
+                    continue
+            return []
 
         try:
             loop = asyncio.get_running_loop()

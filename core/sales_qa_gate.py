@@ -24,11 +24,24 @@ SPAM_TRIGGER_PHRASES = (
 HALLUCINATION_PHRASES = (
     "riverside",
     "maple st",
+    "main st",
+    "aurora award",
+    "water regs",
     "you posted",
     "posted last week",
     "instagram post",
     "flood cleanup you posted",
     "saw your post",
+)
+
+JARGON_PHRASES = (
+    "intake log",
+    "dispatch ticket",
+    "intake data",
+    "photo text-back",
+    "capture flow",
+    "our system works quietly",
+    "already extracted on a job",
 )
 
 PLACEHOLDER_PATTERN = re.compile(
@@ -68,11 +81,18 @@ class SalesQAGate:
             issues.append("unresolved_placeholder")
             score -= 40
 
-        # 2. Fabricated hallucinations
+        # 2. Fabricated hallucinations & robotic jargon
         for h in HALLUCINATION_PHRASES:
             if h in low_all:
                 issues.append(f"hallucination:{h}")
                 score -= 50
+        for j in JARGON_PHRASES:
+            if j in low_all:
+                issues.append(f"jargon:{j}")
+                score -= 20
+        if "$497" in low_all or "$99" in low_all:
+            issues.append("uninvited_pricing_in_cold_touch")
+            score -= 40
 
         # 3. Spam trigger words
         for sp in SPAM_TRIGGER_PHRASES:
@@ -92,9 +112,9 @@ class SalesQAGate:
             issues.append("cold_url_in_body")
             score -= 25
 
-        # 5. Word count brevity
+        # 5. Word count ceiling (up to 100 words allowed across all touches)
         words = len(txt.split())
-        max_words = 85 if step == 1 else 60
+        max_words = 100
         if words > max_words:
             issues.append(f"too_long:{words}_words")
             score -= 15
@@ -136,19 +156,19 @@ class SalesQAGate:
         if report["passed"]:
             return subj, txt, report
 
-        # If critical hallucination or low score, attempt 1-shot LLM polish
+        # If critical hallucination, jargon, or low score, attempt 1-shot LLM outcome rewrite
         try:
             from core.llm_client import llm
-            max_w = 70 if step == 1 else 50
             prompt = (
-                f"Rewrite this cold outreach Touch {step} email for {company_name} so it passes strict B2B deliverability QA.\n"
+                f"Rewrite this cold outreach Touch {step} email for {company_name} so it sounds genuinely human, outcome-focused, and free of jargon.\n"
                 f"Issues found: {', '.join(report['issues'])}\n"
                 f"Original Subject: {subj}\n"
                 f"Original Body:\n{txt}\n\n"
                 f"Rules:\n"
                 f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks.\n"
-                f"- Under {max_w} words total.\n"
-                f"- NEVER invent streets, addresses, or social media posts.\n"
+                f"- Up to 100 words (aim for 55-90 words), conversational business English focused on revenue/saved emergency jobs.\n"
+                f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly').\n"
+                f"- NEVER invent streets, awards, addresses, or social media posts.\n"
                 f'Return ONLY JSON: {{"subject": "...", "body": "..."}}'
             )
             fixed = await llm.generate_json(

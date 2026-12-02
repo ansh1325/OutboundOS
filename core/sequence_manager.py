@@ -117,6 +117,10 @@ class SequenceManager:
                         in_reply_to_id = prev_mid["message_id"] if prev_mid else None
 
                     from core.sales_qa_gate import sales_qa_gate
+                    bad_subj_tokens = ("main st", "riverside", "maple st", "aurora award", "water regs", "turnaround", "congrats on your recent")
+                    if any(tok in (draft.get("subject") or "").lower() for tok in bad_subj_tokens):
+                        city_clean = (latest.get("location") or "your area").split(",")[0].strip().lower()
+                        draft["subject"] = f"Re: missed water calls in {city_clean}"
                     qa_subj, qa_body, qa_report = await sales_qa_gate.ensure_send_ready(
                         draft["subject"], draft["body"], step=next_step, company_name=latest["company_name"]
                     )
@@ -309,20 +313,26 @@ class SequenceManager:
         """
         company = lead.get("company_name", "your team")
         city = (lead.get("location") or "your area").split(",")[0].strip()
-        orig_subject = lead.get("subject") or f"after-hours water dispatch in {city}"
-        orig_body = (lead.get("body") or "")[:320]
+        raw_orig_subj = (lead.get("subject") or "").strip()
+        bad_subj_tokens = ("main st", "riverside", "maple st", "aurora award", "water regs", "turnaround", "congrats on your recent")
+        if not raw_orig_subj or any(tok in raw_orig_subj.lower() for tok in bad_subj_tokens):
+            orig_subject = f"missed water calls in {city.lower()}"
+        else:
+            orig_subject = raw_orig_subj
+        orig_body = (lead.get("body") or "")[:360]
         subject = f"Re: {orig_subject}" if not orig_subject.lower().startswith("re:") else orig_subject
 
         from config import settings
         from core.feedback_loop import second_brain
         from core.llm_client import llm
-        from core.clean_copywriter import sanitize_body
+        from core.clean_copywriter import sanitize_body, _safe_company_greeting, JARGON_PHRASES
         heuristics = second_brain.get_second_brain_heuristics()
+        greeting = _safe_company_greeting(company, "")
 
         step_goals = {
-            2: "Touch 2 (Day 3): Add one sharp, helpful operational insight on callers hanging up in 60s when lines ring out—give them an easy reason to reply over email without asking for a call.",
-            3: "Touch 3 (Day 7): Share a grounded observation on how independent restoration crews capture job-site overflow by SMS—stay curious and conversational.",
-            4: "Touch 4 (Day 11): Offer a helpful 2-sentence plain-text explanation of how this sits quietly behind their existing number—NO call pushing or video promises.",
+            2: "Touch 2 (Day 3): Explain the real cost—panicked emergency callers don't leave a voicemail, they dial the next Google result within seconds—and how an auto-text from their business number locks in the homeowner's address and flood photo straight to their phone so they win the $4k-$8k job first.",
+            3: "Touch 3 (Day 7): Share how other independent shops in their metro catch evening and overflow emergency jobs without adding night dispatchers or changing phone numbers—stay conversational and ask a genuine question.",
+            4: "Touch 4 (Day 11): Offer to send one quick live test text straight to their cell so they can see firsthand what a homeowner experiences (no calls, no Zoom pitch, no links).",
             5: "Touch 5 (Day 15): Warm, brief breakup releasing any pressure while leaving the door open."
         }
         goal = step_goals.get(step, step_goals[5])
@@ -330,10 +340,12 @@ class SequenceManager:
         body = ""
         try:
             prompt = f"""
-Write a brief, natural plain-text follow-up email (20 to 42 words max) in the same thread to {company} in {city}.
+Write a genuine, warm plain-text follow-up email (45 to 85 words, max 100 words) in the same thread to {company} in {city}.
+
+START WITH GREETING: "{greeting}"
 
 WHAT WE PREVIOUSLY SENT ON TOUCH 1:
-{orig_body or "(Initial note about missed emergency calls and 15-sec photo text-back)"}
+{orig_body or "(Initial note about stopping missed after-hours calls from bouncing to competitors)"}
 
 STEP GOAL:
 {goal}
@@ -341,18 +353,21 @@ STEP GOAL:
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY WINNERS, AVOID PRUNED):\n{heuristics}" if heuristics else ""}
 
 STRICT RULES:
+- Talk in plain everyday business English about the REAL OUTCOME (rescuing $4k-$8k emergency jobs, catching missed callers while crew is on site).
+- ZERO TECHNICAL JARGON: NEVER say "intake log", "dispatch ticket", "intake data", "photo text-back", "capture flow", "our system works quietly", or "workflow".
 - Prospect has NOT replied yet: DO NOT push for a call, meeting, calendar link, or video!
-- Be genuinely helpful and give them an easy reason to reply in text.
 - Zero fluff like "just bumping this" or "did you see my last email".
+- NEVER invent streets, awards, addresses, or social posts.
 - Do NOT include any sign-off or personal name (no 'Warm regards', 'Best, Ansh', or '- Ansh'). End directly on the question or closing thought.
 - Return ONLY JSON with key "body".
 """
-            llm_res = await llm.generate_json(prompt, "You write concise, non-pushy B2B follow-up emails grounded in operational value.")
+            llm_res = await llm.generate_json(prompt, "You write genuine, outcome-focused 45-90 word B2B follow-up emails in plain human English with zero jargon.")
             raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
             b_low = raw_body.lower()
-            has_fake_obs = any(tok in b_low for tok in ("riverside", "maple st", "you posted", "posted last week"))
-            if raw_body and len(raw_body.split()) >= 10 and "calendly" not in b_low and "video" not in b_low and not has_fake_obs:
-                body = sanitize_body(raw_body, max_words=55)
+            has_bad = any(tok in b_low for tok in ("riverside", "maple st", "main st", "aurora award", "water regs", "you posted", "posted last week"))
+            has_jargon = any(j in b_low for j in JARGON_PHRASES)
+            if raw_body and len(raw_body.split()) >= 15 and "calendly" not in b_low and "video" not in b_low and not has_bad and not has_jargon:
+                body = sanitize_body(raw_body, max_words=100)
         except Exception:
             body = ""
 
@@ -362,33 +377,35 @@ STRICT RULES:
             is_water_fu = (not icp_txt) or any(k in icp_txt for k in ("water", "restoration", "flood", "mitigation"))
             if not is_water_fu and offer_txt:
                 if step in (2, 3):
-                    body = f"Hey {company} team,\n\nQuick follow-up—curious how you're currently handling {offer_txt.lower()} in {city} without adding manual work?"
+                    body = f"{greeting}\n\nQuick follow-up—curious how you're currently catching missed inquiries around {offer_txt.lower()} in {city} so good jobs don't walk to the next listing on Google?\n\nHappy to share how a few shops handle it without adding extra office staff."
                 elif step == 4:
-                    body = f"Hey {company} team,\n\nHappy to share in two lines over email how {offer_txt.lower()} plugs right into your existing workflow. Worth a quick look?"
+                    body = f"{greeting}\n\nIf you're curious, I can send a quick real example right to your phone showing what your customer receives so you can judge it in 10 seconds—or are you already pretty happy with your setup?"
                 else:
                     body = f"Closing the loop on this for {company}. If {offer_txt.lower()} ever becomes a priority, just reply here anytime."
             elif step == 2:
                 body = (
-                    f"Hey {company} team,\n\n"
-                    f"Quick note—most emergency callers dial the next company within 60 seconds if a line rings out. An automatic 15-second text keeps them locked in before they bounce.\n\n"
-                    f"How are after-hours calls handled today?"
+                    f"{greeting}\n\n"
+                    f"Quick note—when a homeowner has water pouring into their house and hits voicemail, they almost never wait for a callback. They call the next company down on Google.\n\n"
+                    f"Even saving one extra emergency job a month puts $4,000+ back in your pocket. Sending a friendly text seconds after a missed call gets their address and flood photo straight to your cell so you call them back first.\n\n"
+                    f"How are you catching missed calls when everyone is on a job?"
                 )
             elif step == 3:
                 body = (
-                    f"Hey {company} team,\n\n"
-                    f"Most independent crews in {city} use instant missed-call texting so techs on a wet dry-out don't lose new jobs.\n\n"
-                    f"Does overflow ever slip through on busy nights?"
+                    f"{greeting}\n\n"
+                    f"A lot of independent crews in {city} told us they didn't want a clunky call center putting stressed homeowners on hold—they just wanted a fast text back that grabs the address and damage photo while techs are busy.\n\n"
+                    f"It runs silently behind your current business phone number with zero new apps for your crew.\n\n"
+                    f"Do after-hours or busy-line calls ever slip through on hectic days?"
                 )
             elif step == 4:
                 body = (
-                    f"Hey {company} team,\n\n"
-                    f"Happy to share in two lines over email how this plugs behind your existing dispatch number with zero new apps for your crew.\n\n"
-                    f"Curious to see how it works, or already covered?"
+                    f"{greeting}\n\n"
+                    f"No pitch for a call here—if you want, I can trigger a quick live test text straight to your cell phone so you can see exactly how a homeowner replies with their address and photo.\n\n"
+                    f"Worth testing once on your own phone, or do you feel pretty covered right now?"
                 )
             else:
                 body = (
                     f"Closing the loop on this for {company}.\n\n"
-                    f"If catching after-hours water calls ever moves up the priority list, just reply here anytime. Wishing you and the crew a busy season!"
+                    f"If stopping missed after-hours water jobs from going to competitors ever moves up the priority list, just reply here anytime. Wishing you and the crew a strong season!"
                 )
 
         cursor.execute("""

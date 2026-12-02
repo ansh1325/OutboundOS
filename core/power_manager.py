@@ -11,17 +11,52 @@ ES_AWAYMODE_REQUIRED = 0x00000040
 _is_active = False
 _thread = None
 
+class _SYSTEM_POWER_STATUS(ctypes.Structure if False else object):
+    pass
+
+
+def _is_on_ac_power() -> bool:
+    """Returns True if Windows laptop is plugged into AC charger (or unknown), False when running on battery."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        class SYSTEM_POWER_STATUS(ctypes.Structure):
+            _fields_ = [
+                ("ACLineStatus", ctypes.c_byte),
+                ("BatteryFlag", ctypes.c_byte),
+                ("BatteryLifePercent", ctypes.c_byte),
+                ("SystemStatusFlag", ctypes.c_byte),
+                ("BatteryLifeTime", ctypes.c_ulong),
+                ("BatteryFullLifeTime", ctypes.c_ulong),
+            ]
+        sps = SYSTEM_POWER_STATUS()
+        if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(sps)):
+            # ACLineStatus: 0 = Offline (Battery), 1 = Online (AC), 255 = Unknown
+            return sps.ACLineStatus != 0
+    except Exception:
+        pass
+    return True
+
+
 def _keep_awake_worker():
     global _is_active
     import ctypes
-    flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_AWAYMODE_REQUIRED
-    print("[PowerManager] 🛡️ Win32 Display, Away Mode & System Required worker started (Modern Standby Shield Active).")
+    ac_flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_AWAYMODE_REQUIRED
+    print("[PowerManager] 🛡️ Win32 AC-Aware Keep-Awake started (allows display sleep & respects battery).")
+    on_battery_released = False
     while _is_active:
         try:
-            res = ctypes.windll.kernel32.SetThreadExecutionState(flags)
-        except Exception as e:
+            if _is_on_ac_power():
+                ctypes.windll.kernel32.SetThreadExecutionState(ac_flags)
+                on_battery_released = False
+            elif not on_battery_released:
+                # Never force laptop awake on battery! Release execution state immediately.
+                ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+                on_battery_released = True
+        except Exception:
             pass
-        time.sleep(25)
+        time.sleep(30)
 
 def enable_always_on():
     """
