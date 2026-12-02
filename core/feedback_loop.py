@@ -210,6 +210,7 @@ Return a valid JSON object with EXACT keys:
             "aurora award", "recent local award", "certification or award", "regulation change",
             "intake log", "dispatch ticket", "photo text-back", "photo text-backs",
             "capture flow", "backend logistics", "would that be worth hearing more",
+            "walking out the door", "no strings attached", "pain right now", "$4,000-$8,000",
         )
         def _is_clean_memory(txt: str) -> bool:
             low = (txt or "").lower()

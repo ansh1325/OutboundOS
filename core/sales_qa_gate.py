@@ -44,6 +44,19 @@ JARGON_PHRASES = (
     "already extracted on a job",
 )
 
+PUSHY_SALES_PHRASES = (
+    "walking out the door",
+    "walking right out",
+    "leaving money on the table",
+    "no strings attached",
+    "pain right now",
+    "skyrocket",
+    "i'd love to send",
+    "i’d love to send",
+    "$4,000-$8,000",
+    "$4,000‑$8,000",
+)
+
 PLACEHOLDER_PATTERN = re.compile(
     r"\[(?:first\s*name|name|company(?:\s*name)?|city|your\s*name|sender\s*name|insert[^\]]*)\]"
     r"|\{(?:first_name|name|company(?:_name)?|city|sender_name)\}",
@@ -89,6 +102,10 @@ class SalesQAGate:
         for j in JARGON_PHRASES:
             if j in low_all:
                 issues.append(f"jargon:{j}")
+                score -= 20
+        for p in PUSHY_SALES_PHRASES:
+            if p in low_all:
+                issues.append(f"pushy_sales:{p}")
                 score -= 20
         if "$497" in low_all or "$99" in low_all:
             issues.append("uninvited_pricing_in_cold_touch")

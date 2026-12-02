@@ -330,9 +330,9 @@ class SequenceManager:
         greeting = _safe_company_greeting(company, "")
 
         step_goals = {
-            2: "Touch 2 (Day 3): Explain the real cost—panicked emergency callers don't leave a voicemail, they dial the next Google result within seconds—and how an auto-text from their business number locks in the homeowner's address and flood photo straight to their phone so they win the $4k-$8k job first.",
-            3: "Touch 3 (Day 7): Share how other independent shops in their metro catch evening and overflow emergency jobs without adding night dispatchers or changing phone numbers—stay conversational and ask a genuine question.",
-            4: "Touch 4 (Day 11): Offer to send one quick live test text straight to their cell so they can see firsthand what a homeowner experiences (no calls, no Zoom pitch, no links).",
+            2: "Touch 2 (Day 3): Calmly note why emergency callers rarely leave voicemails when a line goes unanswered, and how an immediate text from their existing business number lets them send their address and a photo right away so your crew can get back to them first—totally fine if you already have live dispatch catching everything.",
+            3: "Touch 3 (Day 7): Mention casually that a few independent shops avoid expensive call centers by letting a simple missed-call text collect job details while crews are busy—ask respectfully if overflow ever happens on hectic evenings.",
+            4: "Touch 4 (Day 11): Humble 2-sentence check-in offering to reply with a quick example over email if curious, with a friendly explicit out if they are already covered.",
             5: "Touch 5 (Day 15): Warm, brief breakup releasing any pressure while leaving the door open."
         }
         goal = step_goals.get(step, step_goals[5])
@@ -340,31 +340,35 @@ class SequenceManager:
         body = ""
         try:
             prompt = f"""
-Write a genuine, warm plain-text follow-up email (45 to 85 words, max 100 words) in the same thread to {company} in {city}.
+Write a genuine, respectful, zero-pressure follow-up email (45 to 85 words, max 100 words) in the same thread to {company} in {city}.
 
 START WITH GREETING: "{greeting}"
 
 WHAT WE PREVIOUSLY SENT ON TOUCH 1:
-{orig_body or "(Initial note about stopping missed after-hours calls from bouncing to competitors)"}
+{orig_body or "(Initial note about catching missed emergency calls from their existing phone number)"}
 
 STEP GOAL:
 {goal}
 
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY WINNERS, AVOID PRUNED):\n{heuristics}" if heuristics else ""}
 
-STRICT RULES:
-- Talk in plain everyday business English about the REAL OUTCOME (rescuing $4k-$8k emergency jobs, catching missed callers while crew is on site).
-- ZERO TECHNICAL JARGON: NEVER say "intake log", "dispatch ticket", "intake data", "photo text-back", "capture flow", "our system works quietly", or "workflow".
+ANTI-SALESMAN RULES:
+- Sound like an honest, low-ego founder/peer — NEVER like an irritating salesman!
+- ZERO scare numbers ("lose $4k-$8k walking out the door"), ZERO hype ("no strings attached", "i'd love to", "pain right now"), ZERO jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
 - Prospect has NOT replied yet: DO NOT push for a call, meeting, calendar link, or video!
-- Zero fluff like "just bumping this" or "did you see my last email".
+- Give an easy, respectful out (e.g., "totally fine if you're already covered").
 - NEVER invent streets, awards, addresses, or social posts.
-- Do NOT include any sign-off or personal name (no 'Warm regards', 'Best, Ansh', or '- Ansh'). End directly on the question or closing thought.
+- Do NOT include any sign-off or personal name (no 'Warm regards', 'Best, Ansh', or '- Ansh').
 - Return ONLY JSON with key "body".
 """
-            llm_res = await llm.generate_json(prompt, "You write genuine, outcome-focused 45-90 word B2B follow-up emails in plain human English with zero jargon.")
+            llm_res = await llm.generate_json(prompt, "You write calm, honest, non-pushy 45-90 word B2B follow-ups that never feel salesy.")
             raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
             b_low = raw_body.lower()
-            has_bad = any(tok in b_low for tok in ("riverside", "maple st", "main st", "aurora award", "water regs", "you posted", "posted last week"))
+            has_bad = any(tok in b_low for tok in (
+                "riverside", "maple st", "main st", "aurora award", "water regs", "you posted",
+                "posted last week", "walking out the door", "no strings attached", "pain right now",
+                "$4,000-$8,000", "$4,000‑$8,000",
+            ))
             has_jargon = any(j in b_low for j in JARGON_PHRASES)
             if raw_body and len(raw_body.split()) >= 15 and "calendly" not in b_low and "video" not in b_low and not has_bad and not has_jargon:
                 body = sanitize_body(raw_body, max_words=100)
@@ -377,30 +381,28 @@ STRICT RULES:
             is_water_fu = (not icp_txt) or any(k in icp_txt for k in ("water", "restoration", "flood", "mitigation"))
             if not is_water_fu and offer_txt:
                 if step in (2, 3):
-                    body = f"{greeting}\n\nQuick follow-up—curious how you're currently catching missed inquiries around {offer_txt.lower()} in {city} so good jobs don't walk to the next listing on Google?\n\nHappy to share how a few shops handle it without adding extra office staff."
+                    body = f"{greeting}\n\nQuick follow-up—curious whether after-hours or busy-hour customer inquiries ever hit voicemail at {company}, or if you already have live staff catching every call?"
                 elif step == 4:
-                    body = f"{greeting}\n\nIf you're curious, I can send a quick real example right to your phone showing what your customer receives so you can judge it in 10 seconds—or are you already pretty happy with your setup?"
+                    body = f"{greeting}\n\nHappy to share in two lines over email how a few local teams keep missed inquiries from slipping during busy hours—totally fine if you're already set on coverage."
                 else:
-                    body = f"Closing the loop on this for {company}. If {offer_txt.lower()} ever becomes a priority, just reply here anytime."
+                    body = f"Closing the loop on this for {company}. Wishing you and the team a great season ahead!"
             elif step == 2:
                 body = (
                     f"{greeting}\n\n"
-                    f"Quick note—when a homeowner has water pouring into their house and hits voicemail, they almost never wait for a callback. They call the next company down on Google.\n\n"
-                    f"Even saving one extra emergency job a month puts $4,000+ back in your pocket. Sending a friendly text seconds after a missed call gets their address and flood photo straight to your cell so you call them back first.\n\n"
-                    f"How are you catching missed calls when everyone is on a job?"
+                    f"Just a quick note—most homeowners with water in their home rarely wait around on voicemail if nobody picks up. A polite auto-text from your existing business line gives them an immediate answer and lets them reply with their address and a quick photo to your on-call cell.\n\n"
+                    f"Totally fine if you already have live coverage 24/7—just wondered how you handle busy nights?"
                 )
             elif step == 3:
                 body = (
                     f"{greeting}\n\n"
-                    f"A lot of independent crews in {city} told us they didn't want a clunky call center putting stressed homeowners on hold—they just wanted a fast text back that grabs the address and damage photo while techs are busy.\n\n"
-                    f"It runs silently behind your current business phone number with zero new apps for your crew.\n\n"
-                    f"Do after-hours or busy-line calls ever slip through on hectic days?"
+                    f"Several independent shops in {city} told us they didn't want a cold call center putting stressed homeowners on hold, so they use a simple backup text behind their main phone number whenever techs are busy on site.\n\n"
+                    f"Do overflow calls ever slip through on hectic days, or pretty well covered?"
                 )
             elif step == 4:
                 body = (
                     f"{greeting}\n\n"
-                    f"No pitch for a call here—if you want, I can trigger a quick live test text straight to your cell phone so you can see exactly how a homeowner replies with their address and photo.\n\n"
-                    f"Worth testing once on your own phone, or do you feel pretty covered right now?"
+                    f"Not trying to clog your inbox—if you ever want to see in two lines over email how crews run missed-call replies quietly behind their existing phone number, happy to send that over.\n\n"
+                    f"Otherwise feel free to ignore this!"
                 )
             else:
                 body = (
