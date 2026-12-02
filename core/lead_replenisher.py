@@ -142,10 +142,10 @@ def _root_domain(host: str) -> str:
     return h
 
 def _ddg_search(query: str, max_results: int = 20) -> List[Dict[str, Any]]:
-    """Queries fast working search backends (google, bing, yahoo) with short timeouts so replenishment never stalls."""
-    for backend_name in ("google", "bing", "yahoo"):
+    """Queries fast working search backends (bing, yahoo, google) with 5s timeouts so replenishment never stalls."""
+    for backend_name in ("bing", "yahoo", "google"):
         try:
-            with DDGS(timeout=8) as ddg:
+            with DDGS(timeout=5) as ddg:
                 res = list(ddg.text(query, backend=backend_name, max_results=max_results))
                 if res:
                     return res
@@ -482,21 +482,21 @@ class LeadReplenisher:
             else:
                 single_city_mode = True
 
+        seen_custom = {c[0].lower() for c in custom_metro_list}
+        combined_metros = custom_metro_list + [m for m in TARGET_METROS if m[0].lower() not in seen_custom]
+
         attempts = 0
-        max_attempts_per_cycle = min(len(TARGET_METROS), 15)
+        max_attempts_per_cycle = min(len(combined_metros), 15)
         while len(added_leads) < target_count and attempts < max_attempts_per_cycle:
             if attempts > 0:
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(1.5)
 
             if single_city_mode:
                 city, state = camp_loc.split(",")[0].strip(), (camp_loc.split(",")[1].strip() if "," in camp_loc else "")
                 full_loc = camp_loc
-            elif custom_metro_list and attempts < len(custom_metro_list):
-                city, state = custom_metro_list[(metro_idx) % len(custom_metro_list)]
-                full_loc = f"{city}, {state}".strip(", ")
             else:
-                city, state = TARGET_METROS[metro_idx % len(TARGET_METROS)]
-                full_loc = f"{city}, {state}"
+                city, state = combined_metros[metro_idx % len(combined_metros)]
+                full_loc = f"{city}, {state}".strip(", ")
             metro_idx += 1
             attempts += 1
             metros_searched.append(full_loc)
@@ -552,7 +552,7 @@ class LeadReplenisher:
                         break
                     await asyncio.sleep(2.0)
                 try:
-                    batch = await loop.run_in_executor(None, _ddg_search, q, 20)
+                    batch = await asyncio.wait_for(loop.run_in_executor(None, _ddg_search, q, 20), timeout=14.0)
                     for item in batch:
                         h = (item.get("href") or "").strip()
                         if h and h not in seen_hrefs:
@@ -564,8 +564,8 @@ class LeadReplenisher:
             if not results:
                 fallback_q = f"water damage restoration {city} {state}"
                 try:
-                    await asyncio.sleep(1.0)
-                    batch = await loop.run_in_executor(None, _ddg_search, fallback_q, 20)
+                    await asyncio.sleep(0.5)
+                    batch = await asyncio.wait_for(loop.run_in_executor(None, _ddg_search, fallback_q, 20), timeout=14.0)
                     for item in batch:
                         h = (item.get("href") or "").strip()
                         if h and h not in seen_hrefs:
@@ -574,6 +574,8 @@ class LeadReplenisher:
                 except Exception:
                     pass
 
+            candidate_sites = []
+            seen_batch_domains = set()
             for r in results:
                 href = (r.get('href') or '').strip()
                 title = (r.get('title') or '').strip()
@@ -600,7 +602,7 @@ class LeadReplenisher:
                     continue
 
                 domain = href.replace('https://', '').replace('http://', '').replace('www.', '').split('/')[0].lower()
-                if not domain or domain in existing_domains:
+                if not domain or domain in existing_domains or domain in seen_batch_domains:
                     continue
 
                 # Filter out keyword-stuffed SEO doorway / parked affiliate domains
@@ -622,6 +624,7 @@ class LeadReplenisher:
                     generic_starts = (
                         "water damage", "24/7", "24 hour", "emergency ", "flood damage",
                         "water, fire", "contact", "home", "about", "service",
+                        "residential plumbing", "plumber in ", "drains &",
                     )
                     chosen = ""
                     for p in parts:
@@ -639,7 +642,6 @@ class LeadReplenisher:
                         words.pop()
                     result = " ".join(words).strip(" ,.-")
                     if (not result or result.lower().startswith(generic_starts)) and dom_slug and len(dom_slug) >= 4:
-                        # Prefer readable domain brand when page title is purely generic SEO keywords
                         if "-" in dom_slug:
                             result = dom_slug.replace("-", " ").title()
                     return result
@@ -648,8 +650,26 @@ class LeadReplenisher:
                 if len(clean_name) < 3:
                     continue
 
-                # Crawl website for direct owner email and details
-                site_info = await fetch_site_details(href)
+                seen_batch_domains.add(domain)
+                candidate_sites.append((href, domain, clean_name))
+
+            # Crawl candidate websites concurrently (6 at a time) for 5x faster lead discovery
+            crawl_sem = asyncio.Semaphore(6)
+
+            async def _crawl_one(item):
+                href, domain, clean_name = item
+                async with crawl_sem:
+                    try:
+                        info = await fetch_site_details(href)
+                        return href, domain, clean_name, info
+                    except Exception:
+                        return href, domain, clean_name, {}
+
+            crawled_batch = await asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:14]])
+
+            for href, domain, clean_name, site_info in crawled_batch:
+                if len(added_leads) >= target_count:
+                    break
                 email = (site_info.get('email') or '').strip().lower()
                 # Strict Zero-Bounce Rule: NEVER guess synthetic contact@ emails. Must be explicitly on site!
                 if not email or '@' not in email:
@@ -710,9 +730,6 @@ class LeadReplenisher:
                 if outreach_id:
                     added_leads.append(lead_data)
                     print(f"[LeadReplenisher] Verified & drafted lead: {clean_name} ({email}) in {city}")
-
-                if len(added_leads) >= target_count:
-                    break
 
         # Save next metro index for progressive coverage
         set_system_state("lead_replenish_metro_idx", str(metro_idx))

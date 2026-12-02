@@ -269,6 +269,15 @@ class AccountPoolManager:
         """
         conn = get_connection()
         cursor = conn.cursor()
+        # Self-heal any orphaned warmup_only account that had cooldown_until=NULL
+        cursor.execute("""
+        UPDATE email_accounts
+        SET cooldown_until = datetime('now', '+24 hours')
+        WHERE status = 'warmup_only'
+          AND cooldown_until IS NULL
+        """)
+        if cursor.rowcount > 0:
+            conn.commit()
         cursor.execute("""
         SELECT id, email, cooldown_until 
         FROM email_accounts 

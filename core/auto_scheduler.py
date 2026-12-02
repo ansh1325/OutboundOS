@@ -238,16 +238,22 @@ class AutoScheduler:
                         low_buffer and self._hours_since_state("last_replenish_run", min_hours=0.25)
                     )
                     if should_replenish:
-                        target_buffer = max(40, int(daily_cap * 1.5))
-                        dynamic_batch = max(25, min(max(daily_cap, 60), 150))
-                        replenish_res = await lead_replenisher.ensure_lead_buffer(
-                            campaign_id=camp_id,
-                            min_buffer=target_buffer,
-                            batch_size=dynamic_batch,
+                        target_buffer = min(60, max(25, remaining_cap or 30))
+                        dynamic_batch = min(25, max(12, remaining_cap or 20))
+                        replenish_res = await asyncio.wait_for(
+                            lead_replenisher.ensure_lead_buffer(
+                                campaign_id=camp_id,
+                                min_buffer=target_buffer,
+                                batch_size=dynamic_batch,
+                            ),
+                            timeout=90.0,
                         )
                         set_system_state("last_replenish_run", now_str)
                         if replenish_res.get("added", 0) > 0:
                             print(f"[AutoScheduler] Lead replenishment: +{replenish_res['added']} fresh leads added to reservoir.")
+            except asyncio.TimeoutError:
+                set_system_state("last_replenish_run", now_str)
+                print("[AutoScheduler] Lead replenishment wave timeboxed (90s); moving cleanly to outreach dispatch.")
             except Exception as e:
                 print(f"[AutoScheduler] Lead replenishment notice: {e}")
 
