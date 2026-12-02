@@ -1,6 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from database import get_connection
 from core.safe_mailer import safe_mailer
 from core.account_pool import account_pool
