@@ -58,11 +58,14 @@ def _safe_first_name(decision_maker: Optional[str]) -> str:
         if cand.isalpha() and 2 <= len(cand) <= 16 and cand.lower() not in BAD_NAME_TOKENS:
             return f"Dr. {cand.capitalize()}"
     first = tokens[0]
-    if not first.isalpha() or not (2 <= len(first) <= 15):
+    if not first.isalpha() or not (2 <= len(first) <= 13):
         return ""
-    if first.lower() in BAD_NAME_TOKENS:
+    if re.search(r"[a-z][A-Z]", first) or any(tok.isupper() for tok in tokens if len(tok) > 2):
         return ""
-    if any(t.lower() in ("yemailform", "document", "operated", "ship") for t in tokens):
+    f_low = first.lower()
+    if f_low in BAD_NAME_TOKENS or any(sub in f_low for sub in ("form", "ship", "funding", "info", "modal", "wrapper", "btn", "widget")):
+        return ""
+    if any(t.lower() in ("yemailform", "document", "operated", "ship", "shipfundinginfo") for t in tokens):
         return ""
     return first.capitalize()
 
