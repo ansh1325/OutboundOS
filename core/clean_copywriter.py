@@ -79,9 +79,10 @@ def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
         b in low
         for b in (
             "contact ", "24 hour", "24/7", "emergency mitigation", "home",
-            "about us", "water damage repair", "service team", "your team",
+            "about us", "about ", "same", "water damage repair", "service team", "your team",
             "drains &", "water heaters", "orlando plumber", "atlanta plumber",
             "professional mold", "residential plumbing", "plumber in ",
+            "iicrc", "global locator", "locator", "free ", "comprehensive ",
         )
     )
     if clean and 3 <= len(clean) <= 28 and not bad_company:

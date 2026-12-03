@@ -1,4 +1,5 @@
 import random
+import time
 from datetime import datetime, date, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from zoneinfo import ZoneInfo
@@ -25,6 +26,16 @@ class AccountPoolManager:
 
     SCHEDULE = [(7, 0), (14, 12), (21, 22), (28, 35)]
     FAST_AGED_SCHEDULE = [(3, 10), (7, 20), (10, 26), (14, 35)]
+
+    def __init__(self):
+        self._health_log_last: Dict[int, float] = {}
+        self._pool_summary_cache: Optional[Dict[str, Any]] = None
+        self._pool_summary_ts: float = 0.0
+
+    def invalidate_cache(self):
+        """Clears cached pool summary after any outbound send or account state change."""
+        self._pool_summary_cache = None
+        self._pool_summary_ts = 0.0
 
     def get_account_active_days(self, account_id: int) -> int:
         """Counts distinct Pacific-time sending days (warmup + cold) including today, so laptop-off days never skip ramp steps."""
@@ -200,7 +211,12 @@ class AccountPoolManager:
                 conn.close()
             return 0
         elif warning_bounce or blocks == 1:
-            print(f"[HealthGate] ⚠️ Account {account['email']} degraded (Bounces: {bounces}, Blocks: {blocks}). Dropping daily volume by 50%.")
+            now_mono = time.monotonic()
+            acc_id = int(account.get("id") or 0)
+            last_warn = self._health_log_last.get(acc_id, 0.0)
+            if now_mono - last_warn >= 1800.0:
+                self._health_log_last[acc_id] = now_mono
+                print(f"[HealthGate] ⚠️ Account {account['email']} degraded (Bounces: {bounces}, Blocks: {blocks}). Dropping daily volume by 50%.")
             base_limit = max(3, base_limit // 2)
 
         if warmup_mode == 1 and days_active > 28 and not health["clean_last_7d"]:
@@ -303,6 +319,7 @@ class AccountPoolManager:
             print(f"[AccountPool] 🔄 Cooldown elapsed for {acc_email}. Automatically restored to ACTIVE sending pool!")
         if resumed:
             conn.commit()
+            self.invalidate_cache()
         conn.close()
         return resumed
 
@@ -400,11 +417,15 @@ class AccountPoolManager:
         return recovered
 
     def is_account_in_cooldown(self, account_id: int, min_cooldown_seconds: int = 240) -> bool:
-        """Returns True if the specific account sent an email within the last min_cooldown_seconds (plus jitter)."""
-        acc = self.get_account_by_id(account_id)
-        if not acc:
+        """Returns True if the specific active account sent an email within the last min_cooldown_seconds (plus jitter)."""
+        conn = get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, status, last_sent_at FROM email_accounts WHERE id = ?", (account_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if not row or row["status"] != "active":
             return False
-        last_sent_str = acc.get("last_sent_at")
+        last_sent_str = row["last_sent_at"]
         if not last_sent_str:
             return False
         try:
@@ -413,7 +434,7 @@ class AccountPoolManager:
                 last_dt = last_dt.astimezone(timezone.utc).replace(tzinfo=None)
             now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
             elapsed = (now_utc - last_dt).total_seconds()
-            account_jitter = min_cooldown_seconds + ((acc["id"] * 11) % 45)
+            account_jitter = min_cooldown_seconds + ((row["id"] * 11) % 45)
             return elapsed < account_jitter
         except Exception:
             return False
@@ -515,8 +536,12 @@ class AccountPoolManager:
 
         return min_wait
 
-    def get_pool_summary(self) -> Dict[str, Any]:
-        """Returns total capacity and sending telemetry across all accounts."""
+    def get_pool_summary(self, use_cache: bool = True) -> Dict[str, Any]:
+        """Returns total capacity and sending telemetry across all accounts (short 5s TTL cache avoids hot-loop query storms)."""
+        now_mono = time.monotonic()
+        if use_cache and self._pool_summary_cache is not None and (now_mono - self._pool_summary_ts) < 5.0:
+            return self._pool_summary_cache
+
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM email_accounts")
@@ -525,6 +550,7 @@ class AccountPoolManager:
 
         total_capacity = 0
         total_sent_today = 0
+        total_remaining = 0
         account_summaries = []
 
         for acc in accounts:
@@ -534,8 +560,10 @@ class AccountPoolManager:
             status = acc.get("status", "active")
             sent = self.get_account_sent_today(acc["id"])
             warmup_sent = self.get_account_warmup_sent_today(acc["id"])
+            rem = max(0, limit - sent) if status == "active" else 0
             if status == "active":
                 total_capacity += limit
+                total_remaining += rem
             total_sent_today += sent
 
             account_summaries.append({
@@ -545,7 +573,7 @@ class AccountPoolManager:
                 "effective_limit": limit,
                 "sent_today": sent,
                 "warmup_sent_today": warmup_sent,
-                "remaining": max(0, limit - sent) if status == "active" else 0,
+                "remaining": rem,
                 "is_warmup": bool(acc.get("is_warmup_enabled", 1)),
                 "warmup_mode": acc.get("is_warmup_enabled", 1),
                 "active_days": days_active,
@@ -554,13 +582,16 @@ class AccountPoolManager:
                 "status": status
             })
 
-        return {
+        summary = {
             "total_accounts": len(accounts),
             "total_capacity_today": total_capacity,
             "total_sent_today": total_sent_today,
-            "remaining_capacity": max(0, total_capacity - total_sent_today),
+            "remaining_capacity": total_remaining,
             "accounts": account_summaries
         }
+        self._pool_summary_cache = summary
+        self._pool_summary_ts = now_mono
+        return summary
 
 account_pool = AccountPoolManager()
 

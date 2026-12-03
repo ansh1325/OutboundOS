@@ -246,14 +246,14 @@ class AutoScheduler:
                                 min_buffer=target_buffer,
                                 batch_size=dynamic_batch,
                             ),
-                            timeout=90.0,
+                            timeout=120.0,
                         )
                         set_system_state("last_replenish_run", now_str)
                         if replenish_res.get("added", 0) > 0:
                             print(f"[AutoScheduler] Lead replenishment: +{replenish_res['added']} fresh leads added to reservoir.")
             except asyncio.TimeoutError:
                 set_system_state("last_replenish_run", now_str)
-                print("[AutoScheduler] Lead replenishment wave timeboxed (90s); moving cleanly to outreach dispatch.")
+                print("[AutoScheduler] Lead replenishment wave timeboxed (120s); moving cleanly to outreach dispatch.")
             except Exception as e:
                 print(f"[AutoScheduler] Lead replenishment notice: {e}")
 

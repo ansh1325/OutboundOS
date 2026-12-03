@@ -52,30 +52,48 @@ class RemoteNotifier:
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
-        try:
-            async with httpx.AsyncClient(timeout=10) as client:
-                resp = await client.post(url, json=payload)
-                if resp.status_code == 200:
-                    return True
-                print(f"[Notifier] Telegram HTML alert HTTP {resp.status_code}: {resp.text[:200]}")
-                # Fallback cleanly to plain text so malformed tags never silently drop alerts
-                if resp.status_code == 400:
-                    plain_text = _re.sub(r"<[^>]+>", "", safe_text)[:4000]
-                    fallback_resp = await client.post(
-                        url,
-                        json={
-                            "chat_id": settings.TELEGRAM_CHAT_ID,
-                            "text": plain_text,
-                            "disable_web_page_preview": True,
-                        },
-                    )
-                    if fallback_resp.status_code == 200:
+        last_err: Optional[Exception] = None
+        for attempt in range(1, 4):
+            try:
+                async with httpx.AsyncClient(timeout=10) as client:
+                    resp = await client.post(url, json=payload)
+                    if resp.status_code == 200:
                         return True
-                    print(f"[Notifier] Telegram plain fallback HTTP {fallback_resp.status_code}: {fallback_resp.text[:200]}")
+                    print(f"[Notifier] Telegram HTML alert HTTP {resp.status_code}: {resp.text[:200]}")
+                    # Fallback cleanly to plain text so malformed tags never silently drop alerts
+                    if resp.status_code == 400:
+                        plain_text = _re.sub(r"<[^>]+>", "", safe_text)[:4000]
+                        fallback_resp = await client.post(
+                            url,
+                            json={
+                                "chat_id": settings.TELEGRAM_CHAT_ID,
+                                "text": plain_text,
+                                "disable_web_page_preview": True,
+                            },
+                        )
+                        if fallback_resp.status_code == 200:
+                            return True
+                        print(f"[Notifier] Telegram plain fallback HTTP {fallback_resp.status_code}: {fallback_resp.text[:200]}")
+                        return False
+                    if resp.status_code >= 500 or resp.status_code == 429:
+                        if attempt < 3:
+                            await asyncio.sleep(2.5 * attempt)
+                            continue
+                    return False
+            except Exception as e:
+                last_err = e
+                err_low = str(e).lower()
+                is_transient = isinstance(e, (httpx.RequestError, OSError)) or any(
+                    tok in err_low for tok in ("getaddrinfo", "11001", "timed out", "timeout", "connect", "eof", "reset")
+                )
+                if is_transient and attempt < 3:
+                    await asyncio.sleep(2.5 * attempt)
+                    continue
+                print(f"[Notifier] Telegram alert error: {e}")
                 return False
-        except Exception as e:
-            print(f"[Notifier] Telegram alert error: {e}")
-            return False
+        if last_err:
+            print(f"[Notifier] Telegram alert error: {last_err}")
+        return False
 
     async def send_daily_digest(self, summary: dict) -> bool:
         """Pushes the 6-hour autonomous GTM work & email progress report to Telegram."""

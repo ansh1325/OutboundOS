@@ -31,7 +31,11 @@ HALLUCINATION_PHRASES = (
     "posted last week",
     "instagram post",
     "flood cleanup you posted",
+    "flood cleanup post",
     "saw your post",
+    "noticed your recent",
+    "congrats on",
+    "chandler leak response",
 )
 
 JARGON_PHRASES = (
@@ -66,6 +70,9 @@ BAD_GREETING_TOKENS = (
     "24 hour service",
     "drains & water heaters",
     "master plumber",
+    "about us",
+    "iicrc",
+    "global locator",
 )
 
 PLACEHOLDER_PATTERN = re.compile(

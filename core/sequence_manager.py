@@ -24,6 +24,12 @@ class SequenceManager:
         5: 4   # Wait 4 days after Touch 4
     }
 
+    _BAD_SUBJ_TOKENS = (
+        "main st", "riverside", "maple st", "aurora award", "water regs",
+        "turnaround", "congrats on", "noticed your recent", "flood cleanup post",
+        "leak response",
+    )
+
     async def process_active_cadence(self) -> Dict[str, Any]:
         """Runs cadence check and sends due follow-ups based on optimal spacing."""
         conn = get_connection()
@@ -117,8 +123,7 @@ class SequenceManager:
                         in_reply_to_id = prev_mid["message_id"] if prev_mid else None
 
                     from core.sales_qa_gate import sales_qa_gate
-                    bad_subj_tokens = ("main st", "riverside", "maple st", "aurora award", "water regs", "turnaround", "congrats on your recent")
-                    if any(tok in (draft.get("subject") or "").lower() for tok in bad_subj_tokens):
+                    if any(tok in (draft.get("subject") or "").lower() for tok in self._BAD_SUBJ_TOKENS):
                         city_clean = (latest.get("location") or "your area").split(",")[0].strip().lower()
                         draft["subject"] = f"Re: missed water calls in {city_clean}"
                     qa_subj, qa_body, qa_report = await sales_qa_gate.ensure_send_ready(
@@ -314,8 +319,7 @@ class SequenceManager:
         company = lead.get("company_name", "your team")
         city = (lead.get("location") or "your area").split(",")[0].strip()
         raw_orig_subj = (lead.get("subject") or "").strip()
-        bad_subj_tokens = ("main st", "riverside", "maple st", "aurora award", "water regs", "turnaround", "congrats on your recent")
-        if not raw_orig_subj or any(tok in raw_orig_subj.lower() for tok in bad_subj_tokens):
+        if not raw_orig_subj or any(tok in raw_orig_subj.lower() for tok in self._BAD_SUBJ_TOKENS):
             orig_subject = f"missed water calls in {city.lower()}"
         else:
             orig_subject = raw_orig_subj

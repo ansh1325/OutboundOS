@@ -55,9 +55,70 @@ CITY_COUNTRY_TO_TZ = {
     "uae": "Asia/Dubai"
 }
 
+US_CITY_TO_TZ = {
+    "austin": "America/Chicago",
+    "dallas": "America/Chicago",
+    "houston": "America/Chicago",
+    "san antonio": "America/Chicago",
+    "fort worth": "America/Chicago",
+    "chicago": "America/Chicago",
+    "nashville": "America/Chicago",
+    "memphis": "America/Chicago",
+    "new orleans": "America/Chicago",
+    "kansas city": "America/Chicago",
+    "minneapolis": "America/Chicago",
+    "st. louis": "America/Chicago",
+    "st louis": "America/Chicago",
+    "oklahoma city": "America/Chicago",
+    "tulsa": "America/Chicago",
+    "omaha": "America/Chicago",
+    "indianapolis": "America/Indiana/Indianapolis",
+    "louisville": "America/New_York",
+    "phoenix": "America/Phoenix",
+    "tucson": "America/Phoenix",
+    "scottsdale": "America/Phoenix",
+    "mesa": "America/Phoenix",
+    "denver": "America/Denver",
+    "colorado springs": "America/Denver",
+    "salt lake city": "America/Denver",
+    "albuquerque": "America/Denver",
+    "boise": "America/Denver",
+    "los angeles": "America/Los_Angeles",
+    "san diego": "America/Los_Angeles",
+    "san francisco": "America/Los_Angeles",
+    "san jose": "America/Los_Angeles",
+    "sacramento": "America/Los_Angeles",
+    "fresno": "America/Los_Angeles",
+    "seattle": "America/Los_Angeles",
+    "tacoma": "America/Los_Angeles",
+    "spokane": "America/Los_Angeles",
+    "portland": "America/Los_Angeles",
+    "las vegas": "America/Los_Angeles",
+    "reno": "America/Los_Angeles",
+    "miami": "America/New_York",
+    "orlando": "America/New_York",
+    "tampa": "America/New_York",
+    "jacksonville": "America/New_York",
+    "atlanta": "America/New_York",
+    "charlotte": "America/New_York",
+    "raleigh": "America/New_York",
+    "new york": "America/New_York",
+    "nyc": "America/New_York",
+    "boston": "America/New_York",
+    "philadelphia": "America/New_York",
+    "pittsburgh": "America/New_York",
+    "baltimore": "America/New_York",
+    "richmond": "America/New_York",
+    "virginia beach": "America/New_York",
+    "detroit": "America/Detroit",
+    "columbus": "America/New_York",
+    "cleveland": "America/New_York",
+    "cincinnati": "America/New_York",
+}
+
 def resolve_prospect_timezone(location: str) -> str:
     """
-    Resolves any prospect location (e.g. 'Dallas, TX', 'Miami, FL', 'London, UK')
+    Resolves any prospect location (e.g. 'Dallas, TX', 'Miami, FL', 'London, UK', 'Plumber in Seattle')
     to an exact IANA timezone string. Defaults to America/New_York (US Eastern standard).
     """
     if not location:
@@ -65,28 +126,35 @@ def resolve_prospect_timezone(location: str) -> str:
 
     clean_loc = location.strip().lower()
 
-    # 1. Check for international cities/countries
-    for key, tz in CITY_COUNTRY_TO_TZ.items():
-        if re.search(r'\b' + re.escape(key) + r'\b', clean_loc):
-            return tz
-
-    # 2. Check for 2-letter US state code (e.g. 'Dallas, TX' -> 'TX')
-    state_match = re.search(r'\b([A-Za-z]{2})\b', location)
+    # 1. Check explicit 2-letter US state code BEFORE city names so 'Birmingham, AL' never hits 'Birmingham, UK'.
+    # Require comma+2-letters (any case) OR uppercase 2-letters so lowercase 'in'/'or'/'me' never false-match Indiana/Oregon/Maine.
+    state_match = re.search(r'(?:,\s*([A-Za-z]{2})\b|\b([A-Z]{2})\b)', location)
     if state_match:
-        state_code = state_match.group(1).upper()
+        state_code = (state_match.group(1) or state_match.group(2)).upper()
         if state_code in STATE_TO_TZ:
             return STATE_TO_TZ[state_code]
 
-    # 3. Check for full state names
+    # 2. Check full US state names with word boundaries
     state_names = {
         "texas": "America/Chicago", "california": "America/Los_Angeles", "florida": "America/New_York",
         "new york": "America/New_York", "illinois": "America/Chicago", "georgia": "America/New_York",
         "north carolina": "America/New_York", "pennsylvania": "America/New_York", "ohio": "America/New_York",
         "michigan": "America/Detroit", "arizona": "America/Phoenix", "colorado": "America/Denver",
-        "washington": "America/Los_Angeles", "massachusetts": "America/New_York", "virginia": "America/New_York"
+        "washington": "America/Los_Angeles", "massachusetts": "America/New_York", "virginia": "America/New_York",
+        "oregon": "America/Los_Angeles", "nevada": "America/Los_Angeles", "indiana": "America/Indiana/Indianapolis",
     }
     for name, tz in state_names.items():
-        if name in clean_loc:
+        if re.search(r'\b' + re.escape(name) + r'\b', clean_loc):
+            return tz
+
+    # 3. Check international cities/countries
+    for key, tz in CITY_COUNTRY_TO_TZ.items():
+        if re.search(r'\b' + re.escape(key) + r'\b', clean_loc):
+            return tz
+
+    # 4. Check major US cities (even without ', ST' or inside multi-metro labels)
+    for city, tz in US_CITY_TO_TZ.items():
+        if re.search(r'\b' + re.escape(city) + r'\b', clean_loc):
             return tz
 
     # Default to US Eastern as common business standard

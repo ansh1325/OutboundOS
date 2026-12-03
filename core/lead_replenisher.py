@@ -1,6 +1,7 @@
 import asyncio
 import re
 import smtplib
+import time
 from urllib.parse import urlparse
 import dns.resolver
 from ddgs import DDGS
@@ -184,6 +185,49 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
             if len(mail_slug) < 5 or (site_slug[:5] not in mail_slug and mail_slug[:5] not in site_slug):
                 return False
     return True
+
+GENERIC_BRAND_TOKENS = (
+    "water damage", "24/7", "24 hour", "emergency ", "flood damage",
+    "water, fire", "contact", "home", "about", "service",
+    "residential plumbing", "plumber in ", "drains &", "iicrc",
+    "global locator", "locator", "free ",
+)
+
+
+def _is_generic_brand(name: str) -> bool:
+    """Returns True if a scraped or LLM-suggested company title is a generic SEO/directory/page heading."""
+    low = (name or "").strip().lower()
+    if not low or len(low) < 3:
+        return True
+    if low in ("about us", "home", "contact", "contact us", "services", "iicrc"):
+        return True
+    return low.startswith(GENERIC_BRAND_TOKENS) or any(tok in low for tok in ("iicrc", "global locator", "about us"))
+
+
+def _clean_brand(raw_title: str, dom_slug: str) -> str:
+    """Extracts a clean local brand name from page title or domain slug without doorway/directory headings."""
+    parts = [p.strip() for p in re.split(r'\s*(?:\||—|–|-|:)\s*', raw_title or "") if p.strip()]
+    chosen = ""
+    for p in parts:
+        if 3 <= len(p) <= 45 and not _is_generic_brand(p):
+            chosen = p
+            break
+    if not chosen and parts:
+        chosen = parts[0]
+    if len(chosen) > 40:
+        chosen = chosen[:38].rsplit(' ', 1)[0]
+    trailing_stop = {"in", "and", "for", "of", "the", "to", "with", "at", "by", "&", "-"}
+    words = chosen.split()
+    while len(words) > 1 and words[-1].lower().strip(",.") in trailing_stop:
+        words.pop()
+    result = " ".join(words).strip(" ,.-")
+    if _is_generic_brand(result) and dom_slug and len(dom_slug) >= 4:
+        if "-" in dom_slug:
+            result = dom_slug.replace("-", " ").title()
+        else:
+            result = dom_slug.title()
+    return "" if _is_generic_brand(result) else result
+
 
 def verify_mx(email: str) -> bool:
     """Verifies live DNS MX records (rejects RFC 7505 Null MX dot '.') and probes primary MX when reachable."""
@@ -517,7 +561,12 @@ class LeadReplenisher:
 
         attempts = 0
         max_attempts_per_cycle = min(len(combined_metros), 15)
+        start_mono = time.monotonic()
+        metro_deadline = start_mono + 65.0
         while len(added_leads) < target_count and attempts < max_attempts_per_cycle:
+            if time.monotonic() >= metro_deadline:
+                print(f"[LeadReplenisher] Soft metro budget reached ({int(time.monotonic() - start_mono)}s); wrapping cleanly at metro_idx={metro_idx}.")
+                break
             if attempts > 0:
                 await asyncio.sleep(1.5)
 
@@ -530,6 +579,8 @@ class LeadReplenisher:
             metro_idx += 1
             attempts += 1
             metros_searched.append(full_loc)
+            # Persist metro cursor immediately per iteration so timeout/cancellation never resets progress
+            set_system_state("lead_replenish_metro_idx", str(metro_idx))
 
             if not is_water_damage:
                 base_terms = camp_queries[:2] if camp_queries else [camp_icp]
@@ -649,33 +700,6 @@ class LeadReplenisher:
                 if ('waterdamage' in clean_dom_no_tld or 'flood' in clean_dom_no_tld or 'restoration' in clean_dom_no_tld) and len(clean_dom_no_tld) > 20:
                     continue
 
-                def _clean_brand(raw_title: str, dom_slug: str) -> str:
-                    parts = [p.strip() for p in re.split(r'\s*(?:\||—|–|-|:)\s*', raw_title) if p.strip()]
-                    generic_starts = (
-                        "water damage", "24/7", "24 hour", "emergency ", "flood damage",
-                        "water, fire", "contact", "home", "about", "service",
-                        "residential plumbing", "plumber in ", "drains &",
-                    )
-                    chosen = ""
-                    for p in parts:
-                        low = p.lower()
-                        if 3 <= len(p) <= 45 and not low.startswith(generic_starts):
-                            chosen = p
-                            break
-                    if not chosen and parts:
-                        chosen = parts[0]
-                    if len(chosen) > 40:
-                        chosen = chosen[:38].rsplit(' ', 1)[0]
-                    trailing_stop = {"in", "and", "for", "of", "the", "to", "with", "at", "by", "&", "-"}
-                    words = chosen.split()
-                    while len(words) > 1 and words[-1].lower().strip(",.") in trailing_stop:
-                        words.pop()
-                    result = " ".join(words).strip(" ,.-")
-                    if (not result or result.lower().startswith(generic_starts)) and dom_slug and len(dom_slug) >= 4:
-                        if "-" in dom_slug:
-                            result = dom_slug.replace("-", " ").title()
-                    return result
-
                 clean_name = _clean_brand(title, clean_dom_no_tld)
                 if len(clean_name) < 3:
                     continue
@@ -715,7 +739,7 @@ class LeadReplenisher:
                 dm = site_info.get('decision_maker') or "Owner"
                 pitch_angle = site_info.get('pitch_angle') or ""
                 llm_co = (site_info.get('company_name') or "").strip()
-                if llm_co and 3 <= len(llm_co) <= 38:
+                if llm_co and 3 <= len(llm_co) <= 38 and not _is_generic_brand(llm_co):
                     clean_name = llm_co
 
                 # Live DNS MX check (Zero Hard Bounce Guarantee) inside worker thread
@@ -772,7 +796,7 @@ class LeadReplenisher:
         set_system_state("lead_replenish_metro_idx", str(metro_idx))
 
         # Supplemental Multi-Channel Discovery: High-Intent Buying Signals, Hiring Intent & Social Bios
-        if len(added_leads) < target_count:
+        if len(added_leads) < target_count and time.monotonic() < start_mono + 90.0:
             extra_candidates: List[Dict[str, Any]] = []
             try:
                 from scrapers.buying_signal_hunter import hunt_buying_signal_leads
@@ -822,7 +846,10 @@ class LeadReplenisher:
                 if not await loop.run_in_executor(None, verify_mx, direct_email):
                     continue
 
-                cname = (cand.get("company_name") or dom or "Partner").strip()[:45]
+                cname = (cand.get("company_name") or "").strip()[:45]
+                if _is_generic_brand(cname):
+                    slug = (dom.split(".")[0] if dom else "partner").replace("-", " ").title()
+                    cname = slug if not _is_generic_brand(slug) else "Local Partner"
                 loc_str = camp_loc or "United States"
                 lead_rec = {
                     "company_name": cname,

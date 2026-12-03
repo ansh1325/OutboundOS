@@ -324,6 +324,7 @@ class SafeMailer:
                     """, (acc_id,))
                     conn.commit()
                     conn.close()
+                    account_pool.invalidate_cache()
 
                 return {
                     "success": True,
@@ -365,6 +366,7 @@ class SafeMailer:
                 """, (acc_id,))
                 conn.commit()
                 conn.close()
+            account_pool.invalidate_cache()
             return {
                 "success": False,
                 "held": True,
@@ -398,6 +400,7 @@ class SafeMailer:
             """, (1 if is_transient else 0, err_msg, 1 if is_transient else 0, status_update, acc_id))
             conn.commit()
             conn.close()
+            account_pool.invalidate_cache()
 
         return {
             "success": False, 
