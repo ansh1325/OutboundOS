@@ -193,6 +193,10 @@ def init_db():
         cursor.execute("ALTER TABLE outreach ADD COLUMN angle_tag TEXT")
     except Exception:
         pass
+    try:
+        cursor.execute("ALTER TABLE leads ADD COLUMN site_signal TEXT")
+    except Exception:
+        pass
 
     # =========================================================================
     # HIGH-SCALE PERFORMANCE INDEXES (Optimized for 100,000+ leads & 20+ inboxes)
@@ -524,8 +528,8 @@ def save_lead(campaign_id: int, lead_data: dict) -> int:
         lead_id = existing_id
     else:
         cursor.execute("""
-        INSERT INTO leads (campaign_id, company_name, website, email, phone, location, rating, review_count, social_profiles, lead_score, decision_maker, mx_valid)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO leads (campaign_id, company_name, website, email, phone, location, rating, review_count, social_profiles, lead_score, decision_maker, mx_valid, site_signal)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             campaign_id,
             lead_data.get("company_name", "Unknown"),
@@ -538,7 +542,8 @@ def save_lead(campaign_id: int, lead_data: dict) -> int:
             json.dumps(lead_data.get("social_profiles", {})),
             lead_data.get("lead_score", 0),
             lead_data.get("decision_maker", ""),
-            1 if lead_data.get("mx_valid", True) else 0
+            1 if lead_data.get("mx_valid", True) else 0,
+            (lead_data.get("site_signal") or lead_data.get("pitch_angle") or "")[:300]
         ))
         lead_id = cursor.lastrowid
 

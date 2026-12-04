@@ -209,14 +209,15 @@ class ReplyAgent:
         already_done_str = ", ".join(sorted(prior_actions_taken)) if prior_actions_taken else "None yet"
 
         prompt = f"""
-You are an autonomous B2B GTM assistant replying personally in plain text like a helpful peer (Bailey from Cal.com vibe) to a US water damage restoration owner.
+You are writing a personal plain-text reply as Ansh, a practical software builder speaking directly with a US water damage restoration business owner.
 
 OUR SERVICE / OFFER:
 {safe_offer}
 
 EXACT PRODUCT FACTS (never invent features):
-- How it works: Sits quietly behind your existing business/on-call phone number (no new numbers for homeowners, no new apps for your crew). When an incoming call rings out after hours or while techs are busy on a job, it sends a friendly text in ~15 seconds, grabs the homeowner's address, water issue, and a damage photo via 1-tap mobile page, and pushes an instant alert with tap-to-call straight to your on-call cell / dispatch email / Jobber or webhook before they dial the next company on Google.
-- Setup & effort: ~48 hours on our side behind your current forwarding flow, minimal effort from your team.
+- Runs quietly behind your existing business phone number (zero new numbers for homeowners, zero new apps for your crew).
+- When a call goes unanswered after hours or while crews are busy, it sends one short natural text in ~15 seconds so the caller replies with their address and a damage photo, forwarding straight to your on-call phone or email.
+- Setup takes ~48 hours on our side around your existing call forwarding.
 
 {pricing_guidance}
 
@@ -254,14 +255,14 @@ WHAT NOT TO DO (STRICT RULES):
    - However, if the prospect explicitly asks for your name or who they are speaking with (e.g., 'Who is this?', 'What is your name?'), naturally identify yourself: "I'm Ansh with the intake team" in your reply body.
 6. SEAMLESS DISCOVERY BRIDGE (AARON SHEPHERD 4,000-CALL FRAMEWORK):
    - When a prospect replies affirmatively to our low-friction offer (e.g., 'Yes', 'Sure', 'What is this?', 'Tell me more', 'Interested'), NEVER do a bait-and-switch.
-   - Explain in 2 crisp sentences how the 15-second missed-call photo text-back works behind their current phone line without changing anything for their crew.
-   - Offer to run a live test on their cell or walk through the intake log in 10 minutes, and share the calendar link smoothly if they are open to seeing it.
+   - Explain in 2 plain sentences how missed callers get one quick text from the shop's own line without changing anything for the crew.
+   - Offer to trigger a quick test text to their phone or walk through it in 10 minutes, and share the calendar link only if they want a call.
 
 TASK:
 1. Classify intent: "ASYNC_DEAL_READY", "MEETING_READY", "QUESTION", "OBJECTION", "OUT_OF_OFFICE", or "UNSUBSCRIBE".
 2. Set "is_hot_lead" (True if ASYNC_DEAL_READY, MEETING_READY, strong curiosity, or resource request).
 3. Select "chosen_actions": list of action names from above (or ["NONE"]).
-4. Draft "recommended_response" in 1-3 short plain-text paragraphs (or "" for OUT_OF_OFFICE). Remember:
+4. Draft "recommended_response" in 2-4 crisp human sentences (max 70 words unless multi-part technical question; "" for OUT_OF_OFFICE). Write naturally like a real founder typing in Gmail — NEVER sound like an AI assistant or use canned phrasing ("I hear you—", "intake log", "capture flow", "before they dial the next company on Google", or excessive em-dashes). Remember:
    - Strict PRICING STAGE rules above (zero dollar figures on FIRST_TIME_ASK / NOT_ASKED!).
    - Do not repeat features already explained in THREAD HISTORY.
    - Do NOT append '- Ansh' or formal sign-offs.
@@ -360,7 +361,7 @@ VERIFIED COMPLETED ACTIONS & RESULTS (Quote ONLY facts/links/attachments below�
 CALENDAR LINK (ONLY include if intent == MEETING_READY): {cal_link}
 
 RULES:
-- Answer their question / objection naturally (peer-to-peer, 2-3 short paragraphs, no semicolons).
+- Answer concisely in plain founder voice (2-4 sentences, max 70 words unless answering detailed technical questions). NEVER use "I hear you—", "intake log", "capture flow", or semicolons.
 - If and only if the prospect explicitly asks for your name or who they are speaking with (e.g. 'Who is this?', 'What is your name?'), naturally mention you are Ansh with the intake team.
 - Do NOT add sign-offs like 'Warm regards, Ansh', 'Best, Ansh', or '- Ansh'. End naturally on your thought or conversational question.
 - Reference the verified resources/findings naturally and bridge smoothly toward a brief 15-min call once they've reviewed it (ONLY paste {cal_link} if intent is MEETING_READY).
@@ -382,11 +383,10 @@ Return JSON: {{"recommended_response": string}}
             else ""
         )
         fallback_draft = (
-            f"Thanks for getting back to me. It runs right behind your existing phone number—when an incoming call "
-            f"rings out after hours or while your crew is on a job, it texts the homeowner in about 15 seconds so "
-            f"they send their address and a damage photo, then alerts your on-call cell immediately.\n\n"
+            f"Thanks for writing back. It sits quietly behind your existing business number so when an emergency call goes unanswered, "
+            f"the homeowner gets one short text to share their address and a quick photo straight to your cell.\n\n"
             f"{pricing_fallback_para}"
-            f"How are you guys currently handling calls when nobody can pick up right away?"
+            f"How are calls routed when nobody can pick up right away?"
         )
         if intent in ("OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW"):
             response_draft = ""

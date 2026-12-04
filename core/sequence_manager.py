@@ -38,13 +38,14 @@ class SequenceManager:
         # Only get leads that have been contacted and HAVE NOT replied or unsubscribed
         cursor.execute("""
         SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id,
+               l.decision_maker, COALESCE(l.site_signal, '') as site_signal, COALESCE(l.lead_score, 0) as lead_score,
                c.icp_description, c.offer_description, c.name as campaign_name,
                o.id as outreach_id, o.sequence_step, o.subject, o.body, o.sent_at, o.message_id
         FROM leads l
         JOIN campaigns c ON l.campaign_id = c.id
         JOIN outreach o ON l.id = o.lead_id
         WHERE l.status = 'contacted' AND o.status = 'sent' AND c.status = 'active'
-        ORDER BY o.sequence_step DESC, o.sent_at DESC
+        ORDER BY COALESCE(l.lead_score, 0) DESC, o.sequence_step DESC, o.sent_at DESC
         """)
         active_leads = [dict(r) for r in cursor.fetchall()]
 
@@ -346,9 +347,11 @@ class SequenceManager:
         from config import settings
         from core.feedback_loop import second_brain
         from core.llm_client import llm
-        from core.clean_copywriter import sanitize_body, _safe_company_greeting, JARGON_PHRASES
+        from core.clean_copywriter import sanitize_body, _safe_company_greeting, _safe_first_name, JARGON_PHRASES
         heuristics = second_brain.get_second_brain_heuristics()
-        greeting = _safe_company_greeting(company, "")
+        first_name = _safe_first_name(lead.get("decision_maker"))
+        greeting = _safe_company_greeting(company, first_name)
+        site_signal = (lead.get("site_signal") or "").strip()
 
         step_goals = {
             2: "Touch 2 (Day 3): Ultra-short 30-45 word casual bump explaining the outcome in 1 sentence (when nobody answers a ring, their existing line texts the homeowner immediately so they reply with their address & issue back to the shop instead of hanging up) and asking if worth sharing a quick example.",
@@ -367,7 +370,7 @@ START WITH GREETING: "{greeting}"
 
 WHAT WE PREVIOUSLY SENT ON TOUCH 1:
 {orig_body or "(Initial note about catching missed emergency calls from their existing phone number)"}
-
+{f"\nVERIFIED WEBSITE DETAIL: {site_signal}\n" if site_signal else ""}
 STEP GOAL:
 {goal}
 
