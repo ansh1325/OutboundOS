@@ -64,6 +64,10 @@ PUSHY_SALES_PHRASES = (
     "i’d love to send",
     "$4,000-$8,000",
     "$4,000‑$8,000",
+    "dial the next shop on google",
+    "dialing the next shop on google",
+    "smooth process for this",
+    "thought from my end",
 )
 
 BAD_GREETING_TOKENS = (

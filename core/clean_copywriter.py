@@ -412,15 +412,15 @@ async def generate_dynamic_touch1(
 
     if is_water:
         named_hypotheses = [
-            ("overflow_peer_check", "humble question on how they cover overflow calls when techs are tied up on a job, mentioning how sending an automatic check-in text from their existing number helps save jobs before homeowners dial the next shop on Google, with a low-pressure out"),
-            ("busy_line_text_backup", "peer-to-peer note on keeping stressed homeowners from hanging up on voicemail during busy hours without needing an extra dispatcher or new phone number"),
-            ("voicemail_dropoff", "calm observation comparing answering-service hold time vs letting a missed caller immediately text back their address and photo straight to the owner's phone"),
-            ("live_dispatch_check", "respectful check-in asking whether they already have 24/7 live dispatch covering overflow or if catching missed calls smoothly still matters to them"),
+            ("after_hours_live_check", f"ultra-short curiosity question asking whether after-hours emergency water calls at {clean_company} go to a live dispatcher or roll to voicemail"),
+            ("concurrent_emergency", f"brief peer question asking how {clean_company} handles a second incoming water-loss call while technicians are already on-site extracting"),
+            ("voicemail_dropoff_short", "short casual note observing that flooded homeowners rarely leave voicemails and asking if overflow is already covered live"),
+            ("call_backup_builder", f"honest 2-sentence software-builder check asking if busy-hour call capture is even a bottleneck for {clean_company} around {city}"),
         ]
     else:
         named_hypotheses = [
-            ("generic_overflow_check", f"humble peer question on how they keep new customer inquiries from slipping during busy hours, and how {offer or 'a lightweight follow-up'} saves booked jobs with a respectful zero-pressure out"),
-            ("generic_booking_helper", f"respectful note focused on helping their team book more jobs around {offer or 'incoming inquiries'} without adding extra admin work"),
+            ("generic_overflow_check", f"ultra-short peer question on whether busy-hour calls at {clean_company} hit voicemail or get answered live, referencing {offer or 'call coverage'}"),
+            ("generic_booking_helper", f"concise 2-sentence note asking how {clean_company} captures after-hours inquiries in {city}"),
         ]
 
     # Multi-Armed Bandit Exploitation (75%) / Exploration (25%) when a winning angle emerges
@@ -441,54 +441,63 @@ async def generate_dynamic_touch1(
         selected = named_hypotheses[lead_idx % len(named_hypotheses)]
     angle_tag, focus_angle = selected
 
+    co_short = clean_company.lower()[:16].strip()
+    city_short = (city or "local").lower()[:14].strip()
+    subj_hints = [
+        f"{co_short} dispatch",
+        f"quick q - {co_short}",
+        f"{city_short} after hours",
+        f"question for {co_short}",
+    ]
+    default_subj_hint = sanitize_subject(subj_hints[lead_idx % len(subj_hints)], clean_company)
+
     target_role = icp or "US water damage restoration business owner"
     safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer).strip() if offer else ""
-    offer_hint = f"- Core Outcome We Deliver (explain in everyday words, NEVER copy as a product title or mention pricing): {safe_offer}\n" if safe_offer else ""
-    signal_hint = f"- Factual Observation From Their Website: {pitch_angle}\n" if pitch_angle else ""
+    offer_hint = f"- Context (background only, DO NOT pitch features yet): {safe_offer}\n" if safe_offer else ""
+    signal_hint = f"- Real Site Detail (mention naturally if relevant): {pitch_angle}\n" if pitch_angle else ""
     prompt = f"""
-Write a genuine, respectful, zero-pressure plain-text Touch 1 email from one builder/founder to a {target_role}.
+Write a short, plain, natural first-touch email (35 to 55 words MAX) from a small software builder to a {target_role}.
 
 PROSPECT:
-- Greeting to start with verbatim: "{greeting}"
+- Exact greeting line to start with: "{greeting}"
 - Company: {clean_company}
 - City: {city}
-{offer_hint}{signal_hint}- Angle to Write Around: {focus_angle}
+{offer_hint}{signal_hint}- Question angle: {focus_angle}
+- Subject style example (make unique to this company/city, 2-4 lowercase words, no punctuation): "{default_subj_hint}"
 
-{f"PLAYBOOK PRINCIPLES:\n{kb_principles}\n" if kb_principles else ""}
-{f"SECOND BRAIN ADAPTIVE MEMORY (APPLY THESE LEARNINGS):\n{heuristics}" if heuristics else ""}
+{f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
-ANTI-SALESMAN & OUTCOME RULES (MOST IMPORTANT):
-- NEVER sound like an irritating salesman! NO scare numbers ("lose $4,000-$8,000 walking out the door"), NO lecturing ("I know when..."), NO pushy hype ("I'd love to", "no strings attached", "free live test", "is X a pain right now?"), NO fake past clients ("I've helped companies like yours").
-- Write like an honest, low-ego peer (65 to 95 words, NEVER exceed 100 words).
-- Focus calmly on the REAL outcome they get: making sure a panicked customer who calls while everyone is out on a job still gets an immediate friendly reply from their own number (so they can text back their address and issue) instead of calling the next listing on Google — keeping good jobs on their calendar without extra staff.
-- Give an easy, respectful out at the end (e.g., "Totally fine if you already have someone answering every call 24/7 — just curious how you guys handle busy overflow right now?" or "Happy to explain in two lines over email how crews wire that behind their existing number, no call needed.").
-- Subject line: 2 to 4 words max, strictly lowercase, no punctuation.
-- NEVER invent fake streets, awards, partnerships, or social posts.
-- NEVER mention meetings, calendar links, or dollar pricing ($497, $99/mo) in Touch 1.
-- NEVER claim you work at or founded {clean_company}, and NEVER sign as "Aaron" or mention any playbook author names.
-- Do NOT include formal sign-offs like 'Warm regards, [Name]' or standalone name signatures.
-- Return ONLY JSON with keys: "subject", "body".
+CRITICAL RULES FOR HIGH REPLY RATE:
+1. Keep it strictly 35 to 55 words (never over 65 words). Sound like a real person typing on a phone — NOT a marketer!
+2. Do NOT pitch features ("We help crews send an automatic check-in text...", "share their address and photos") in Touch 1 — ONLY ask ONE clear, genuine question about how they handle missed/after-hours calls.
+3. STRICTLY FORBIDDEN CLICHES: NEVER use "when your techs are tied up on a job", "dial the next shop on Google", "dialing the next shop", "automatic check-in text", "Totally fine if you already have a smooth process", "busy moments right now", "busy overflow right now", "I'm the founder at", or "Aaron".
+4. Zero links, zero dollar amounts, zero meeting/calendar requests, zero sign-offs ("Best,", "Aaron", "Ansh").
+5. Subject line: MUST mention part of company name or city (never generic "overflow calls" alone).
+6. Return ONLY JSON with keys: "subject", "body".
 """
     try:
-        res = await llm.generate_json(prompt, "You write calm, modest, human 65-95 word emails that never feel salesy, pushy, or gimmicky.")
-        subj = sanitize_subject(res.get("subject", ""), clean_company)
+        res = await llm.generate_json(prompt, "You write ultra-concise 35-55 word human cold emails that get replies without sounding templated.")
+        subj = sanitize_subject(res.get("subject", "") or default_subj_hint, clean_company)
+        if subj in ("overflow calls", "missed calls", "quick question"):
+            subj = default_subj_hint
         raw_body = (res.get("body") or "").strip()
-        # Programmatically enforce verified greeting so LLM never substitutes "Hi John," or wrong names
         g_match = re.match(r'^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s*(.*)', raw_body, re.IGNORECASE | re.DOTALL)
         if g_match:
             raw_body = f"{greeting}\n\n{g_match.group(2).strip()}"
         elif raw_body and not raw_body.startswith(greeting):
             raw_body = f"{greeting}\n\n{raw_body}"
-        body = sanitize_body(raw_body, max_words=100)
+        body = sanitize_body(raw_body, max_words=68)
         b_low = body.lower()
         has_bad = any(tok in b_low for tok in (
             "riverside st", "maple st", "main st", "you posted", "posted last week", "instagram post",
             "aurora award", "$497", "$99/mo", "i've helped companies", "i’ve helped companies",
             "walking out the door", "walking right out", "no strings attached", "pain right now",
             "i'm the founder at", "i’m the founder at", "i am the founder at", "aaron shepherd",
+            "tied up on a job", "dial the next shop", "dialing the next shop", "smooth process for this",
+            "automatic check-in text",
         ))
         has_jargon = any(j in b_low for j in JARGON_PHRASES)
-        if subj and body and len(body.split()) >= 25 and "http" not in b_low and not has_bad and not has_jargon:
+        if subj and body and len(body.split()) >= 20 and "http" not in b_low and not has_bad and not has_jargon:
             return {"subject": subj, "body": body, "angle_tag": angle_tag}
     except Exception:
         pass
@@ -497,24 +506,28 @@ ANTI-SALESMAN & OUTCOME RULES (MOST IMPORTANT):
     if not is_water_fb and offer:
         fallbacks = [
             (
-                f"quick question for {clean_company.lower()[:16]}",
-                f"{greeting}\n\nCame across your shop in {city}. Quick question—when your team is tied up on jobs and new customer inquiries come in after hours, do you already have live coverage handling those or do some go to voicemail?\n\nWe built a lightweight way for local teams to reply automatically from their own number so those jobs stay on your calendar without hiring extra office staff.\n\nTotally fine if you're already covered—happy to share how it works in two lines if helpful?"
+                default_subj_hint,
+                f"{greeting}\n\nQuick question for {clean_company} in {city} — when urgent customer calls come in after hours, does someone pick up live or do they usually go to voicemail?"
             ),
         ]
     else:
         fallbacks = [
             (
-                f"after hours calls {city.lower()[:14]}",
-                f"{greeting}\n\nCame across your team while looking at local restoration shops in {city}. Quick question—when everyone is out on a job or asleep and an emergency call comes in, do you have a live dispatcher catching every one, or do overflow calls sometimes hit voicemail?\n\nWe put together a quiet backup behind your existing phone number that texts missed callers right away so they can reply with their address and a photo straight to your cell, helping you save good jobs before they move down the list on Google.\n\nTotally fine if you're already covered 24/7—curious how you handle overflow today?"
+                f"{co_short} after hours",
+                f"{greeting}\n\nQuick question on your {city} line — when a homeowner gets water in their house late at night, does someone answer live or does it roll to voicemail?\n\nCurious how independent restoration crews handle late calls without a full call center."
             ),
             (
-                f"quick question {city.lower()[:16]}",
-                f"{greeting}\n\nSaw your crew handles emergency water work around {city}. Not trying to pitch you on adding new software—just curious how you keep callers from hanging up and trying the next listing on Google when two urgent calls hit at once.\n\nA few independent shops plug a simple auto-text behind their current number (only when nobody can pick up) so the homeowner feels taken care of right away and sends their address and photo to the on-call phone.\n\nHappy to share in two lines over email how that runs, or are you pretty set on call handling right now?"
+                f"quick q - {co_short}",
+                f"{greeting}\n\nSaw your shop covers water emergencies around {city}. When two urgent jobs come in while your guys are already on-site, how are you catching the second call?"
+            ),
+            (
+                f"{city_short} dispatch - {co_short[:10]}",
+                f"{greeting}\n\nAsk because I built a simple missed-call text backup for small restoration crews — do after-hours calls ever slip through at {clean_company}, or is everything already staffed 24/7?"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]
     return {
         "subject": sanitize_subject(subj_fb, clean_company),
-        "body": sanitize_body(body_fb, max_words=100),
+        "body": sanitize_body(body_fb, max_words=68),
         "angle_tag": angle_tag,
     }

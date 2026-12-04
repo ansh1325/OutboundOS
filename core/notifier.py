@@ -759,20 +759,31 @@ class RemoteNotifier:
     _last_startup_alert_at: float = 0.0
 
     async def send_startup_alert(self, trigger_source: str = "System Startup / Watchdog") -> bool:
-        """Sends an autonomous Telegram notification whenever the agent starts or restarts."""
+        """Sends an autonomous Telegram notification on cold startup (suppressed on silent/frequent reloads)."""
+        import os
         import time
         import html as _html
         from zoneinfo import ZoneInfo
         from datetime import datetime
         from config import settings
-        from database import get_connection
+        from database import get_connection, get_system_state, set_system_state
         from core.account_pool import account_pool
 
-        # 45-second debounce so rapid supervisor cycles never duplicate messages
+        if os.environ.get("GTM_SILENT_RESTART") == "1":
+            return False
+
+        # Persist 6h startup alert debounce so restarts/supervisors never spam Telegram
         now_ts = time.time()
         if (now_ts - self._last_startup_alert_at) < 45.0:
             return False
+        try:
+            prev_ts = float(get_system_state("last_startup_alert_at", "0") or 0)
+            if (now_ts - prev_ts) < 21600.0:
+                return False
+        except Exception:
+            pass
         self._last_startup_alert_at = now_ts
+        set_system_state("last_startup_alert_at", str(now_ts))
 
         now_ist = datetime.now()
         et_tz = ZoneInfo("America/New_York")
@@ -830,7 +841,9 @@ class RemoteNotifier:
                 inbox_lines.append(f"  • <code>{em}</code>: <b>Active</b> ({stage_lbl} | {eff}/day limit)")
             elif st == "warmup_only":
                 cooldown_count += 1
-                inbox_lines.append(f"  • <code>{em}</code>: <b>Warmup-Only</b> (recovers on Nov 15 5:00 PM IST)")
+                cu = acc["cooldown_until"]
+                rec_note = f"resumes after {str(cu)[11:16]} UTC" if cu else "in warmup recovery"
+                inbox_lines.append(f"  • <code>{em}</code>: <b>Warmup-Only</b> ({rec_note})")
             else:
                 inbox_lines.append(f"  • <code>{em}</code>: <b>{st.capitalize()}</b>")
 

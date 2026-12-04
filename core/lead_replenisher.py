@@ -233,6 +233,19 @@ def _clean_brand(raw_title: str, dom_slug: str) -> str:
     return "" if _is_generic_brand(result) else result
 
 
+def _decode_cfemail(hex_str: str) -> str:
+    """Decodes Cloudflare data-cfemail hex XOR obfuscation to recover real contact emails."""
+    try:
+        raw = bytes.fromhex(hex_str.strip())
+        if len(raw) < 4:
+            return ""
+        key = raw[0]
+        decoded = "".join(chr(b ^ key) for b in raw[1:])
+        return decoded if "@" in decoded and "." in decoded else ""
+    except Exception:
+        return ""
+
+
 def verify_mx(email: str) -> bool:
     """Verifies live DNS MX records (rejects RFC 7505 Null MX dot '.') and probes primary MX when reachable."""
     if not email or '@' not in email:
@@ -329,9 +342,11 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
         decoded = html.replace("%40", "@").replace("&#64;", "@").replace("&#064;", "@")
         decoded = re.sub(r"\s*(?:\[at\]|\(at\))\s*", "@", decoded, flags=re.IGNORECASE)
         decoded = re.sub(r"\s*(?:\[dot\]|\(dot\))\s*", ".", decoded, flags=re.IGNORECASE)
+        cf_emails = [_decode_cfemail(hx) for hx in re.findall(r'data-cfemail=["\']([0-9a-fA-F]{6,})["\']', decoded)]
+        cf_emails = [e for e in cf_emails if e]
         mailto_emails = re.findall(r'mailto:([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)', decoded, re.I)
         body_emails = EMAIL_REGEX.findall(decoded)
-        raw_emails = mailto_emails + [e for e in body_emails if e not in mailto_emails]
+        raw_emails = cf_emails + mailto_emails + [e for e in body_emails if e not in mailto_emails]
 
         clean_emails = []
         for e in raw_emails:
@@ -648,20 +663,21 @@ class LeadReplenisher:
             results = []
             seen_hrefs = set()
             loop = asyncio.get_running_loop()
-            for q_idx, q in enumerate(queries):
-                if q_idx > 0:
-                    if len(results) >= 12 or len(added_leads) >= target_count:
-                        break
-                    await asyncio.sleep(0.4)
-                try:
-                    batch = await asyncio.wait_for(loop.run_in_executor(None, _ddg_search, q, 20), timeout=14.0)
-                    for item in batch:
-                        h = (item.get("href") or "").strip()
-                        if h and h not in seen_hrefs:
-                            seen_hrefs.add(h)
-                            results.append(item)
-                except Exception as e:
-                    print(f"[LeadReplenisher] Search query error for {full_loc} ({q}): {e}")
+            search_tasks = [
+                asyncio.wait_for(loop.run_in_executor(None, _ddg_search, q, 20), timeout=12.0)
+                for q in queries
+            ]
+            try:
+                batches = await asyncio.gather(*search_tasks, return_exceptions=True)
+                for b in batches:
+                    if isinstance(b, list):
+                        for item in b:
+                            h = (item.get("href") or "").strip()
+                            if h and h not in seen_hrefs:
+                                seen_hrefs.add(h)
+                                results.append(item)
+            except Exception as e:
+                print(f"[LeadReplenisher] Search query error for {full_loc}: {e}")
 
             if not results:
                 fallback_q = f"water damage restoration {city} {state}"
@@ -700,27 +716,20 @@ class LeadReplenisher:
                     '/burst-pipe', '/flooded-basement', '/burst-pipes'
                 ]):
                     continue
-                if url_path.count('/') > 3:
+                if url_path.count('/') > 4:
                     continue
 
                 domain = href.replace('https://', '').replace('http://', '').replace('www.', '').split('/')[0].lower()
                 if not domain or domain in existing_domains or domain in seen_batch_domains:
                     continue
 
-                # Filter out keyword-stuffed SEO doorway / parked affiliate domains
+                # Filter out known programmatic lead-gen SEO affiliate domains without rejecting valid hyphenated/named local shops
                 clean_dom_no_tld = domain.split('.')[0]
-                if clean_dom_no_tld.count('-') >= 2:
-                    continue
                 if any(kw in clean_dom_no_tld for kw in [
-                    'waterdamagerestoration', 'emergencywaterdamage', 'flooddamagerestoration',
-                    'waterdamageextraction', 'restorelocal', 'repairnearme', 'burstpipe',
-                    'burstpipes', 'floodedbasement', 'waterdamagerepair', 'watercleanup',
-                    'removewater', 'restorationpros', 'expressplumber', '247plumber',
-                    'plumbers911', 'plumbingnearme', 'plumbernearme', 'firstcallplumbing',
-                    'waterdamagecall', 'waterdamagea'
+                    'restorelocal', 'repairnearme', 'plumbingnearme', 'plumbernearme',
+                    'expressplumber', '247plumber', 'plumbers911', 'firstcallplumbing',
+                    'waterdamagecall', 'waterdamagea', 'restorationpros',
                 ]):
-                    continue
-                if ('waterdamage' in clean_dom_no_tld or 'flood' in clean_dom_no_tld or 'restoration' in clean_dom_no_tld) and len(clean_dom_no_tld) > 20:
                     continue
 
                 clean_name = _clean_brand(title, clean_dom_no_tld)
@@ -742,13 +751,15 @@ class LeadReplenisher:
                     except Exception:
                         return href, domain, clean_name, {}
 
-            try:
-                crawled_batch = await asyncio.wait_for(
-                    asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:14]]),
-                    timeout=18.0,
-                )
-            except asyncio.TimeoutError:
-                crawled_batch = []
+            crawled_batch = []
+            if candidate_sites:
+                try:
+                    crawled_batch = await asyncio.wait_for(
+                        asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:14]]),
+                        timeout=16.0,
+                    )
+                except asyncio.TimeoutError:
+                    crawled_batch = []
 
             for href, domain, clean_name, site_info in crawled_batch:
                 if len(added_leads) >= target_count:

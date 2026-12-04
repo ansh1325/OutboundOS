@@ -111,10 +111,10 @@ class AutoScheduler:
             if now_pt > last_pt:
                 return True
 
-            # If same day, check if pool still has remaining quota and 20m cooldown elapsed
+            # If same day, check if pool still has remaining quota and 5m wave pacing elapsed
             from core.account_pool import account_pool
             pool_summary = account_pool.get_pool_summary()
-            if pool_summary.get("remaining_capacity", 0) > 0 and elapsed_minutes >= 20.0:
+            if pool_summary.get("remaining_capacity", 0) > 0 and elapsed_minutes >= 5.0:
                 return True
 
             return elapsed_minutes >= (20.0 * 60.0)
@@ -222,9 +222,13 @@ class AutoScheduler:
                 except Exception as e:
                     print(f"[AutoScheduler] Warmup round warning: {e}")
 
-            # 2. Autonomous Lead Reservoir Replenishment (scales dynamically up to 600+/day across 20+ accounts)
+            # 2. Dispatch ready emails FIRST (so outreach never stalls 60-90s waiting on web scraping),
+            # then replenish buffer if low and immediately dispatch newly found Touch 1 leads!
+            res = await sequence_manager.run_daily_outreach_cycle()
+
             from core.lead_replenisher import lead_replenisher
             from core.account_pool import account_pool
+            added_this_wave = 0
             try:
                 pool_summary = account_pool.get_pool_summary()
                 daily_cap = pool_summary.get("total_capacity_today", 30)
@@ -232,14 +236,14 @@ class AutoScheduler:
                 camp_id = self._get_primary_active_campaign_id()
                 if camp_id is not None:
                     current_buf = lead_replenisher.get_uncontacted_lead_count(camp_id)
-                    low_threshold = max(20, int(daily_cap * 0.5))
+                    low_threshold = max(25, int(daily_cap * 0.5))
                     low_buffer = (current_buf < low_threshold) and remaining_cap > 0
                     should_replenish = self._hours_since_state("last_replenish_run", min_hours=20.0) or (
-                        low_buffer and self._hours_since_state("last_replenish_run", min_hours=0.25)
+                        low_buffer and self._hours_since_state("last_replenish_run", min_hours=0.20)
                     )
                     if should_replenish:
-                        target_buffer = min(60, max(25, remaining_cap or 30))
-                        dynamic_batch = min(25, max(12, remaining_cap or 20))
+                        target_buffer = min(60, max(30, remaining_cap or 30))
+                        dynamic_batch = min(25, max(15, remaining_cap or 20))
                         replenish_res = await asyncio.wait_for(
                             lead_replenisher.ensure_lead_buffer(
                                 campaign_id=camp_id,
@@ -249,29 +253,40 @@ class AutoScheduler:
                             timeout=120.0,
                         )
                         set_system_state("last_replenish_run", now_str)
-                        if replenish_res.get("added", 0) > 0:
-                            print(f"[AutoScheduler] Lead replenishment: +{replenish_res['added']} fresh leads added to reservoir.")
+                        added_this_wave = int(replenish_res.get("added", 0) or 0)
+                        if added_this_wave > 0:
+                            print(f"[AutoScheduler] Lead replenishment: +{added_this_wave} fresh leads added to reservoir.")
             except asyncio.TimeoutError:
                 set_system_state("last_replenish_run", now_str)
                 print("[AutoScheduler] Lead replenishment wave timeboxed (120s); moving cleanly to outreach dispatch.")
             except Exception as e:
                 print(f"[AutoScheduler] Lead replenishment notice: {e}")
 
-            # 3. Execute cold sequence follow-ups and fresh outreach
-            res = await sequence_manager.run_daily_outreach_cycle()
+            # 3. Immediately dispatch newly replenished Touch 1 leads in the same wave instead of waiting next cycle
+            if added_this_wave > 0 and account_pool.get_pool_summary(use_cache=False).get("remaining_capacity", 0) > 0:
+                res2 = await sequence_manager.run_daily_outreach_cycle()
+                res["followups_sent"] = res.get("followups_sent", 0) + res2.get("followups_sent", 0)
+                res["new_leads_contacted"] = res.get("new_leads_contacted", 0) + res2.get("new_leads_contacted", 0)
+                res["held_outside_hours"] = res2.get("held_outside_hours", res.get("held_outside_hours", 0))
+                res["total_sent_today"] = res2.get("total_sent_today", res.get("total_sent_today", 0))
+                res["remaining_daily_capacity"] = res2.get("remaining_daily_capacity", res.get("remaining_daily_capacity", 0))
+
             sent_count = res.get("followups_sent", 0) + res.get("new_leads_contacted", 0)
             held_outside = res.get("held_outside_hours", 0)
             remaining_after = res.get("remaining_daily_capacity", 0)
 
-            if held_outside > 0 and (sent_count == 0 or remaining_after > 0):
-                # Leads in later US timezones are still waiting to open today; retry in 15 mins without locking the day
-                self._held_retry_until = now_local + timedelta(minutes=15)
-                set_system_state("last_cycle_stats", str(res))
-                print(f"[AutoScheduler] {held_outside} prospect(s) held outside US business hours (Remaining capacity: {remaining_after}). Retrying automatically in 15 mins.")
+            set_system_state("last_daily_cycle_run", now_str)
+            set_system_state("last_cycle_stats", str(res))
+            if sent_count > 0 and remaining_after > 0:
+                # Active pool still has capacity: run next 4-min cooled inbox wave in 5 mins
+                self._held_retry_until = now_local + timedelta(minutes=5)
+                print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Remaining capacity: {remaining_after}). Next wave in 5 mins.")
+            elif held_outside > 0 and remaining_after > 0:
+                # Later US timezones still opening today; check again in 10 mins
+                self._held_retry_until = now_local + timedelta(minutes=10)
+                print(f"[AutoScheduler] {held_outside} prospect(s) held outside US business hours (Remaining capacity: {remaining_after}). Retrying automatically in 10 mins.")
             else:
                 self._held_retry_until = None
-                set_system_state("last_daily_cycle_run", now_str)
-                set_system_state("last_cycle_stats", str(res))
                 print(f"[AutoScheduler] Daily cycle completed. Next run scheduled after Pacific midnight / 24h.")
 
             # 3b. Autonomous 7-Day Ghosted Lead Reactivation Sweep
