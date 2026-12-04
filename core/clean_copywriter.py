@@ -42,6 +42,17 @@ BAD_NAME_TOKENS = {
     "dispatch", "support", "info", "sales", "office", "home", "form", "submit",
     "water", "damage", "restoration", "plumbing", "plumber", "emergency", "repair",
     "master", "heaters", "drains", "mold", "remediation",
+    "is", "on", "of", "in", "at", "to", "by", "for", "with", "from", "as", "or",
+    "an", "the", "before", "after", "under", "over", "into", "onto", "knew",
+    "name", "title", "id", "occupied", "free", "responsible", "ordering", "this",
+    "that", "these", "those", "their", "they", "we", "you", "your", "our", "my",
+    "his", "her", "its", "who", "when", "where", "what", "why", "how", "will",
+    "can", "may", "must", "has", "have", "had", "was", "were", "are", "been",
+    "being", "do", "does", "did", "here", "there", "now", "all", "any", "some",
+    "no", "not", "more", "most", "best", "top", "new", "local", "same", "about",
+    "page", "site", "menu", "call", "click", "read", "learn", "next", "back",
+    "privacy", "policy", "terms", "copyright", "licensed", "insured", "bonded",
+    "certified", "nearby",
 }
 
 
@@ -79,10 +90,14 @@ def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
         b in low
         for b in (
             "contact ", "24 hour", "24/7", "emergency mitigation", "home",
-            "about us", "about ", "same", "water damage repair", "service team", "your team",
+            "about us", "about ", "same", "water damage", "service team", "your team",
             "drains &", "water heaters", "orlando plumber", "atlanta plumber",
-            "professional mold", "residential plumbing", "plumber in ",
-            "iicrc", "global locator", "locator", "free ", "comprehensive ",
+            "professional mold", "residential plumbing", "plumber in ", "plumbers in ",
+            "sewage", "crawl space", "flooded basement", "basement waterproofing",
+            "mold removal", "mold remediation", "flood management", "restoration contractor",
+            "restoration company", "restoration service", "emergency restoration",
+            "property damage", "free local", "#1 ", "iicrc", "global locator",
+            "locator", "free ", "comprehensive ",
         )
     )
     if clean and 3 <= len(clean) <= 28 and not bad_company:
@@ -143,9 +158,9 @@ def sanitize_body(body: str, max_words: int = 100) -> str:
     # Strip hallucinated form/page claims (e.g. "8 fields", "3 subpages", "12 steps")
     text = re.sub(r'\b\d+\s+(fields|sub-?pages|screens)\b', 'the current intake', text, flags=re.IGNORECASE)
 
-    # Strip any trailing personal sign-offs (e.g. Best,\nAnsh, Warm regards, - Ansh) to prevent ESP fingerprinting
-    text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|best|sincerely|cheers|regards)[\s,]*(-?\s*ansh|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
-    text = re.sub(r'(?i)\n*-\s*ansh\s*$', '', text).strip()
+    # Strip any trailing personal sign-offs (e.g. Best,\nAnsh, Aaron, - Ansh) to prevent ESP fingerprinting & persona leaks
+    text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|best|sincerely|cheers|regards)[\s,]*(-?\s*(?:ansh|aaron)|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
+    text = re.sub(r'(?i)\n*(?:-\s*)?(?:ansh|aaron)\s*$', '', text).strip()
 
     # Clean double spaces/blank lines
     text = re.sub(r'\n{3,}', '\n\n', text)
@@ -450,18 +465,27 @@ ANTI-SALESMAN & OUTCOME RULES (MOST IMPORTANT):
 - Subject line: 2 to 4 words max, strictly lowercase, no punctuation.
 - NEVER invent fake streets, awards, partnerships, or social posts.
 - NEVER mention meetings, calendar links, or dollar pricing ($497, $99/mo) in Touch 1.
-- Do NOT include formal sign-offs like 'Warm regards, [Name]'.
+- NEVER claim you work at or founded {clean_company}, and NEVER sign as "Aaron" or mention any playbook author names.
+- Do NOT include formal sign-offs like 'Warm regards, [Name]' or standalone name signatures.
 - Return ONLY JSON with keys: "subject", "body".
 """
     try:
         res = await llm.generate_json(prompt, "You write calm, modest, human 65-95 word emails that never feel salesy, pushy, or gimmicky.")
         subj = sanitize_subject(res.get("subject", ""), clean_company)
-        body = sanitize_body(res.get("body", ""), max_words=100)
+        raw_body = (res.get("body") or "").strip()
+        # Programmatically enforce verified greeting so LLM never substitutes "Hi John," or wrong names
+        g_match = re.match(r'^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s*(.*)', raw_body, re.IGNORECASE | re.DOTALL)
+        if g_match:
+            raw_body = f"{greeting}\n\n{g_match.group(2).strip()}"
+        elif raw_body and not raw_body.startswith(greeting):
+            raw_body = f"{greeting}\n\n{raw_body}"
+        body = sanitize_body(raw_body, max_words=100)
         b_low = body.lower()
         has_bad = any(tok in b_low for tok in (
-            "riverside", "maple st", "main st", "you posted", "posted last week", "instagram post",
+            "riverside st", "maple st", "main st", "you posted", "posted last week", "instagram post",
             "aurora award", "$497", "$99/mo", "i've helped companies", "i’ve helped companies",
             "walking out the door", "walking right out", "no strings attached", "pain right now",
+            "i'm the founder at", "i’m the founder at", "i am the founder at", "aaron shepherd",
         ))
         has_jargon = any(j in b_low for j in JARGON_PHRASES)
         if subj and body and len(body.split()) >= 25 and "http" not in b_low and not has_bad and not has_jargon:

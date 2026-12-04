@@ -22,7 +22,9 @@ SPAM_TRIGGER_PHRASES = (
 )
 
 HALLUCINATION_PHRASES = (
-    "riverside",
+    "riverside st",
+    "riverside ave",
+    "on riverside",
     "maple st",
     "main st",
     "aurora award",
@@ -36,6 +38,9 @@ HALLUCINATION_PHRASES = (
     "noticed your recent",
     "congrats on",
     "chandler leak response",
+    "i'm the founder at",
+    "i’m the founder at",
+    "i am the founder at",
 )
 
 JARGON_PHRASES = (
@@ -67,13 +72,42 @@ BAD_GREETING_TOKENS = (
     "operated",
     "ship and",
     "contact emergency",
-    "24 hour service",
-    "drains & water heaters",
+    "24 hour",
+    "24/7",
+    "drains &",
+    "water heaters",
     "master plumber",
     "about us",
     "iicrc",
     "global locator",
+    "sewage ",
+    "crawl space",
+    "free local",
+    "flooded basement",
+    "basement waterproofing",
+    "water damage ",
+    "plumbers in ",
+    "#1 ",
 )
+
+CORRUPT_SINGLE_SALUTATION_RE = re.compile(
+    r"^(?:hi|hey|hello|dear)\s+(?:is|on|of|in|at|to|by|for|with|from|before|after|"
+    r"name|title|id|knew|occupied|free|document|same|about|the|your|our|owner|team|"
+    r"admin|contact|founder|none|unknown|nearby|local)\s*,",
+    re.IGNORECASE,
+)
+
+
+def _find_bad_greeting(first_line: str) -> Optional[str]:
+    low = (first_line or "").strip().lower()
+    if not low:
+        return None
+    if CORRUPT_SINGLE_SALUTATION_RE.match(low):
+        return "corrupt_first_name"
+    for bg in BAD_GREETING_TOKENS:
+        if bg in low:
+            return bg
+    return None
 
 PLACEHOLDER_PATTERN = re.compile(
     r"\[(?:first\s*name|name|company(?:\s*name)?|city|your\s*name|sender\s*name|insert[^\]]*)\]"
@@ -112,10 +146,10 @@ class SalesQAGate:
             issues.append("unresolved_placeholder")
             score -= 40
         first_line = (txt.splitlines()[0] if txt.splitlines() else "").lower()
-        for bg in BAD_GREETING_TOKENS:
-            if bg in first_line:
-                issues.append(f"bad_greeting:{bg}")
-                score -= 60
+        bad_bg = _find_bad_greeting(first_line)
+        if bad_bg:
+            issues.append(f"bad_greeting:{bad_bg}")
+            score -= 60
 
         # 2. Fabricated hallucinations & robotic jargon
         for h in HALLUCINATION_PHRASES:
@@ -181,6 +215,19 @@ class SalesQAGate:
         # Remove raw URLs in cold body & calm multiple exclamation marks
         txt = re.sub(r"https?://\S+", "", txt).strip()
         txt = re.sub(r"!{2,}", ".", txt)
+        # Strip leaked persona signature ("Aaron")
+        txt = re.sub(r"(?i)\n*(?:-\s*)?aaron\s*$", "", txt).strip()
+
+        # Repair broken scraped greetings on already-drafted emails before dispatch
+        lines = txt.splitlines()
+        if lines and _find_bad_greeting(lines[0]):
+            first_line = lines[0]
+            comma_idx = first_line.find(",")
+            if comma_idx != -1:
+                lines[0] = "Hi there," + first_line[comma_idx + 1:]
+            else:
+                lines[0] = "Hi there,"
+            txt = "\n".join(lines).strip()
         return subj, txt
 
     async def ensure_send_ready(

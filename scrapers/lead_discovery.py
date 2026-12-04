@@ -22,10 +22,15 @@ async def search_leads(query: str, location: str = "", limit: int = 10) -> List[
     # 1. Try fast search backends (google, bing, yahoo) before falling back
     try:
         def sync_ddgs():
-            for backend_name in ("google", "bing", "yahoo"):
+            for backend_name in ("yahoo", "bing"):
                 try:
                     with DDGS(timeout=8) as ddg:
-                        res = list(ddg.text(full_query, backend=backend_name, max_results=limit * 2))
+                        raw = list(ddg.text(full_query, backend=backend_name, max_results=limit * 2))
+                        res = [
+                            r for r in raw
+                            if "bing.com/aclick" not in (r.get("href") or "").lower()
+                            and "googleadservices.com" not in (r.get("href") or "").lower()
+                        ]
                         if res:
                             return res
                 except Exception:

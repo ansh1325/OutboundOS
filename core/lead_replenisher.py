@@ -14,10 +14,9 @@ from core.notifier import notifier
 EMAIL_REGEX = re.compile(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+')
 PHONE_REGEX = re.compile(r'(\+?1?[-.\s]?\(?[0-9]{3}\)?[-.\s]?[0-9]{3}[-.\s]?[0-9]{4})')
 OWNER_TITLE_REGEX = re.compile(
-    r'\b(?:Owner|Founder|President|CEO|Master Restorer|Director|General Manager)\s*[:\-–]?\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)'
-    r'|([A-Z][a-z]+\s+[A-Z][a-z]+)\s*,\s*(?:Owner|Founder|President|CEO|Master Restorer|Director|General Manager)'
-    r'|(?:founded|started)\s+by\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)',
-    re.IGNORECASE
+    r'\b(?i:Owner|Founder|President|CEO|Master Restorer|Director|General Manager)\s*[:\-–]?\s*([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)'
+    r'|([A-Z][a-z]{1,15}\s+[A-Z][a-z]{1,15})\s*,\s*(?i:Owner|Founder|President|CEO|Master Restorer|Director|General Manager)'
+    r'|(?i:founded|started)\s+by\s+([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)'
 )
 
 FREE_EMAIL_DOMAINS = {
@@ -143,11 +142,16 @@ def _root_domain(host: str) -> str:
     return h
 
 def _ddg_search(query: str, max_results: int = 20) -> List[Dict[str, Any]]:
-    """Queries fast working search backends (bing, yahoo, google) with 5s timeouts so replenishment never stalls."""
-    for backend_name in ("bing", "yahoo", "google"):
+    """Queries Yahoo first (fastest, 0 paid ad hijacks), then Bing, filtering ad redirects immediately."""
+    for backend_name in ("yahoo", "bing"):
         try:
             with DDGS(timeout=5) as ddg:
-                res = list(ddg.text(query, backend=backend_name, max_results=max_results))
+                raw = list(ddg.text(query, backend=backend_name, max_results=max_results))
+                res = [
+                    r for r in raw
+                    if "bing.com/aclick" not in (r.get("href") or "").lower()
+                    and "googleadservices.com" not in (r.get("href") or "").lower()
+                ]
                 if res:
                     return res
         except Exception:
@@ -247,11 +251,12 @@ def verify_mx(email: str) -> bool:
     except Exception:
         return False
 
-    # Optional fast SMTP RCPT mailbox existence check (rejects hard 550 bounces cleanly; tolerates firewalled port 25)
+    # Optional fast SMTP RCPT mailbox existence check (skips immediately when ISP blocks port 25)
+    from core.nominative_enricher import is_port_25_blocked, mark_port_25_blocked
     primary_mx = mx_hosts[0] if mx_hosts else ""
-    if primary_mx:
+    if primary_mx and not is_port_25_blocked():
         try:
-            with smtplib.SMTP(primary_mx, 25, timeout=4) as smtp:
+            with smtplib.SMTP(primary_mx, 25, timeout=2.5) as smtp:
                 smtp.helo("gmail.com")
                 smtp.mail("verify@gmail.com")
                 code, msg = smtp.rcpt(email)
@@ -260,6 +265,8 @@ def verify_mx(email: str) -> bool:
                     tok in msg_txt for tok in ("user unknown", "no such user", "does not exist", "recipient rejected", "mailbox unavailable")
                 ):
                     return False
+        except (TimeoutError, OSError):
+            mark_port_25_blocked()
         except Exception:
             pass
     return True
@@ -361,14 +368,15 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
         return chosen, phone, dm
 
     candidate_urls = [url]
-    for path in ("/contact", "/contact-us", "/about"):
+    for path in ("/contact", "/contact-us", "/about", "/about-us", "/privacy-policy"):
         u = f"{root_url}{path}"
         if u.rstrip('/') != url.rstrip('/') and u not in candidate_urls:
             candidate_urls.append(u)
 
     try:
-        async with httpx.AsyncClient(timeout=3.0, follow_redirects=True, headers=headers) as client:
-            for target_url in candidate_urls:
+        async with httpx.AsyncClient(timeout=2.8, follow_redirects=True, headers=headers) as client:
+            # Fetch primary page first; crawl contact/about subpages concurrently only if personal email/DM missing
+            async def _get_and_extract(target_url: str) -> bool:
                 try:
                     resp = await client.get(target_url)
                     if resp.status_code == 200 and resp.text:
@@ -383,24 +391,37 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
                             txt = BeautifulSoup(resp.text, "html.parser").get_text(" ", strip=True)
                             if txt:
                                 collected_text_chunks.append(txt[:900])
-                        if details['email'] and details['decision_maker']:
-                            break
+                        return True
                 except Exception:
-                    continue
+                    pass
+                return False
+
+            await _get_and_extract(candidate_urls[0])
+            has_personal = bool(details['email']) and not any(
+                details['email'].startswith(p + "@") for p in ("info", "contact", "admin", "office", "service", "sales", "hello")
+            )
+            if (not has_personal or not details['decision_maker']) and len(candidate_urls) > 1:
+                await asyncio.gather(*[_get_and_extract(u) for u in candidate_urls[1:]], return_exceptions=True)
     except Exception:
         pass
 
-    # Step 2 + Step 1: Hybrid AI ICP Qualification + Decision-Maker Ranking + Nominative Enrichment
+    # Step 2 + Step 1: Run LLM Intelligence only when at least 1 clean email exists (avoids 10s wasted API waits on dead sites)
     is_generic_email = (not details['email']) or any(
         details['email'].startswith(p + "@") for p in ("info", "contact", "admin", "office", "service", "sales", "hello")
     )
-    if (is_generic_email or not details['decision_maker'] or len(all_clean_candidates) > 1) and collected_text_chunks:
-        intel = await _extract_site_intelligence_with_llm(
-            " ".join(collected_text_chunks),
-            root_url,
-            candidate_emails=all_clean_candidates,
-        )
-        if intel and intel.get("icp_fit_score", 75) < 50:
+    if all_clean_candidates and (is_generic_email or not details['decision_maker'] or len(all_clean_candidates) > 1) and collected_text_chunks:
+        try:
+            intel = await asyncio.wait_for(
+                _extract_site_intelligence_with_llm(
+                    " ".join(collected_text_chunks),
+                    root_url,
+                    candidate_emails=all_clean_candidates,
+                ),
+                timeout=8.0,
+            )
+        except Exception:
+            intel = {}
+        if intel and intel.get("icp_fit_score", 75) < 35:
             details['email'] = ''
             return details
         if intel.get("best_email") and is_clean_lead_email(intel["best_email"], website_domain=site_host):
@@ -562,13 +583,13 @@ class LeadReplenisher:
         attempts = 0
         max_attempts_per_cycle = min(len(combined_metros), 15)
         start_mono = time.monotonic()
-        metro_deadline = start_mono + 65.0
+        metro_deadline = start_mono + 50.0
         while len(added_leads) < target_count and attempts < max_attempts_per_cycle:
             if time.monotonic() >= metro_deadline:
                 print(f"[LeadReplenisher] Soft metro budget reached ({int(time.monotonic() - start_mono)}s); wrapping cleanly at metro_idx={metro_idx}.")
                 break
             if attempts > 0:
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(0.3)
 
             if single_city_mode:
                 city, state = camp_loc.split(",")[0].strip(), (camp_loc.split(",")[1].strip() if "," in camp_loc else "")
@@ -604,8 +625,8 @@ class LeadReplenisher:
                         f"emergency flood restoration company {city} {state}",
                     ],
                     [
-                        f"emergency plumber leak repair contractor {city} {state} contact",
-                        f"24 hour plumbing repair company {city} {state}",
+                        f'water damage restoration {city} {state} ("@gmail.com" OR "info@" OR "contact@" OR "email")',
+                        f"flood damage dry out specialist {city} {state} contact",
                     ],
                     [
                         f"sewage backup extraction contractor {city} {state} contact",
@@ -631,7 +652,7 @@ class LeadReplenisher:
                 if q_idx > 0:
                     if len(results) >= 12 or len(added_leads) >= target_count:
                         break
-                    await asyncio.sleep(2.0)
+                    await asyncio.sleep(0.4)
                 try:
                     batch = await asyncio.wait_for(loop.run_in_executor(None, _ddg_search, q, 20), timeout=14.0)
                     for item in batch:
@@ -694,7 +715,9 @@ class LeadReplenisher:
                     'waterdamagerestoration', 'emergencywaterdamage', 'flooddamagerestoration',
                     'waterdamageextraction', 'restorelocal', 'repairnearme', 'burstpipe',
                     'burstpipes', 'floodedbasement', 'waterdamagerepair', 'watercleanup',
-                    'removewater', 'restorationpros'
+                    'removewater', 'restorationpros', 'expressplumber', '247plumber',
+                    'plumbers911', 'plumbingnearme', 'plumbernearme', 'firstcallplumbing',
+                    'waterdamagecall', 'waterdamagea'
                 ]):
                     continue
                 if ('waterdamage' in clean_dom_no_tld or 'flood' in clean_dom_no_tld or 'restoration' in clean_dom_no_tld) and len(clean_dom_no_tld) > 20:
@@ -719,7 +742,13 @@ class LeadReplenisher:
                     except Exception:
                         return href, domain, clean_name, {}
 
-            crawled_batch = await asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:14]])
+            try:
+                crawled_batch = await asyncio.wait_for(
+                    asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:14]]),
+                    timeout=18.0,
+                )
+            except asyncio.TimeoutError:
+                crawled_batch = []
 
             for href, domain, clean_name, site_info in crawled_batch:
                 if len(added_leads) >= target_count:
@@ -796,48 +825,101 @@ class LeadReplenisher:
         set_system_state("lead_replenish_metro_idx", str(metro_idx))
 
         # Supplemental Multi-Channel Discovery: High-Intent Buying Signals, Hiring Intent & Social Bios
-        if len(added_leads) < target_count and time.monotonic() < start_mono + 90.0:
+        if len(added_leads) < target_count and time.monotonic() < start_mono + 85.0:
             extra_candidates: List[Dict[str, Any]] = []
+            hunt_niche = "water damage restoration" if is_water_damage else re.sub(
+                r"\([^)]*\)", "", (camp_icp or (camp_queries[0] if camp_queries else "restoration"))
+            ).strip()[:45]
+            if single_city_mode:
+                hunt_loc = camp_loc.replace(",", "").strip()
+            elif metros_searched:
+                hunt_loc = metros_searched[0].replace(",", "").strip()
+            elif custom_metro_list:
+                hunt_loc = f"{custom_metro_list[0][0]} {custom_metro_list[0][1]}".strip()
+            else:
+                hunt_loc = ""
+
+            rem_needed = max(4, min(8, target_count - len(added_leads)))
+            hunter_coros = []
             try:
                 from scrapers.buying_signal_hunter import hunt_buying_signal_leads
-                sig_niche = camp_icp or (camp_queries[0] if camp_queries else "water damage restoration")
-                extra_candidates.extend(await hunt_buying_signal_leads(sig_niche, camp_loc, limit=max(4, min(8, target_count - len(added_leads)))))
+                hunter_coros.append(hunt_buying_signal_leads(hunt_niche, hunt_loc, limit=rem_needed))
             except Exception as e:
                 print(f"[LeadReplenisher] BuyingSignalHunter notice: {e}")
 
-            if "hiring_intent" in discovery_channels and len(added_leads) + len(extra_candidates) < target_count:
+            if "hiring_intent" in discovery_channels:
                 try:
                     from scrapers.intent_hunter import hunt_hiring_intent_leads
-                    role_kw = hiring_signal or camp_icp or (camp_queries[0] if camp_queries else "operations")
-                    extra_candidates.extend(await hunt_hiring_intent_leads(role_kw, camp_loc, limit=max(4, target_count - len(added_leads))))
+                    role_kw = re.sub(r"\([^)]*\)", "", hiring_signal or hunt_niche).strip()[:40] or "restoration"
+                    hunter_coros.append(hunt_hiring_intent_leads(role_kw, hunt_loc, limit=max(4, rem_needed)))
                 except Exception as e:
                     print(f"[LeadReplenisher] IntentHunter notice: {e}")
 
-            if "social_bio" in discovery_channels and len(added_leads) + len(extra_candidates) < target_count:
+            if "social_bio" in discovery_channels:
                 try:
                     from scrapers.social_bio_hunter import hunt_social_bio_leads
-                    bio_kw = (camp_queries[0] if camp_queries else camp_icp) or "agency"
-                    extra_candidates.extend(await hunt_social_bio_leads(bio_kw, camp_loc, limit=max(4, target_count - len(added_leads))))
+                    bio_kw = (camp_queries[0] if camp_queries else hunt_niche) or "restoration"
+                    hunter_coros.append(hunt_social_bio_leads(bio_kw, hunt_loc, limit=max(4, rem_needed)))
                 except Exception as e:
                     print(f"[LeadReplenisher] SocialBioHunter notice: {e}")
 
-            loop = asyncio.get_running_loop()
+            if hunter_coros:
+                try:
+                    hunter_batches = await asyncio.wait_for(
+                        asyncio.gather(*hunter_coros, return_exceptions=True),
+                        timeout=16.0,
+                    )
+                    for hb in hunter_batches:
+                        if isinstance(hb, list):
+                            extra_candidates.extend(hb)
+                except asyncio.TimeoutError:
+                    print("[LeadReplenisher] Multi-channel hunters wrapped cleanly at 16s.")
+
+            # Filter unseen candidates and crawl missing emails concurrently within 16s cap
+            need_crawl = []
+            ready_extra = []
+            seen_extra_doms = set()
             for cand in extra_candidates:
-                if len(added_leads) >= target_count:
-                    break
                 site_url = (cand.get("website") or "").strip()
                 dom = site_url.replace("https://", "").replace("http://", "").replace("www.", "").split("/")[0].lower()
-                if dom and dom in existing_domains:
+                if dom and (dom in existing_domains or dom in seen_extra_doms):
                     continue
+                if any(b in site_url.lower() for b in BLOCKED_DOMAINS):
+                    continue
+                if dom:
+                    seen_extra_doms.add(dom)
+                if (cand.get("email") or "").strip():
+                    ready_extra.append((cand, dom, {}))
+                elif site_url.startswith("http"):
+                    need_crawl.append((cand, dom, site_url))
 
-                direct_email = (cand.get("email") or "").strip().lower()
-                dm_name = "Owner"
-                phone_val = ""
-                if not direct_email and site_url.startswith("http"):
-                    s_info = await fetch_site_details(site_url)
-                    direct_email = (s_info.get("email") or "").strip().lower()
-                    dm_name = s_info.get("decision_maker") or "Owner"
-                    phone_val = s_info.get("phone") or ""
+            if need_crawl and time.monotonic() < start_mono + 100.0:
+                extra_sem = asyncio.Semaphore(6)
+                async def _crawl_extra(entry):
+                    cand, dom, site_url = entry
+                    async with extra_sem:
+                        try:
+                            return cand, dom, await fetch_site_details(site_url)
+                        except Exception:
+                            return cand, dom, {}
+                try:
+                    crawled_extra = await asyncio.wait_for(
+                        asyncio.gather(*[_crawl_extra(e) for e in need_crawl[:10]]),
+                        timeout=16.0,
+                    )
+                    ready_extra.extend(crawled_extra)
+                except asyncio.TimeoutError:
+                    pass
+
+            loop = asyncio.get_running_loop()
+            fallback_loc = metros_searched[0] if metros_searched else (hunt_loc or "United States")
+            for cand, dom, s_info in ready_extra:
+                if len(added_leads) >= target_count or time.monotonic() >= start_mono + 112.0:
+                    break
+                site_url = (cand.get("website") or "").strip()
+                direct_email = (cand.get("email") or s_info.get("email") or "").strip().lower()
+                dm_name = s_info.get("decision_maker") or "Owner"
+                phone_val = s_info.get("phone") or ""
 
                 if not direct_email or "@" not in direct_email:
                     continue
@@ -850,12 +932,11 @@ class LeadReplenisher:
                 if _is_generic_brand(cname):
                     slug = (dom.split(".")[0] if dom else "partner").replace("-", " ").title()
                     cname = slug if not _is_generic_brand(slug) else "Local Partner"
-                loc_str = camp_loc or "United States"
                 lead_rec = {
                     "company_name": cname,
-                    "location": loc_str,
-                    "city": loc_str.split(",")[0].strip(),
-                    "state": "",
+                    "location": fallback_loc,
+                    "city": fallback_loc.split(",")[0].strip(),
+                    "state": fallback_loc.split(",")[1].strip() if "," in fallback_loc else "",
                     "website": site_url,
                     "email": direct_email,
                     "phone": phone_val,

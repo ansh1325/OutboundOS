@@ -1,10 +1,25 @@
 import asyncio
 import re
 import smtplib
+import socket
+import time
 from typing import Dict, Any, List, Optional
 import dns.resolver
 import httpx
 from config import settings
+
+_PORT_25_BLOCKED_UNTIL: float = 0.0
+
+
+def is_port_25_blocked() -> bool:
+    """Returns True when outbound port 25 was recently detected as ISP-firewalled."""
+    return time.monotonic() < _PORT_25_BLOCKED_UNTIL
+
+
+def mark_port_25_blocked(ttl_seconds: float = 1800.0):
+    """Caches ISP port-25 firewall state so leads never stall 4-6s per domain."""
+    global _PORT_25_BLOCKED_UNTIL
+    _PORT_25_BLOCKED_UNTIL = time.monotonic() + ttl_seconds
 
 
 def _clean_name_part(raw: str) -> str:
@@ -56,11 +71,14 @@ def get_primary_mx_host(domain: str) -> Optional[str]:
 def _probe_smtp_candidates(mx_host: str, domain: str, candidates: List[str]) -> Dict[str, Any]:
     """
     Checks catch-all status first using a random address, then tests ranked candidates
-    via SMTP RCPT TO (without sending DATA). Aborts safely if port 25 is blocked or domain is catch-all.
+    via SMTP RCPT TO (without sending DATA). Aborts immediately if port 25 is cached as blocked.
     """
+    if is_port_25_blocked():
+        return {"verified_email": None, "is_catch_all": False, "port_25_blocked": True}
+
     fake_probe = f"zz9x8q7m4p2v@{domain}"
     try:
-        with smtplib.SMTP(mx_host, 25, timeout=6) as smtp:
+        with smtplib.SMTP(mx_host, 25, timeout=2.5) as smtp:
             smtp.helo("gmail.com")
             smtp.mail("verify@gmail.com")
 
@@ -75,6 +93,9 @@ def _probe_smtp_candidates(mx_host: str, domain: str, candidates: List[str]) -> 
                     return {"verified_email": candidate, "is_catch_all": False, "port_25_blocked": False}
 
             return {"verified_email": None, "is_catch_all": False, "port_25_blocked": False}
+    except (socket.timeout, TimeoutError, OSError):
+        mark_port_25_blocked()
+        return {"verified_email": None, "is_catch_all": False, "port_25_blocked": True}
     except Exception:
         return {"verified_email": None, "is_catch_all": False, "port_25_blocked": True}
 

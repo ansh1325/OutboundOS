@@ -36,8 +36,20 @@ async def hunt_social_bio_leads(
             break
         try:
             def _run(query=q):
-                with DDGS() as ddg:
-                    return list(ddg.text(query, max_results=15))
+                for backend_name in ("yahoo", "bing"):
+                    try:
+                        with DDGS(timeout=5) as ddg:
+                            raw = list(ddg.text(query, backend=backend_name, max_results=15))
+                            res = [
+                                r for r in raw
+                                if "bing.com/aclick" not in (r.get("href") or "").lower()
+                                and "googleadservices.com" not in (r.get("href") or "").lower()
+                            ]
+                            if res:
+                                return res
+                    except Exception:
+                        continue
+                return []
 
             rows = await loop.run_in_executor(None, _run)
             for item in rows:

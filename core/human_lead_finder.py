@@ -31,8 +31,7 @@ FREE_EMAIL_DOMAINS = {
 
 EMAIL_REGEX = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
 TITLE_NAME_REGEX = re.compile(
-    r"\b(Dr\.|Doctor|Founder|Owner|Principal|Director|CEO|Managing Director|President)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)",
-    re.IGNORECASE,
+    r"\b((?i:Dr\.|Doctor|Founder|Owner|Principal|Director|CEO|Managing Director|President))\s+([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)"
 )
 
 
@@ -69,10 +68,11 @@ def verify_domain_mx(email: str) -> Dict[str, Any]:
     except Exception as e:
         return {"valid": False, "reason": f"No MX records found for {domain}: {str(e)}"}
 
-    # Fast optional SMTP RCPT TO mailbox check (tolerates firewalled port 25)
-    if primary_mx:
+    # Fast optional SMTP RCPT TO mailbox check (skips immediately if port 25 is cached blocked)
+    from core.nominative_enricher import is_port_25_blocked, mark_port_25_blocked
+    if primary_mx and not is_port_25_blocked():
         try:
-            with smtplib.SMTP(primary_mx, 25, timeout=4) as smtp:
+            with smtplib.SMTP(primary_mx, 25, timeout=2.5) as smtp:
                 smtp.helo("gmail.com")
                 smtp.mail("verify@gmail.com")
                 code, msg = smtp.rcpt(email)
@@ -81,6 +81,8 @@ def verify_domain_mx(email: str) -> Dict[str, Any]:
                     tok in msg_txt for tok in ("user unknown", "no such user", "does not exist", "recipient rejected", "mailbox unavailable")
                 ):
                     return {"valid": False, "reason": f"SMTP 550 mailbox does not exist ({code})"}
+        except (TimeoutError, OSError):
+            mark_port_25_blocked()
         except Exception:
             pass
 

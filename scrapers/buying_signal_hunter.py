@@ -38,10 +38,15 @@ async def hunt_buying_signal_leads(
             break
         try:
             def _run(query=q):
-                for backend_name in ("bing", "yahoo", "google"):
+                for backend_name in ("yahoo", "bing"):
                     try:
                         with DDGS(timeout=5) as ddg:
-                            res = list(ddg.text(query, backend=backend_name, max_results=15))
+                            raw = list(ddg.text(query, backend=backend_name, max_results=15))
+                            res = [
+                                r for r in raw
+                                if "bing.com/aclick" not in (r.get("href") or "").lower()
+                                and "googleadservices.com" not in (r.get("href") or "").lower()
+                            ]
                             if res:
                                 return res
                     except Exception:

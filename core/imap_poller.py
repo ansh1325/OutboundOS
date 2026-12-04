@@ -2,6 +2,7 @@ import imaplib
 import email
 from email.header import decode_header
 import asyncio
+import time
 from datetime import datetime
 from typing import Dict, Any, List
 from database import get_connection, update_lead_status
@@ -15,6 +16,10 @@ class IMAPPoller:
     - Instantly cancels active sequences for replied leads (Stop-On-Reply)
     - Triggers Groq 120B to classify intent and draft custom response
     """
+
+    def __init__(self):
+        self._poll_lock: Optional[asyncio.Lock] = None
+        self._last_poll_mono: float = 0.0
 
     def _get_imap_host(self, smtp_host: str) -> str:
         if "gmail" in smtp_host.lower():
@@ -82,130 +87,144 @@ class IMAPPoller:
 
         def sync_fetch():
             new_replies = []
-            mail = None
-            try:
-                mail = imaplib.IMAP4_SSL(imap_host, 993, timeout=22)
-                mail.login(user, pwd)
-
-                # 0. Spam Rescue for internal peer warmup emails ($0 P2P Warmup Deliverability Engine)
-                inbox_selected = False
+            max_tries = 2
+            for attempt in range(1, max_tries + 1):
+                mail = None
                 try:
-                    res_spam = mail.select('"[Gmail]/Spam"')
-                    if res_spam[0] == "OK":
-                        st_s, s_msgs = mail.uid("search", None, "ALL")
-                        if st_s == "OK" and s_msgs[0]:
-                            from core.peer_warmup_engine import peer_warmup_engine
-                            for s_uid in s_msgs[0].split()[-10:]:
-                                res_f, f_data = mail.uid("fetch", s_uid, "(BODY.PEEK[HEADER])")
-                                if res_f == "OK" and f_data:
-                                    s_msg = email.message_from_bytes(f_data[0][1])
-                                    s_from = email.utils.parseaddr(s_msg.get("From", ""))[1].lower()
-                                    if peer_warmup_engine.is_peer_account(s_from):
-                                        mail.uid("COPY", s_uid, "INBOX")
-                                        mail.uid("STORE", s_uid, "+FLAGS", "(\\Deleted)")
-                                        print(f"[IMAP] 🚨 Rescued peer warmup email from {s_from} out of Spam into INBOX on {user}")
-                            mail.expunge()
-                except Exception:
-                    pass
+                    mail = imaplib.IMAP4_SSL(imap_host, 993, timeout=25)
+                    mail.login(user, pwd)
 
-                # Safely select INBOX
-                try:
-                    res_inbox = mail.select("INBOX")
-                    if res_inbox[0] == "OK":
-                        inbox_selected = True
-                except Exception:
+                    # 0. Spam Rescue for internal peer warmup emails ($0 P2P Warmup Deliverability Engine)
                     inbox_selected = False
+                    try:
+                        res_spam = mail.select('"[Gmail]/Spam"')
+                        if res_spam[0] == "OK":
+                            st_s, s_msgs = mail.uid("search", None, "ALL")
+                            if st_s == "OK" and s_msgs[0]:
+                                from core.peer_warmup_engine import peer_warmup_engine
+                                for s_uid in s_msgs[0].split()[-10:]:
+                                    res_f, f_data = mail.uid("fetch", s_uid, "(BODY.PEEK[HEADER])")
+                                    if res_f == "OK" and f_data:
+                                        s_msg = email.message_from_bytes(f_data[0][1])
+                                        s_from = email.utils.parseaddr(s_msg.get("From", ""))[1].lower()
+                                        if peer_warmup_engine.is_peer_account(s_from):
+                                            mail.uid("COPY", s_uid, "INBOX")
+                                            mail.uid("STORE", s_uid, "+FLAGS", "(\\Deleted)")
+                                            print(f"[IMAP] 🚨 Rescued peer warmup email from {s_from} out of Spam into INBOX on {user}")
+                                mail.expunge()
+                    except Exception:
+                        pass
 
-                if not inbox_selected:
-                    return []
+                    # Safely select INBOX
+                    try:
+                        res_inbox = mail.select("INBOX")
+                        if res_inbox[0] == "OK":
+                            inbox_selected = True
+                    except Exception:
+                        inbox_selected = False
 
-                # Gather candidate UIDs: all UNSEEN + recent mailer-daemon notifications (even if previewed in browser)
-                candidate_uids = []
-                seen_uids = set()
+                    if not inbox_selected:
+                        return []
 
-                status, messages = mail.uid("search", None, "UNSEEN")
-                if status == "OK" and messages[0]:
-                    for u in messages[0].split():
-                        if u not in seen_uids:
-                            seen_uids.add(u)
-                            candidate_uids.append(u)
+                    # Gather candidate UIDs: all UNSEEN + recent mailer-daemon notifications (even if previewed in browser)
+                    candidate_uids = []
+                    seen_uids = set()
 
-                try:
-                    status_b, b_messages = mail.uid("search", None, '(FROM "mailer-daemon")')
-                    if status_b == "OK" and b_messages[0]:
-                        for u in b_messages[0].split()[-10:]:
+                    status, messages = mail.uid("search", None, "UNSEEN")
+                    if status == "OK" and messages[0]:
+                        for u in messages[0].split():
                             if u not in seen_uids:
                                 seen_uids.add(u)
                                 candidate_uids.append(u)
-                except Exception:
-                    pass
 
-                if not candidate_uids:
-                    return []
-
-                for uid in candidate_uids[-25:]:
-                    # BODY.PEEK[] fetches email WITHOUT marking it as read, keeping personal emails untouched
-                    res, data = mail.uid("fetch", uid, "(BODY.PEEK[])")
-                    if res != "OK":
-                        continue
-                    for response_part in data:
-                        if isinstance(response_part, tuple):
-                            msg = email.message_from_bytes(response_part[1])
-                            uid_str = uid.decode("utf-8", errors="ignore")
-                            msg_id = (msg.get("Message-ID") or "").strip() or f"<inbox_{account['id']}_{uid_str}>"
-                            from_raw = self._clean_header(msg.get("From", ""))
-                            subject_raw = self._clean_header(msg.get("Subject", ""))
-                            in_reply_to = self._clean_header(msg.get("In-Reply-To", ""))
-                            body_text = self._extract_body(msg)
-
-                            import re
-                            parsed_addr = (email.utils.parseaddr(from_raw)[1] or "").strip().lower()
-                            if "@" not in parsed_addr:
-                                match = re.search(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', from_raw)
-                                parsed_addr = match.group(0).lower() if match else ""
-                            if parsed_addr:
-                                from_addr = parsed_addr
-                                
-                                # Instant in-line Starring & Read status for peer warmup emails on open IMAP socket
-                                from core.peer_warmup_engine import peer_warmup_engine
-                                if peer_warmup_engine.is_peer_account(from_addr):
-                                    try:
-                                        mail.uid("store", uid, "+FLAGS", "(\\Seen \\Flagged)")
-                                    except Exception:
-                                        pass
-
-                                new_replies.append({
-                                    "mid": uid,
-                                    "message_id": msg_id,
-                                    "from_email": from_addr,
-                                    "subject": subject_raw,
-                                    "in_reply_to": in_reply_to,
-                                    "body": body_text[:1000]
-                                })
-            except Exception as e:
-                err_txt = str(e)
-                print(f"[IMAPPoller] Error checking {user}: {err_txt}")
-                err_low = err_txt.lower()
-                if any(tok in err_low for tok in ("authenticationfailed", "invalid credentials", "application-specific password", "535")):
                     try:
-                        c_err = get_connection()
-                        c_err.execute(
-                            "UPDATE email_accounts SET last_error_at = CURRENT_TIMESTAMP, last_error_message = ?, health_status = 'degraded', status = 'auth_required' WHERE id = ?",
-                            (f"IMAP auth failed: {err_txt[:220]}", account.get("id")),
-                        )
-                        c_err.commit()
-                        c_err.close()
+                        status_b, b_messages = mail.uid("search", None, '(FROM "mailer-daemon")')
+                        if status_b == "OK" and b_messages[0]:
+                            for u in b_messages[0].split()[-10:]:
+                                if u not in seen_uids:
+                                    seen_uids.add(u)
+                                    candidate_uids.append(u)
                     except Exception:
                         pass
-            finally:
-                if mail:
-                    try:
-                        mail.logout()
-                    except Exception:
+
+                    if not candidate_uids:
+                        return []
+
+                    for uid in candidate_uids[-25:]:
+                        # BODY.PEEK[] fetches email WITHOUT marking it as read, keeping personal emails untouched
+                        res, data = mail.uid("fetch", uid, "(BODY.PEEK[])")
+                        if res != "OK":
+                            continue
+                        for response_part in data:
+                            if isinstance(response_part, tuple):
+                                msg = email.message_from_bytes(response_part[1])
+                                uid_str = uid.decode("utf-8", errors="ignore")
+                                msg_id = (msg.get("Message-ID") or "").strip() or f"<inbox_{account['id']}_{uid_str}>"
+                                from_raw = self._clean_header(msg.get("From", ""))
+                                subject_raw = self._clean_header(msg.get("Subject", ""))
+                                in_reply_to = self._clean_header(msg.get("In-Reply-To", ""))
+                                body_text = self._extract_body(msg)
+
+                                import re
+                                parsed_addr = (email.utils.parseaddr(from_raw)[1] or "").strip().lower()
+                                if "@" not in parsed_addr:
+                                    match = re.search(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', from_raw)
+                                    parsed_addr = match.group(0).lower() if match else ""
+                                if parsed_addr:
+                                    from_addr = parsed_addr
+                                    flagged_inline = False
+
+                                    # Instant in-line Starring & Read status for peer warmup emails on open IMAP socket
+                                    from core.peer_warmup_engine import peer_warmup_engine
+                                    if peer_warmup_engine.is_peer_account(from_addr):
+                                        try:
+                                            mail.uid("store", uid, "+FLAGS", "(\\Seen \\Flagged)")
+                                            flagged_inline = True
+                                        except Exception:
+                                            pass
+
+                                    new_replies.append({
+                                        "mid": uid,
+                                        "message_id": msg_id,
+                                        "from_email": from_addr,
+                                        "subject": subject_raw,
+                                        "in_reply_to": in_reply_to,
+                                        "body": body_text[:1000],
+                                        "flagged_inline": flagged_inline,
+                                    })
+                    return new_replies
+                except Exception as e:
+                    err_txt = str(e)
+                    err_low = err_txt.lower()
+                    if any(tok in err_low for tok in ("authenticationfailed", "invalid credentials", "application-specific password", "535")):
+                        print(f"[IMAPPoller] Error checking {user}: {err_txt}")
                         try:
-                            mail.close()
+                            c_err = get_connection()
+                            c_err.execute(
+                                "UPDATE email_accounts SET last_error_at = CURRENT_TIMESTAMP, last_error_message = ?, health_status = 'degraded', status = 'auth_required' WHERE id = ?",
+                                (f"IMAP auth failed: {err_txt[:220]}", account.get("id")),
+                            )
+                            c_err.commit()
+                            c_err.close()
                         except Exception:
                             pass
+                        return []
+                    is_transient = any(tok in err_low for tok in ("timed out", "timeout", "eof", "reset", "handshake", "temporarily"))
+                    if is_transient and attempt < max_tries:
+                        time.sleep(1.5)
+                        new_replies = []
+                        continue
+                    print(f"[IMAPPoller] Error checking {user}: {err_txt}")
+                    return []
+                finally:
+                    if mail:
+                        try:
+                            mail.logout()
+                        except Exception:
+                            try:
+                                mail.close()
+                            except Exception:
+                                pass
             return new_replies
 
         loop = asyncio.get_event_loop()
@@ -230,8 +249,9 @@ class IMAPPoller:
                     """, (account.get("id"), msg_id, from_email, reply["subject"]))
                     conn.commit()
 
-                    # Automated "Friend/VIP" signal: mark as Read (\Seen) and Star (\Flagged) via IMAP
-                    loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen \\Flagged)")
+                    # Avoid opening a redundant IMAP login if sync_fetch already applied (\Seen \Flagged) inline
+                    if not reply.get("flagged_inline"):
+                        loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen \\Flagged)")
 
                     subj_lower = (reply.get("subject") or "").strip().lower()
                     in_reply_to = (reply.get("in_reply_to") or "").strip()
@@ -379,39 +399,51 @@ class IMAPPoller:
         conn.close()
         return processed_events
 
-    async def poll_all_accounts(self) -> Dict[str, Any]:
+    async def poll_all_accounts(self, skip_if_recent_seconds: float = 0.0) -> Dict[str, Any]:
         """
         Polls every active inbox across your account pool.
-        Uses asyncio.gather with concurrency throttling to support 20, 50, 100+ accounts smoothly.
+        Serializes overlapping loops with a lock and throttles concurrency to avoid Gmail IMAP timeouts.
         """
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM email_accounts WHERE status IN ('active', 'warmup_only')")
-        accounts = [dict(r) for r in cursor.fetchall()]
-        conn.close()
+        if skip_if_recent_seconds > 0 and (time.monotonic() - self._last_poll_mono) < skip_if_recent_seconds:
+            return {"accounts_checked": 0, "new_replies_found": 0, "replies": [], "skipped_recent": True}
 
-        if not accounts:
-            return {"accounts_checked": 0, "new_replies_found": 0, "replies": []}
+        if self._poll_lock is None:
+            self._poll_lock = asyncio.Lock()
+        if self._poll_lock.locked():
+            return {"accounts_checked": 0, "new_replies_found": 0, "replies": [], "skipped_busy": True}
 
-        # Check up to 5 inboxes concurrently to prevent socket timeouts & WiFi congestion
-        sem = asyncio.Semaphore(5)
+        async with self._poll_lock:
+            conn = get_connection()
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM email_accounts WHERE status IN ('active', 'warmup_only')")
+            accounts = [dict(r) for r in cursor.fetchall()]
+            conn.close()
 
-        async def sem_poll(acc):
-            async with sem:
-                return await self.poll_account(acc)
+            if not accounts:
+                return {"accounts_checked": 0, "new_replies_found": 0, "replies": []}
 
-        results = await asyncio.gather(*[sem_poll(acc) for acc in accounts], return_exceptions=True)
+            # Check up to 3 inboxes concurrently with tiny stagger to prevent Gmail socket drops
+            sem = asyncio.Semaphore(3)
 
-        all_replies = []
-        for res in results:
-            if isinstance(res, list):
-                all_replies.extend(res)
+            async def sem_poll(idx: int, acc: Dict[str, Any]):
+                async with sem:
+                    if idx > 0:
+                        await asyncio.sleep(0.25)
+                    return await self.poll_account(acc)
 
-        return {
-            "accounts_checked": len(accounts),
-            "new_replies_found": len(all_replies),
-            "replies": all_replies
-        }
+            results = await asyncio.gather(*[sem_poll(i, acc) for i, acc in enumerate(accounts)], return_exceptions=True)
+            self._last_poll_mono = time.monotonic()
+
+            all_replies = []
+            for res in results:
+                if isinstance(res, list):
+                    all_replies.extend(res)
+
+            return {
+                "accounts_checked": len(accounts),
+                "new_replies_found": len(all_replies),
+                "replies": all_replies
+            }
 
 imap_poller = IMAPPoller()
 

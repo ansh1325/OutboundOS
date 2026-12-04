@@ -293,9 +293,9 @@ class SequenceManager:
 
         conn.close()
 
-        # Step 3: Run inbox reply poll
+        # Step 3: Run inbox reply poll (skip if background 2.5m listener just polled)
         from core.imap_poller import imap_poller
-        poll_res = await imap_poller.poll_all_accounts()
+        poll_res = await imap_poller.poll_all_accounts(skip_if_recent_seconds=60.0)
 
         summary = account_pool.get_pool_summary()
 
