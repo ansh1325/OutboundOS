@@ -326,12 +326,16 @@ class ReplyAgent:
             )
         timing_block = ("\n" + "\n".join(timing_notes) + "\n") if timing_notes else ""
 
+        asks_contact_or_call = any(
+            tok in fresh_reply.lower()
+            for tok in ("contact detail", "contact info", "reach out", "schedule", "calendly", "calendar", "meet", "zoom", "google meet", "talk", "call", "chat")
+        )
         sender_contact_block = (
-            f"VERIFIED SENDER CONTACT INFO (Use ONLY when prospect asks for contact details or intent is MEETING_READY; NEVER invent a phone number!):\n"
+            f"VERIFIED SENDER CONTACT INFO (Use ONLY when intent is MEETING_READY or prospect explicitly asked to talk/connect; NEVER paste {cal_link} uninvited on casual QUESTION/PRICE asks, and NEVER invent a phone number!):\n"
             f"- Name: Ansh\n"
             f"- Direct Email: {inbox_email or 'this Gmail address'}\n"
-            f"- Optional Calendar Link: {cal_link}\n"
-            f"- Phone Number: None configured—if they ask for contact details or a phone call, share your email + calendar link cleanly and invite them to reply with their best number if they'd rather you call them.\n"
+            + (f"- Primary Scheduling Link (ONLY when intent == MEETING_READY): {cal_link}\n" if asks_contact_or_call else "- Scheduling Link: Do NOT include a calendar URL in this reply unless they specifically ask to schedule a call.\n")
+            + "- Phone Number: None configured—make picking a confirmed time or replying with a day/time window that works for them the primary call path (keep phone number or email optional).\n"
         )
 
         prompt = f"""
@@ -378,7 +382,7 @@ HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 3. "POLITE_DECLINE": They clearly let us know they already have live 24/7 phone coverage, are happy with their setup, or don't need help right now -> chosen_actions=["NONE"]. Respect them immediately! Do NOT challenge their process, do NOT say "just curious about tiny friction points", and do NOT ask a follow-up sales question. Write 1 brief, warm, kind closing sentence wishing them well with ZERO question marks and ZERO product pitch (or "" if terse).
 4. "ACKNOWLEDGEMENT": They kindly answered our earlier workflow question simply to help ("The caller usually gives us cross streets and techs take photos", "We text on our iPhone, hope this helps") without asking for a demo/pitch -> Thank them warmly in 1-2 natural sentences WITHOUT parroting their words back verbatim and WITHOUT stiff phrasing like "that helps me understand your current workflow" or "streamline". React casually like a real peer (e.g., glad that works smoothly for them), share in 1 honest, zero-pressure sentence why you asked ("I asked because I'm building a simple missed-call text helper for flood crews so homeowners can send their address and a photo when nobody can grab the phone."), and leave the door open nicely with zero push for a call.
 5. "QUESTION" / "OBJECTION": Genuine open curiosity, or asking how something works -> Answer directly and warmly in 2-3 clear human sentences matching their tone. Never use canned scripts.
-6. "MEETING_READY": Asked for contact details, asked to talk, or asked for a link -> Reply warmly as Ansh. First, if it sounds like an office CSR/intake rep might mistake you for a homeowner needing restoration work (e.g., asking for contact info after a generic thank-you), politely clarify in one casual sentence that you build missed-call text software rather than needing cleanup yourself, and NEVER echo old 'Riverside St.' flood claims. Offer that they can reply with their best number & time for you to call them FIRST, alongside `{inbox_email}` and optional `{cal_link}` (never invent a phone number!).
+6. "MEETING_READY": Asked for contact details, asked to talk, or asked for a link -> Reply warmly as Ansh. First, if it sounds like an office CSR/intake rep might mistake you for a homeowner needing restoration work (e.g., asking for contact info after a generic thank-you), politely clarify in one casual sentence that you build missed-call text software rather than needing cleanup yourself, and NEVER echo old 'Riverside St.' flood claims. Share `{inbox_email}` and offer grabbing a quick time via `{cal_link}` or replying with what day/time works best as the primary way to connect (keep sharing a phone number or chatting over email strictly as a relaxed optional choice, never promise immediate unscheduled cold calls, and never invent a phone number!).
 7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, helpful setup details + baseline pricing/checkout link.
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 

@@ -92,6 +92,28 @@ BAD_GREETING_TOKENS = (
     "water damage ",
     "plumbers in ",
     "#1 ",
+    "storm damage",
+    "flood & storm",
+    "mitigation &",
+    "orlando office",
+    "restoration in ",
+    "emergency plumber",
+    "waterproofing consultant",
+    "macon,",
+)
+
+FAKE_EVENT_REGEX = re.compile(
+    r"(?:"
+    r"\b(?:saw|noticed|after|with|following|during|about|tackled)\b.{0,50}\b(?:recent|last\s+week|downtown|20\d{2}|river\s+road)\b.{0,40}\b(?:flood|flooding|storm|cleanup|response)\b"
+    r"|\brecent\s+(?:[a-z]+\s+){0,3}(?:flood|flooding|storm|water\s+response)\b"
+    r"|\bflood(?:ing)?\s+(?:in|that\s+hit)\s+[a-z]{3,}\b"
+    r"|\b(?:storm|flooding)\s+that\s+flooded\b"
+    r"|\bhow\s+our\s+line\s+works\b"
+    r"|\byour\s+24/7\s+missed[- ]call\b"
+    r"|\bsince\s+18\d\d,\s+you"
+    r"|^\s*(?:hi|hey|hello)[^,\n]*,?\s*\r?\n+ask\s+because\b"
+    r")",
+    re.IGNORECASE,
 )
 
 CORRUPT_SINGLE_SALUTATION_RE = re.compile(
@@ -160,6 +182,9 @@ class SalesQAGate:
             if h in low_all:
                 issues.append(f"hallucination:{h}")
                 score -= 50
+        if FAKE_EVENT_REGEX.search(txt):
+            issues.append("hallucination:fake_event_or_broken_copy")
+            score -= 55
         for j in JARGON_PHRASES:
             if j in low_all:
                 issues.append(f"jargon:{j}")
@@ -251,15 +276,15 @@ class SalesQAGate:
         try:
             from core.llm_client import llm
             prompt = (
-                f"Rewrite this cold outreach Touch {step} email for {company_name} so it sounds genuinely human, outcome-focused, and free of jargon.\n"
+                f"Rewrite this cold outreach Touch {step} email for {company_name} so it is 100% honest, clear, conversational, and high-reply.\n"
                 f"Issues found: {', '.join(report['issues'])}\n"
                 f"Original Subject: {subj}\n"
                 f"Original Body:\n{txt}\n\n"
                 f"Rules:\n"
                 f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks.\n"
-                f"- Up to 100 words (aim for 55-90 words), conversational business English focused on revenue/saved emergency jobs.\n"
+                f"- Keep it crisp (35-60 words max): plainly mention what we built (missed emergency calls get a fast automated text from their own number asking for address & damage photo straight to their on-call phone) and ask a low-friction yes/no question like 'Open to a 20-second clip of how it looks, or already covered cleanly?'.\n"
                 f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly').\n"
-                f"- NEVER invent streets, awards, addresses, or social media posts.\n"
+                f"- STRICT ZERO-LIE RULE: NEVER invent floods, storms, cleanups, dates, streets, or awards.\n"
                 f'Return ONLY JSON: {{"subject": "...", "body": "..."}}'
             )
             fixed = await llm.generate_json(

@@ -182,7 +182,17 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
         return False
     if any(b in email_domain for b in ('servpro', 'puroclean', 'pauldavis', 'servicemaster', 'advantaclean', 'mrrooter', 'rooter2', 'restoration1', 'restorationone')):
         return False
-    if any(j in el for j in ('sentry', 'wixpress', 'support@', 'privacy@', 'abuse@', 'noreply', 'no-reply', 'mailer-daemon', 'donotreply', 'webmaster@', 'admin@', 'helpdesk@', 'billing@', 'postmaster@', 'careers@', 'jobs@', 'hr@', 'marketing@', 'press@', 'media@', 'feedback@', 'sales@')):
+    if any(j in el for j in (
+        'sentry', 'wixpress', 'support@', 'privacy@', 'abuse@', 'noreply', 'no-reply',
+        'mailer-daemon', 'donotreply', 'webmaster@', 'hostmaster@', 'admin@', 'helpdesk@',
+        'billing@', 'postmaster@', 'careers@', 'jobs@', 'hr@', 'marketing@', 'press@',
+        'media@', 'feedback@', 'sales@', 'purchaseorder@', 'accounting@', 'invoices@',
+        'payroll@', 'legal@', 'dmca@', 'compliance@', 'security@',
+        'adminstration@', 'suport@', 'contac@', 'managment@', 'recption@', 'servcie@',
+    )):
+        return False
+    local_part = el.split("@", 1)[0]
+    if local_part in ('po', 'ap', 'ar', 'hr'):
         return False
     if website_domain and email_domain not in FREE_EMAIL_DOMAINS:
         site_root = _root_domain(website_domain)
@@ -197,7 +207,8 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
 
 GENERIC_BRAND_TOKENS = (
     "water damage", "24/7", "24 hour", "emergency ", "flood damage",
-    "water, fire", "contact", "home", "about", "service",
+    "water, fire", "contact", "home", "about", "service", "storm damage",
+    "flood &", "flood and", "mitigation &", "waterproofing consultant",
     "residential plumbing", "plumber in ", "drains &", "iicrc",
     "global locator", "locator", "free ",
 )
@@ -208,9 +219,11 @@ def _is_generic_brand(name: str) -> bool:
     low = (name or "").strip().lower()
     if not low or len(low) < 3:
         return True
-    if low in ("about us", "home", "contact", "contact us", "services", "iicrc"):
+    if low in ("about us", "home", "contact", "contact us", "services", "iicrc", "same", "storm damage", "orlando office"):
         return True
-    return low.startswith(GENERIC_BRAND_TOKENS) or any(tok in low for tok in ("iicrc", "global locator", "about us"))
+    if re.search(r"\b(?:restoration|plumbing|water damage|waterproofing)\s+(?:in|of|near)\s+[a-z]", low):
+        return True
+    return low.startswith(GENERIC_BRAND_TOKENS) or any(tok in low for tok in ("iicrc", "global locator", "about us", "free local quote"))
 
 
 def _clean_brand(raw_title: str, dom_slug: str) -> str:

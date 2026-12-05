@@ -277,6 +277,9 @@ Return a valid JSON object with EXACT keys:
         "walking out the door", "no strings attached", "pain right now", "$4,000-$8,000",
         "i hear you", "tiny friction", "friction point", "solid approach", "smooth out",
         "live person answering", "saw your ", "streamline", "current workflow",
+        "recent flood", "recent, publicly", "flood response", "flood or fire",
+        "storm activity", "last week", "recent storm", "downtown", "river road",
+        "water damage in", "emergency job",
     )
 
     @classmethod

@@ -125,34 +125,46 @@ class LLMClient:
             raise Exception(f"GLM API Error {resp.status_code}: {resp.text}")
 
     async def _call_groq(self, prompt: str, system_prompt: str) -> str:
+        import asyncio as _asyncio
         url = "https://api.groq.com/openai/v1/chat/completions"
         headers = {"Authorization": f"Bearer {self.groq_key}"}
         candidate_models = []
         for m in (
             self.groq_model,
-            "qwen/qwen3.8-27b",
             "openai/gpt-oss-20b",
-            "llama-3.3-70b-versatile",
+            "qwen/qwen3.8-27b",
         ):
             if m and m not in candidate_models:
                 candidate_models.append(m)
 
         last_err = None
         async with httpx.AsyncClient(timeout=30.0) as client:
-            for model_name in candidate_models:
-                payload = {
-                    "model": model_name,
-                    "messages": [
-                        {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    "temperature": 0.4
-                }
-                resp = await client.post(url, headers=headers, json=payload)
-                if resp.status_code == 200:
-                    return resp.json()["choices"][0]["message"]["content"]
-                last_err = f"Groq API error {resp.status_code} ({model_name}): {resp.text[:220]}"
-                if resp.status_code not in (429, 404, 503):
+            for round_idx in range(2):
+                saw_rate_limit = False
+                for model_name in candidate_models:
+                    payload = {
+                        "model": model_name,
+                        "messages": [
+                            {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
+                            {"role": "user", "content": prompt}
+                        ],
+                        "temperature": 0.4
+                    }
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code == 200:
+                        return resp.json()["choices"][0]["message"]["content"]
+                    last_err = f"Groq API error {resp.status_code} ({model_name}): {resp.text[:220]}"
+                    if resp.status_code == 429:
+                        saw_rate_limit = True
+                        try:
+                            ra = float(resp.headers.get("retry-after", "1.5") or 1.5)
+                        except ValueError:
+                            ra = 1.5
+                        await _asyncio.sleep(min(max(ra, 0.8), 3.0))
+                        continue
+                    if resp.status_code not in (404, 503):
+                        break
+                if not saw_rate_limit or round_idx == 1:
                     break
         raise Exception(last_err or "Groq API failed across all models")
 

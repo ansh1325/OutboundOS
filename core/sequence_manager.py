@@ -354,10 +354,10 @@ class SequenceManager:
         site_signal = (lead.get("site_signal") or "").strip()
 
         step_goals = {
-            2: "Touch 2 (Day 3): Ultra-short 30-45 word casual bump explaining the outcome in 1 sentence (when nobody answers a ring, their existing line texts the homeowner immediately so they reply with their address & issue back to the shop instead of hanging up) and asking if worth sharing a quick example.",
-            3: "Touch 3 (Day 7): Short 30-45 word peer note noting that small 3-10 truck shops avoid expensive call centers by catching overflow calls via text off their main number—ask casually if busy-hour overflow ever slips through.",
-            4: "Touch 4 (Day 11): Humble 25-40 word check-in offering to write back in 2 lines how it runs behind their current number (no app/new number needed), or leave it if covered.",
-            5: "Touch 5 (Day 15): Brief 25-35 word polite closing note releasing any pressure."
+            2: "Touch 2 (Day 3): Ultra-short 30-45 word follow-up explaining clearly how it protects missed calls (your own number texts the caller immediately so they reply with their address & photo straight to your on-call cell) and asking 'Worth sending a 20-sec clip to see firsthand?'",
+            3: "Touch 3 (Day 7): Short 30-45 word peer note highlighting zero crew hassle (~48h setup behind existing forwarding, no new apps or phone numbers)—ask casually if worth a quick look or if overflow calls are covered cleanly.",
+            4: "Touch 4 (Day 11): Humble 25-35 word check-in offering to write back in 2 lines over email how it sits behind their main number, or leave it if covered.",
+            5: "Touch 5 (Day 15): Brief 20-30 word polite closing note releasing any pressure."
         }
         goal = step_goals.get(step, step_goals[5])
 
@@ -376,15 +376,17 @@ STEP GOAL:
 
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY WINNERS, AVOID PRUNED):\n{heuristics}" if heuristics else ""}
 
-ANTI-SLOP RULES:
-- Sound like an ordinary software builder texting/emailing a shop owner — NEVER like a template!
-- FORBIDDEN CLICHES: NEVER write "Just a quick thought from my end", "when a line goes unanswered", "dial the next shop on Google", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "i'd love to", "pain right now", "$4,000-$8,000", or any jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
-- Prospect has NOT replied yet: DO NOT push calls, meetings, calendar links, or video.
-- Keep it crisp (30-50 words, <=65 max).
-- NEVER invent streets, awards, addresses, or social posts, and NEVER sign with any personal name ("Ansh", "Aaron", "Best,").
+ANTI-SLOP & ZERO-LIE RULES:
+- Sound like an ordinary software builder texting/emailing a shop owner — NEVER like a template or survey!
+- STRICT ZERO-LIE RULE: NEVER invent recent local storms, recent floods, river road cleanups, or social media posts!
+- FORBIDDEN CLICHES: NEVER write "Just a quick thought from my end", "when a line goes unanswered", "dial the next shop on Google", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "i'd love to", "pain right now", "$4,000-$8,000", "how our line works", or any jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
+- Prospect has NOT replied yet: DO NOT push calls, meetings, or calendar links. (Only Touch 2 may ask cleanly "Worth sending a 20-sec clip?" if natural.)
+- Keep it crisp (25-50 words, <=65 max).
+- NEVER sign with any personal name ("Ansh", "Aaron", "Best,").
 - Return ONLY JSON with key "body".
 """
-            llm_res = await llm.generate_json(prompt, "You write crisp, natural 30-50 word B2B follow-ups that sound completely human.")
+            from core.sales_qa_gate import FAKE_EVENT_REGEX
+            llm_res = await llm.generate_json(prompt, "You write crisp, natural 30-50 word B2B follow-ups that sound completely human with zero invented emergencies.")
             raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
             b_low = raw_body.lower()
             has_bad = any(tok in b_low for tok in (
@@ -392,9 +394,11 @@ ANTI-SLOP RULES:
                 "posted last week", "walking out the door", "no strings attached", "pain right now",
                 "$4,000-$8,000", "$4,000‑$8,000", "thought from my end", "before dialing the next",
                 "dial the next shop", "tied up on a job", "smooth process", "aaron",
+                "recent flood", "flood response", "river road", "storm that flooded", "how our line works",
             ))
+            has_fake_event = bool(FAKE_EVENT_REGEX.search(raw_body))
             has_jargon = any(j in b_low for j in JARGON_PHRASES)
-            if raw_body and len(raw_body.split()) >= 15 and "calendly" not in b_low and "video" not in b_low and not has_bad and not has_jargon:
+            if raw_body and len(raw_body.split()) >= 15 and "calendly" not in b_low and not has_bad and not has_fake_event and not has_jargon:
                 body = sanitize_body(raw_body, max_words=75)
         except Exception:
             body = ""
