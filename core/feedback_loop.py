@@ -238,7 +238,7 @@ Return a valid JSON object with EXACT keys:
             """, (str(directives),))
 
         obj = learning_insights.get("top_objection_handled", {})
-        if obj and isinstance(obj, dict):
+        if obj and isinstance(obj, dict) and self._is_clean_memory(obj.get("rebuttal", "")):
             cursor.execute("""
             INSERT INTO second_brain_memory (category, content, sample_quote)
             VALUES ('objection_handled', ?, ?)
@@ -275,6 +275,8 @@ Return a valid JSON object with EXACT keys:
         "intake log", "dispatch ticket", "photo text-back", "photo text-backs",
         "capture flow", "backend logistics", "would that be worth hearing more",
         "walking out the door", "no strings attached", "pain right now", "$4,000-$8,000",
+        "i hear you", "tiny friction", "friction point", "solid approach", "smooth out",
+        "live person answering", "saw your ", "streamline", "current workflow",
     )
 
     @classmethod
@@ -282,8 +284,10 @@ Return a valid JSON object with EXACT keys:
         low = (txt or "").lower()
         return bool(low.strip()) and not any(tok in low for tok in cls.BANNED_MEMORY_TOKENS)
 
-    def get_second_brain_heuristics(self) -> str:
+    def get_second_brain_heuristics(self, for_replies: bool = False) -> str:
         """Returns active clean winning rules, pruned anti-patterns, directives, and objection handlers."""
+        if for_replies:
+            return ""
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute("""

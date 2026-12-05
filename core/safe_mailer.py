@@ -106,7 +106,8 @@ class SafeMailer:
             cur_g.execute("SELECT id, status FROM leads WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1", (to_email,))
             l_row = cur_g.fetchone()
             if l_row:
-                if l_row["status"] in ("unsubscribed", "bounced", "not_interested"):
+                blocked_statuses = ("unsubscribed", "bounced") if is_reply else ("unsubscribed", "bounced", "not_interested")
+                if l_row["status"] in blocked_statuses:
                     conn_g.close()
                     print(f"[SafeMailer] 🛑 Blocked send to {to_email}: Lead status is '{l_row['status']}'.")
                     return {"success": False, "held": True, "error": f"Blocked: lead status is {l_row['status']}"}
@@ -146,7 +147,10 @@ class SafeMailer:
         account = None
         if preferred_account_id:
             candidate = account_pool.get_account_by_id(preferred_account_id)
-            if candidate and candidate.get("status") == "active":
+            if candidate and (
+                candidate.get("status") == "active"
+                or (is_reply and candidate.get("status") == "warmup_only")
+            ):
                 if is_reply or candidate["sent_today"] < candidate["effective_limit"]:
                     account = candidate
                 else:
@@ -171,7 +175,8 @@ class SafeMailer:
             smtp_host = account.get("smtp_host", "smtp.gmail.com")
             smtp_port = account.get("smtp_port", 587)
             from_email = account["email"]
-            from_name = account.get("display_name", "Growth Partner")
+            raw_name = (account.get("display_name") or "").strip()
+            from_name = "Ansh" if (not raw_name or raw_name.lower() == "growth partner") else raw_name
             acc_id = account["id"]
         else:
             # Fallback to .env single account configuration

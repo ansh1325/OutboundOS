@@ -634,20 +634,28 @@ class RemoteNotifier:
             print(f"[Notifier] Dedup check notice: {e}")
 
         _DISPATCHED_DEDUP_KEYS.add(effective_dedup)
-        title = f"Hot Lead Ready: {company_name} ({intent})"
+        if intent == "NEEDS_HUMAN_REVIEW":
+            title = f"Needs Human Review: {company_name}"
+        elif intent in ("MEETING_READY", "ASYNC_DEAL_READY"):
+            title = f"Hot Lead Ready: {company_name} ({intent})"
+        else:
+            title = f"Prospect Reply: {company_name} ({intent})"
 
         if auto_replied is True:
-            reply_label_plain = "🚀 AI Auto-Reply Sent"
-            reply_label_html = "🚀 <b>AI Auto-Reply Sent:</b>"
+            reply_label_plain = "✉️ Human Reply Sent"
+            reply_label_html = "✉️ <b>Reply Sent:</b>"
         elif auto_replied is False and auto_reply_error:
             reply_label_plain = f"⚠️ Auto-Reply Failed ({auto_reply_error[:120]})"
             reply_label_html = "⚠️ <b>Auto-Reply Failed:</b>"
+        elif intent == "NEEDS_HUMAN_REVIEW":
+            reply_label_plain = "🙋 Held for your personal reply (nothing auto-sent)"
+            reply_label_html = "🙋 <b>Held For Your Personal Reply:</b>"
         elif auto_replied is False:
-            reply_label_plain = "📝 AI Reply Draft (Auto-Reply Disabled / Handled)"
-            reply_label_html = "📝 <b>AI Reply Draft (Auto-Reply Disabled):</b>"
+            reply_label_plain = "📝 Reply Draft (Handled)"
+            reply_label_html = "📝 <b>Reply Draft (Handled):</b>"
         else:
-            reply_label_plain = "🚀 Autonomous AI Reply"
-            reply_label_html = "🚀 <b>Autonomous AI Reply:</b>"
+            reply_label_plain = "✉️ Reply Draft"
+            reply_label_html = "✉️ <b>Reply Draft:</b>"
 
         # 1. Terminal High-Visibility Banner
         print("\n" + "🔥" * 32)
@@ -690,8 +698,10 @@ class RemoteNotifier:
             header = f"📅 <b>MEETING READY — {safe_company}</b>"
         elif intent == "ASYNC_DEAL_READY":
             header = f"💰 <b>DEAL READY — {safe_company}</b>"
+        elif intent == "NEEDS_HUMAN_REVIEW":
+            header = f"⚠️ <b>NEEDS YOUR HUMAN REPLY — {safe_company}</b>"
         else:
-            header = f"📩 <b>PROSPECT REPLY ({safe_intent}) — {safe_company}</b>"
+            header = f"💬 <b>PROSPECT REPLY ({safe_intent}) — {safe_company}</b>"
 
         tg_parts = [
             header,

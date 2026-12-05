@@ -5,29 +5,25 @@ from database import get_connection
 
 OBJECTION_PLAYBOOKS = {
     "answering_service": (
-        "OBJECTION DETECTED: Prospect already uses an answering service / call center.\n"
-        "AE COUNTER-PLAYBOOK: Validate their setup (answering services are great for live daytime triage). "
-        "Explain the specific gap: when an answering service puts a stressed homeowner on hold or takes 2-3 mins to write down details, "
-        "20-30% hang up or don't send a damage photo. Our system sits silently behind their existing line ONLY when calls go unanswered, "
-        "texting in 15s to grab the address + photo so their tech knows the scope before calling back."
+        "CONTEXT: Prospect mentions an answering service, live receptionist, or in-house phone coverage.\n"
+        "HUMAN GUIDANCE: Validate genuinely without arguing or claiming their team misses calls. Never invent stats or percentages. "
+        "Only if they seem open/curious, briefly note our tool sits quietly behind their line as a simple safety net ONLY if a call goes unanswered after hours—"
+        "and NEVER challenge them if they seem happy with their setup."
     ),
     "too_busy": (
-        "OBJECTION DETECTED: Prospect says they are slammed / too busy on job sites.\n"
-        "AE COUNTER-PLAYBOOK: Empathize directly—being swamped on active dry-outs is the exact reason overflow calls slip through. "
-        "Note that setup takes ~48 hours on our end with minimal effort from their crew (no new apps, no new phone numbers). "
-        "Offer to send a 25-second walkthrough or 1-pager they can glance at between jobs."
+        "CONTEXT: Prospect says they are swamped / busy on job sites.\n"
+        "HUMAN GUIDANCE: Empathize sincerely—being stretched thin in the field is completely understandable. "
+        "Keep the note super short, zero pressure, mention nothing requires new apps from their crew (~48h setup on our end), and ask if circling back later makes more sense."
     ),
     "send_info": (
-        "OBJECTION DETECTED: Prospect asked to 'just send info' / 'email me details'.\n"
-        "AE COUNTER-PLAYBOOK: Never push for a call yet. Give a crisp 2-sentence plain-text summary of how it plugs behind their "
-        "existing dispatch number, attach the 1-pager or custom mockup if not sent yet, and ask one low-friction operational question "
-        "(e.g., 'How do you currently catch calls when everyone is on a loss?')."
+        "CONTEXT: Prospect asked to 'just send info' / 'email me details'.\n"
+        "HUMAN GUIDANCE: Respect their request cleanly without pushing a call. Give a concise 2-sentence plain-text overview, "
+        "attach the 1-pager or custom preview if not already sent, and leave the door open nicely."
     ),
     "skeptical_ai": (
-        "OBJECTION DETECTED: Prospect is skeptical of automated/AI texts feeling robotic to homeowners.\n"
-        "AE COUNTER-PLAYBOOK: Agree that robotic bots hurt trust during a water emergency. Explain that the 15-second SMS is a simple, "
-        "warm branded check-in from their own company name asking for the address and a quick photo—and an actual human on-call tech gets "
-        "the tap-to-call alert immediately."
+        "CONTEXT: Prospect prefers human phone contact or dislikes robotic automation.\n"
+        "HUMAN GUIDANCE: Agree wholeheartedly—robotic bots hurt trust during an emergency. "
+        "Never pitch or argue if they made it clear they dislike automation; respect their boundary warmly."
     ),
 }
 
@@ -35,20 +31,23 @@ OBJECTION_PLAYBOOKS = {
 class AEDealRoom:
     """
     Autonomous Account Executive (AE) Playbook & Pre-Call Deal Room:
-    - Detects common B2B sales objections and injects proven AE counter-playbooks.
+    - Detects common B2B sales objections and injects respectful, zero-hype guidance.
     - Generates/updates a structured 15-Minute Pre-Call Deal Brief in `dossiers` when a prospect is MEETING_READY or ASYNC_DEAL_READY.
     """
 
     def get_objection_playbook(self, reply_text: str) -> str:
         low = (reply_text or "").lower()
+        # Do not attach sales counter-playbooks to clear boundaries or polite closes
+        if any(tok in low for tok in ("24/7", "answer every call", "all set", "no thanks", "not interested", "stop", "unsubscribe", "automated ai")):
+            return ""
         matched: List[str] = []
-        if any(k in low for k in ("answering service", "call center", "receptionist", "we already have", "already covered", "we use")):
+        if any(k in low for k in ("answering service", "call center", "receptionist")):
             matched.append(OBJECTION_PLAYBOOKS["answering_service"])
         if any(k in low for k in ("too busy", "swamped", "slammed", "no time", "crazy right now", "on a job")):
             matched.append(OBJECTION_PLAYBOOKS["too_busy"])
         if any(k in low for k in ("send info", "send me info", "more info", "one pager", "details over email", "send me details")):
             matched.append(OBJECTION_PLAYBOOKS["send_info"])
-        if any(k in low for k in ("robot", "ai", "automated", "spam", "personal touch", "homeowner")):
+        if any(k in low for k in ("robot", "bot", "automated", "personal touch")):
             matched.append(OBJECTION_PLAYBOOKS["skeptical_ai"])
         return "\n\n".join(matched)
 

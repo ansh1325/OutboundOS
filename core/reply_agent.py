@@ -1,9 +1,11 @@
 import asyncio
+import email.utils
 import json
 import re
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 from core.llm_client import llm
-from database import get_connection, update_lead_status
+from database import get_connection
 from config import settings
 
 PRICE_QUERY_TERMS = ("price", "pricing", "cost", "how much", "rate", "rates", "fee", "fees", "charge", "budget", "$")
@@ -15,6 +17,7 @@ OPT_OUT_PATTERNS = (
     r"\bopt[\s-]*out\b",
     r"\bremove\s+(?:me|us|my\s+email)\b",
     r"\btake\s+(?:me|us)\s+off\b",
+    r"\btake\s+off\s+(?:your\s+)?list\b",
     r"\bdo\s+not\s+(?:email|contact|message|reach\s+out|send)\b",
     r"\bdon'?t\s+(?:email|contact|message|send)\b",
     r"\bstop\s+(?:emailing|sending|contacting|messaging)\b",
@@ -25,25 +28,103 @@ OPT_OUT_PATTERNS = (
     r"\bnot\s+interested\b",
     r"\bno\s+thanks\b",
     r"\bno\s+thank\s+you\b",
-    r"\bwrong\s+(?:person|email|company)\b",
+    r"\bevident\s+to\s+us\s+that\s+you\s+are\s+an\s+automated\b",
+    r"\bautomated\s+ai\s+response\b",
     r"\b(?:spam|harass|harassing|harassment|fuck\s+off)\b",
+)
+
+WRONG_PERSON_PATTERNS = (
+    r"\bwrong\s+(?:person|email|company|number|shop|business)\b",
+    r"\bdid(?:n'?t|\s+not)\s+do\s+a\s+job\b",
+    r"\bnot\s+(?:with|at)\s+that\s+company\b",
+    r"\bwe\s+don'?t\s+do\s+(?:water\s+damage|restoration|flood)\b",
+    r"\byou\s+(?:have|got)\s+the\s+wrong\b",
+)
+
+POLITE_DECLINE_PATTERNS = (
+    r"\ban\s+actual\s+person\s+answers\b",
+    r"\bwe\s+answer\s+(?:every|all)\s+(?:call|calls|phone)\b",
+    r"\blive\s+person\s+answers\b",
+    r"\bwe(?:'?re|\s+are)\s+all\s+set\b",
+    r"\ball\s+set\s+(?:for\s+now|here|thanks)\b",
+    r"\bhappy\s+with\s+(?:our\s+current|who\s+we\s+use|what\s+we\s+have)\b",
+    r"\bnot\s+looking\s+(?:for|to\s+(?:switch|add|change))\b",
+    r"\bgood\s+for\s+now\b",
+    r"\balready\s+covered\b",
+    r"\bdon'?t\s+need\s+(?:this|any|help)\b",
+    r"\bno\s+need\s+right\s+now\b",
+)
+
+AI_CLICHE_PATTERNS = (
+    "i hear you—",
+    "i hear you--",
+    "tiny friction point",
+    "smooth out",
+    "capture flow",
+    "intake log",
+    "solid approach",
+    "before they dial the next",
+    "dial the next shop on google",
+    "walking out the door",
+    "i'd love to",
+    "i’d love to",
+    "delighted",
+    "streamline",
+    "effective approach",
+    "current workflow",
+    "helps me understand",
+    "anything else you'd like to discuss",
 )
 
 
 def _extract_fresh_reply_text(raw_reply: str) -> str:
-    """Strips quoted thread history ('On ... wrote:', '>') so opt-out checks inspect only the prospect's new message."""
+    """Strips quoted thread history ('On ... wrote:', Outlook separators, '>') to inspect only the prospect's new message."""
     txt = (raw_reply or "").strip()
-    txt = re.split(r"\r?\n\s*On\s+.+?wrote:\s*", txt, maxsplit=1, flags=re.IGNORECASE | re.DOTALL)[0]
+    txt = re.split(
+        r"\r?\n\s*(?:On\s+.+?wrote:|----+\s*On\s+.+?wrote\s*----+|_{3,}\s*\r?\n\s*From:|From:\s+.+?\r?\nSent:)",
+        txt,
+        maxsplit=1,
+        flags=re.IGNORECASE | re.DOTALL,
+    )[0]
     fresh_lines = [ln for ln in txt.splitlines() if not ln.strip().startswith(">")]
     return "\n".join(fresh_lines).strip()
+
+
+def _matches_any(patterns: tuple, text: str) -> bool:
+    if not text:
+        return False
+    return any(re.search(pat, text, re.IGNORECASE) for pat in patterns)
 
 
 def is_explicit_opt_out(raw_reply: str) -> bool:
     """Deterministic pre-LLM opt-out detector so 'stop' / 'unsubscribe' NEVER reaches auto-reply fallbacks."""
     fresh = _extract_fresh_reply_text(raw_reply).lower()
-    if not fresh:
-        return False
-    return any(re.search(pat, fresh, re.IGNORECASE) for pat in OPT_OUT_PATTERNS)
+    return _matches_any(OPT_OUT_PATTERNS, fresh)
+
+
+def is_wrong_recipient_reply(raw_reply: str) -> bool:
+    fresh = _extract_fresh_reply_text(raw_reply).lower()
+    return _matches_any(WRONG_PERSON_PATTERNS, fresh)
+
+
+def is_polite_decline_reply(raw_reply: str) -> bool:
+    fresh = _extract_fresh_reply_text(raw_reply).lower()
+    return _matches_any(POLITE_DECLINE_PATTERNS, fresh)
+
+
+def _compute_reply_age_and_dt(reply_date: str):
+    """Returns (age_hours, utc_sql_str) parsed safely from an RFC2822 email Date header."""
+    if not reply_date:
+        return 0.0, ""
+    try:
+        dt = email.utils.parsedate_to_datetime(reply_date.strip())
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt_utc = dt.astimezone(timezone.utc)
+        age_hours = max(0.0, (datetime.now(timezone.utc) - dt_utc).total_seconds() / 3600.0)
+        return age_hours, dt_utc.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return 0.0, ""
 
 
 VALID_PROSPECT_ACTIONS = {
@@ -79,6 +160,9 @@ class ReplyAgent:
         reply_text: str,
         receiving_inbox: str = "",
         message_id: str = "",
+        reply_from_email: str = "",
+        reply_date: str = "",
+        reply_subject: str = "",
     ) -> Dict[str, Any]:
         conn = get_connection()
         cursor = conn.cursor()
@@ -98,6 +182,10 @@ class ReplyAgent:
             return {"status": "lead not found"}
 
         lead = dict(row)
+        prior_lead_status = (lead.get("status") or "").strip().lower()
+        target_reply_email = (reply_from_email or lead.get("email") or "").strip()
+        fresh_reply = _extract_fresh_reply_text(reply_text) or (reply_text or "").strip()
+        reply_age_hours, reply_utc_sql = _compute_reply_age_and_dt(reply_date)
 
         # Resolve exact Gmail inbox that received/handled this lead + lead origin/source
         inbox_email = (receiving_inbox or "").strip()
@@ -125,6 +213,20 @@ class ReplyAgent:
             WHERE o.lead_id = ? AND o.status = 'sent' AND o.sequence_step BETWEEN 1 AND 5
             ORDER BY o.sequence_step ASC, o.id ASC LIMIT 1
         """, (lead_id,)).fetchone()
+
+        had_subsequent_followup = False
+        if reply_utc_sql:
+            overlap_row = cursor.execute(
+                """
+                SELECT COUNT(*) as cnt
+                FROM outreach
+                WHERE lead_id = ? AND status = 'sent'
+                  AND sequence_step BETWEEN 2 AND 5
+                  AND datetime(sent_at) > datetime(?)
+                """,
+                (lead_id, reply_utc_sql),
+            ).fetchone()
+            had_subsequent_followup = bool(overlap_row and overlap_row["cnt"] > 0)
 
         camp_label = (lead.get("campaign_name") or lead.get("icp_description") or "Autonomous Water Damage Outreach").strip()
         loc_label = (lead.get("location") or "").strip()
@@ -157,16 +259,17 @@ class ReplyAgent:
                     if t and t != "NONE":
                         prior_actions_taken.add(t)
             if h["status"] == "replied" and snippet:
-                if any(term in snippet.lower() for term in PRICE_QUERY_TERMS):
+                clean_snip = _extract_fresh_reply_text(snippet)
+                if any(term in clean_snip.lower() for term in PRICE_QUERY_TERMS):
                     prior_price_asks += 1
-                thread_lines.append(f"- Prospect previously wrote: {snippet[:350]}")
+                thread_lines.append(f"- Prospect previously wrote: {clean_snip[:350]}")
                 if sent_body:
                     note = f" [Actions completed: {act_str}]" if act_str and act_str != "NONE" else ""
                     thread_lines.append(f"- You previously replied{note}: {sent_body[:350]}")
             elif h["sequence_step"] in (1, 2, 3, 4, 5) and sent_body:
                 thread_lines.append(f"- Cold Touch {h['sequence_step']} sent: {sent_body[:280]}")
 
-        current_asks_price = any(term in (reply_text or "").lower() for term in PRICE_QUERY_TERMS)
+        current_asks_price = any(term in fresh_reply.lower() for term in PRICE_QUERY_TERMS)
         if not current_asks_price:
             pricing_stage = "NOT_ASKED"
         elif prior_price_asks == 0:
@@ -183,106 +286,144 @@ class ReplyAgent:
         stripe_note = f"\nCHECKOUT / ONBOARDING LINK (ONLY include when intent == ASYNC_DEAL_READY and they are ready to pay/activate now): {stripe_link}\n" if stripe_link else ""
         from core.feedback_loop import second_brain
         from core.ae_deal_room import ae_deal_room
-        brain_heuristics = second_brain.get_second_brain_heuristics()
-        objection_playbook = ae_deal_room.get_objection_playbook(reply_text)
+        brain_heuristics = second_brain.get_second_brain_heuristics(for_replies=True)
+        objection_playbook = ae_deal_room.get_objection_playbook(fresh_reply)
 
         if pricing_stage == "FIRST_TIME_ASK":
             pricing_guidance = (
                 "PRICING STAGE = FIRST_TIME_ASK (STRICT DO-NOT-QUOTE RULE):\n"
                 "- Do NOT state ANY dollar numbers (NEVER write $497, $99, or exact prices) in your first reply to a price question!\n"
                 "- First answer any operational/technical question clearly in plain text.\n"
-                "- Then explain naturally that pricing depends on their dispatch lines and call volume (built to pay for itself after one rescued water loss job), and say you'd rather walk through exact numbers live on a brief 15-min call once you know their workflow (do NOT paste the raw calendar URL uninvited yet unless they explicitly ask for a call/link)."
+                "- Then explain naturally that pricing depends on their dispatch lines and call volume (built to pay for itself after one rescued water loss job), and say you'd rather walk through exact numbers live on a quick call once you know their workflow (do NOT paste the raw calendar URL uninvited unless intent is MEETING_READY)."
             )
         elif pricing_stage == "INSISTING_REPEAT_ASK":
             pricing_guidance = (
                 "PRICING STAGE = INSISTING_REPEAT_ASK (Prospect asked/insisted on price before and is pushing again):\n"
-                "- Judge their tone cleanly from THREAD HISTORY and share our flexible baseline: $497 one-time setup + $99/month per dispatch line, no long-term lock-in.\n"
+                "- Judge their tone cleanly from THREAD HISTORY and share our flexible baseline honestly: $497 one-time setup + $99/month per dispatch line, no long-term lock-in.\n"
                 "- Explicitly mention that pricing is flexible and negotiable based on their dispatch needs and truck volume.\n"
-                "- Still keep it helpful and zero-pressure without stuffing {cal_link} unless intent is MEETING_READY."
+                "- Keep it calm, warm, and zero-pressure without stuffing calendar links unless intent is MEETING_READY."
             )
         else:
             pricing_guidance = (
                 "PRICING STAGE = NOT_ASKED:\n"
-                "- Prospect did NOT ask about cost. NEVER mention money, fees, setup cost, or pricing at all unless intent is ASYNC_DEAL_READY (ready to buy over email now, baseline $497 one-time setup + $99/mo negotiable)."
+                "- Prospect did NOT ask about cost. NEVER mention money, fees, setup cost, or pricing at all unless intent is ASYNC_DEAL_READY."
             )
 
         already_done_str = ", ".join(sorted(prior_actions_taken)) if prior_actions_taken else "None yet"
 
-        prompt = f"""
-You are writing a personal plain-text reply as Ansh, a practical software builder speaking directly with a US water damage restoration business owner.
+        timing_notes = []
+        if had_subsequent_followup:
+            timing_notes.append(
+                "IMPORTANT HUMAN HONESTY NOTE: An automated follow-up accidentally went out after the prospect had already replied. "
+                "For any active reply (QUESTION, OBJECTION, ACKNOWLEDGEMENT, MEETING_READY, ASYNC_DEAL_READY), open briefly with a warm human apology for the overlap/late reply (e.g., 'Sorry for the slow reply—and my bad if an automated follow-up hit your inbox after you wrote back.')."
+            )
+        elif reply_age_hours >= 24.0:
+            days_late = max(1, int(round(reply_age_hours / 24.0)))
+            timing_notes.append(
+                f"IMPORTANT HUMAN HONESTY NOTE: This email arrived ~{days_late} day(s) ago. "
+                "Open briefly with a natural, casual apology for the delay (e.g., 'Sorry for the delayed reply—just seeing your note now.') when sending an active reply."
+            )
+        timing_block = ("\n" + "\n".join(timing_notes) + "\n") if timing_notes else ""
 
-OUR SERVICE / OFFER:
+        sender_contact_block = (
+            f"VERIFIED SENDER CONTACT INFO (Use ONLY when prospect asks for contact details or intent is MEETING_READY; NEVER invent a phone number!):\n"
+            f"- Name: Ansh\n"
+            f"- Direct Email: {inbox_email or 'this Gmail address'}\n"
+            f"- Optional Calendar Link: {cal_link}\n"
+            f"- Phone Number: None configured—if they ask for contact details or a phone call, share your email + calendar link cleanly and invite them to reply with their best number if they'd rather you call them.\n"
+        )
+
+        prompt = f"""
+You are writing a personal, genuinely kind plain-text email reply as Ansh—a decent, thoughtful human founder speaking 1-on-1 with a local business owner or team member.
+Think and care like a really good person: listen closely to what they actually wrote, respect their time and boundaries completely, never talk over them, never force a sales pitch where it isn't wanted, and never invent facts.
+
+OUR SERVICE / OFFER (Only mention naturally if relevant—never push on declines!):
 {safe_offer}
 
-EXACT PRODUCT FACTS (never invent features):
-- Runs quietly behind your existing business phone number (zero new numbers for homeowners, zero new apps for your crew).
-- When a call goes unanswered after hours or while crews are busy, it sends one short natural text in ~15 seconds so the caller replies with their address and a damage photo, forwarding straight to your on-call phone or email.
-- Setup takes ~48 hours on our side around your existing call forwarding.
+EXACT PRODUCT FACTS (never invent stats or features):
+- Sits quietly behind their existing business phone number (no new numbers for callers, no new apps for crews).
+- If a call goes unanswered, it texts the homeowner shortly after so they can reply with their address and a photo, going straight to the team's phone or email.
+- Setup takes ~48 hours around their existing call forwarding.
 
 {pricing_guidance}
+{timing_block}
+{sender_contact_block}
 
-{f"AE OBJECTION COUNTER-PLAYBOOK:\n{objection_playbook}\n\n" if objection_playbook else ""}{f"ADAPTED LEARNINGS FROM PAST REPLIES:\n{brain_heuristics}\n" if brain_heuristics else ""}THREAD HISTORY (PRIOR MESSAGES FOR THIS LEAD):
+{f"RESPECTFUL CONTEXT GUIDANCE:\n{objection_playbook}\n\n" if objection_playbook else ""}{f"LEARNINGS FROM PAST REPLIES:\n{brain_heuristics}\n" if brain_heuristics else ""}THREAD HISTORY (PRIOR MESSAGES FOR THIS LEAD):
 {thread_context}
 RESOURCES ALREADY SENT PREVIOUSLY TO THIS LEAD (Do NOT repeat these): {already_done_str}
 
 PROSPECT:
 - Company: {lead.get('company_name')}
+- Replying From: {target_reply_email}
 - Website: {lead.get('website')}
 - Location: {lead.get('location', 'USA')}
 
-INCOMING PROSPECT REPLY (CURRENT MESSAGE):
-"{reply_text}"
-
-CALENDAR BOOKING LINK (ONLY include when intent is MEETING_READY):
-{cal_link}
+INCOMING PROSPECT MESSAGE (READ CAREFULLY—RESPOND TO WHAT THEY ACTUALLY SAID):
+"{fresh_reply}"
 {stripe_note}
 
 AUTONOMOUS RESOURCES & SMALL TASKS YOU CAN EXECUTE BEFORE REPLYING:
-Choose up to 2 from this exact list ONLY when executing them removes friction or helps convert the prospect to a 15-min meeting:
-- "ATTACH_DEMO_VIDEO": Shares our short 25-second real walkthrough clip showing the missed call -> 15s SMS -> homeowner photo -> tap-to-call tech alert flow. (DO when they ask to "see it", ask for a demo/video, or are skeptical how homeowners experience it.)
-- "BUILD_CUSTOM_INTAKE_MOCKUP": Generates an interactive HTML 1-tap photo intake preview customized with {lead.get('company_name')}'s own name, city, and dispatch details. (DO when they want an example for their shop, ask what homeowners see, or need visual proof to get on a call.)
-- "RUN_SITE_INTAKE_AUDIT": Inspects {lead.get('website') or 'their site'} live right now for after-hours/mobile intake friction and generates a factual workflow check. (DO ONLY when they ask how it fits their website, claim their current site/form handles everything, or ask you to look at their page.)
-- "CREATE_ONEPAGER_WORKFLOW_BRIEF": Generates a clean, partner-forwardable 1-page written overview of the 48-hour setup. (DO when they ask for info to review or share with a business partner/ops manager.)
-- "NONE": Pure text conversation is best. (DO for simple factual questions, OOO, UNSUBSCRIBE, or straightforward "send me your calendar link" MEETING_READY replies.)
+Choose up to 2 from this exact list ONLY when genuinely helpful and welcome (NEVER on declines, wrong company, simple polite answers, OOO, or UNSUBSCRIBE):
+- "ATTACH_DEMO_VIDEO": Shares our short 25-second walkthrough clip ONLY if they explicitly asked to "see how it works" or asked for a video/demo.
+- "BUILD_CUSTOM_INTAKE_MOCKUP": Generates an interactive mobile preview ONLY when they explicitly asked for an example or demo for their shop.
+- "RUN_SITE_INTAKE_AUDIT": Inspects their site ONLY when they asked you to check their website/form.
+- "CREATE_ONEPAGER_WORKFLOW_BRIEF": Generates a 1-page written overview ONLY when they explicitly asked for written info/details to review or share.
+- "NONE": Pure human conversation (Best 90% of the time!).
 
-WHAT NOT TO DO (STRICT RULES):
-1. NEVER promise an attachment, audit, or video in the text unless you put that action in "chosen_actions" (if needed, the system runs the task first and gives you verified notes before sending).
-2. NEVER pick tasks from RESOURCES ALREADY SENT PREVIOUSLY.
-3. NEVER attach resources on UNSUBSCRIBE, OUT_OF_OFFICE, or uninterested rejections.
-4. NEVER paste {cal_link} unless intent is MEETING_READY! Guide interested prospects naturally toward a brief 15-min walk-through once they've seen what they asked for, without being pushy.
-5. SENDER IDENTITY & SIGN-OFF RULES:
-   - Do NOT include canned sign-offs like 'Warm regards, Ansh', 'Best, Ansh', or '- Ansh'. Our accounts belong to different domain inboxes; ending cleanly without a signature is best.
-   - However, if the prospect explicitly asks for your name or who they are speaking with (e.g., 'Who is this?', 'What is your name?'), naturally identify yourself: "I'm Ansh with the intake team" in your reply body.
-6. SEAMLESS DISCOVERY BRIDGE (AARON SHEPHERD 4,000-CALL FRAMEWORK):
-   - When a prospect replies affirmatively to our low-friction offer (e.g., 'Yes', 'Sure', 'What is this?', 'Tell me more', 'Interested'), NEVER do a bait-and-switch.
-   - Explain in 2 plain sentences how missed callers get one quick text from the shop's own line without changing anything for the crew.
-   - Offer to trigger a quick test text to their phone or walk through it in 10 minutes, and share the calendar link only if they want a call.
+HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
+1. "UNSUBSCRIBE": They asked to stop, remove them, said "no thanks" / "not interested", sounded irritated, called it spam/automated AI, or already told us no before -> chosen_actions=["NONE"], recommended_response="". Never argue or send a last word.
+2. "WRONG_PERSON": They said wrong company, wrong number, "didn't do a job on Riverside St", or we don't do that work -> chosen_actions=["NONE"]. If polite, write ONE warm 1-sentence apology with ZERO sales pitch and ZERO question mark (e.g., "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."). If annoyed/hostile, leave recommended_response="".
+3. "POLITE_DECLINE": They clearly let us know they already have live 24/7 phone coverage, are happy with their setup, or don't need help right now -> chosen_actions=["NONE"]. Respect them immediately! Do NOT challenge their process, do NOT say "just curious about tiny friction points", and do NOT ask a follow-up sales question. Write 1 brief, warm, kind closing sentence wishing them well with ZERO question marks and ZERO product pitch (or "" if terse).
+4. "ACKNOWLEDGEMENT": They kindly answered our earlier workflow question simply to help ("The caller usually gives us cross streets and techs take photos", "We text on our iPhone, hope this helps") without asking for a demo/pitch -> Thank them warmly in 1-2 natural sentences WITHOUT parroting their words back verbatim and WITHOUT stiff phrasing like "that helps me understand your current workflow" or "streamline". React casually like a real peer (e.g., glad that works smoothly for them), share in 1 honest, zero-pressure sentence why you asked ("I asked because I'm building a simple missed-call text helper for flood crews so homeowners can send their address and a photo when nobody can grab the phone."), and leave the door open nicely with zero push for a call.
+5. "QUESTION" / "OBJECTION": Genuine open curiosity, or asking how something works -> Answer directly and warmly in 2-3 clear human sentences matching their tone. Never use canned scripts.
+6. "MEETING_READY": Asked for contact details, asked to talk, or asked for a link -> Reply warmly as Ansh, share ONLY verified contact info (`{inbox_email}` and optional `{cal_link}`, NEVER an invented phone number!), invite them to share their number if they'd prefer a quick call, and don't double down on any stale "Riverside St." claim if mentioned.
+7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, helpful setup details + baseline pricing/checkout link.
+8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
-TASK:
-1. Classify intent: "ASYNC_DEAL_READY", "MEETING_READY", "QUESTION", "OBJECTION", "OUT_OF_OFFICE", or "UNSUBSCRIBE".
-2. Set "is_hot_lead" (True if ASYNC_DEAL_READY, MEETING_READY, strong curiosity, or resource request).
-3. Select "chosen_actions": list of action names from above (or ["NONE"]).
-4. Draft "recommended_response" in 2-4 crisp human sentences (max 70 words unless multi-part technical question; "" for OUT_OF_OFFICE). Write naturally like a real founder typing in Gmail — NEVER sound like an AI assistant or use canned phrasing ("I hear you—", "intake log", "capture flow", "before they dial the next company on Google", or excessive em-dashes). Remember:
-   - Strict PRICING STAGE rules above (zero dollar figures on FIRST_TIME_ASK / NOT_ASKED!).
-   - Do not repeat features already explained in THREAD HISTORY.
-   - Do NOT append '- Ansh' or formal sign-offs.
-   - If they specifically asked for your name, mention "I'm Ansh with the intake team".
-   - If you requested tasks in "chosen_actions", keep this initial draft clean; if tasks produce live findings/files, you will refine the draft with exact verified details right after they run.
+STRICT VOICE RULES:
+- Match their warmth, length, and energy. If they wrote 1 friendly line, write 1-3 short plain lines—never a wall of sales copy.
+- BANNED AI CLICHES: Never write "I hear you—", "solid approach", "effective approach", "tiny friction point", "smooth out", "capture flow", "intake log", "current workflow", "helps me understand", "before they dial the next", "15-second SMS", "I'd love to", "delighted", "streamline", "anything else you'd like to discuss", "Growth Partner", placeholders like "[Name]", "$X", semicolons, or excessive em-dashes.
+- Never repeat features already stated in THREAD HISTORY.
+- Sign-off rule: If they addressed Ansh by name, signed their name, or asked for contact info, a simple casual sign-off like "Thanks,\nAnsh" or "- Ansh" is natural. Otherwise no formal signature needed (NEVER "Warm regards", "Best regards", "Sincerely", or "Growth Partner").
 
 Return a JSON object with keys:
 "intent", "is_hot_lead", "chosen_actions", "recommended_response", "reasoning"
 """
 
-        system_prompt = "You are an autonomous, helpful B2B GTM closer. Decide which small task (if any) will earn trust and guide the prospect to a 15-min meeting, enforce strict no-first-ask pricing rules, and never shove calendar links uninvited."
+        system_prompt = (
+            "You are writing as Ansh: a thoughtful, respectful, genuinely kind human founder replying 1-on-1. "
+            "Prioritize empathy, honesty, and zero pressure over forcing sales meetings. Never sound automated or pushy."
+        )
 
-        # Deterministic Pre-LLM Opt-Out Shield: never send AI/fallback replies to 'stop' / 'unsubscribe'
+        # Deterministic Pre-LLM Opt-Out / Wrong-Recipient / Polite-Decline Guards
         if is_explicit_opt_out(reply_text):
             analysis = {
                 "intent": "UNSUBSCRIBE",
                 "is_hot_lead": False,
                 "chosen_actions": ["NONE"],
                 "recommended_response": "",
-                "reasoning": "Deterministic opt-out phrase detected in prospect reply.",
+                "reasoning": "Deterministic opt-out or boundary phrase detected in prospect reply.",
+            }
+        elif is_wrong_recipient_reply(reply_text):
+            analysis = {
+                "intent": "WRONG_PERSON",
+                "is_hot_lead": False,
+                "chosen_actions": ["NONE"],
+                "recommended_response": (
+                    "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."
+                ) if prior_lead_status not in ("unsubscribed", "not_interested") else "",
+                "reasoning": "Prospect noted wrong company/recipient; closing graciously with zero pitch.",
+            }
+        elif is_polite_decline_reply(reply_text):
+            analysis = {
+                "intent": "POLITE_DECLINE",
+                "is_hot_lead": False,
+                "chosen_actions": ["NONE"],
+                "recommended_response": "" if prior_lead_status in ("unsubscribed", "not_interested") else (
+                    "Appreciate you letting me know—having real people handle your phones cleanly is hard to beat. Wishing your crew a smooth week ahead."
+                ),
+                "reasoning": "Prospect clearly stated they are already set/happy; closing warmly without pushing.",
             }
         else:
             analysis = await llm.generate_json(prompt, system_prompt)
@@ -305,14 +446,23 @@ Return a JSON object with keys:
             }
         else:
             intent = str(analysis.get("intent", "QUESTION")).upper()
-            is_hot = bool(analysis.get("is_hot_lead", False)) or intent in ("MEETING_READY", "ASYNC_DEAL_READY")
+            if intent not in {
+                "ASYNC_DEAL_READY", "MEETING_READY", "QUESTION", "OBJECTION",
+                "ACKNOWLEDGEMENT", "POLITE_DECLINE", "WRONG_PERSON",
+                "OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW",
+            }:
+                intent = "QUESTION"
+            # If lead was already closed/not_interested and didn't reopen with warm intent, do not keep messaging
+            if prior_lead_status == "not_interested" and intent in ("POLITE_DECLINE", "WRONG_PERSON", "ACKNOWLEDGEMENT"):
+                intent = "UNSUBSCRIBE"
+            is_hot = bool(analysis.get("is_hot_lead", False)) or intent in ("MEETING_READY", "ASYNC_DEAL_READY", "NEEDS_HUMAN_REVIEW")
 
         raw_actions = analysis.get("chosen_actions") or []
         if isinstance(raw_actions, str):
             raw_actions = [raw_actions]
 
         # Enforce hard safety & deduplication rules on actions
-        if intent in ("UNSUBSCRIBE", "OUT_OF_OFFICE"):
+        if intent in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
             valid_actions: List[str] = []
         else:
             valid_actions = []
@@ -340,66 +490,90 @@ Return a JSON object with keys:
             action_notes = act_res.get("notes", [])
             attachments = act_res.get("attachments", [])
 
-        response_draft = analysis.get("recommended_response")
+        response_draft = str(analysis.get("recommended_response") or "").strip()
 
         # Grounded second-pass rewrite ONLY when small tasks ran (so email accurately cites live findings & exact attachments)
         if executed_actions or action_notes:
             notes_block = "\n".join(f"- {n}" for n in action_notes)
             compose_prompt = f"""
-You just executed small helpful tasks for this prospect before replying. Now write the final plain-text email response to send in the exact Gmail thread.
+You just prepared a helpful resource for this person before replying. Write the final plain-text email response to send in the exact Gmail thread.
 
 PROSPECT: {lead.get('company_name')} ({lead.get('location', 'USA')})
 INTENT: {intent}
-INCOMING REPLY: "{reply_text}"
+INCOMING REPLY: "{fresh_reply}"
 THREAD HISTORY:
 {thread_context}
-
-VERIFIED COMPLETED ACTIONS & RESULTS (Quote ONLY facts/links/attachments below—NEVER invent anything else):
+{timing_block}
+VERIFIED COMPLETED RESOURCES (Quote ONLY facts/links/attachments below—NEVER invent anything else):
 {notes_block}
 
 {pricing_guidance}
-CALENDAR LINK (ONLY include if intent == MEETING_READY): {cal_link}
+{sender_contact_block}
 
 RULES:
-- Answer concisely in plain founder voice (2-4 sentences, max 70 words unless answering detailed technical questions). NEVER use "I hear you—", "intake log", "capture flow", or semicolons.
-- If and only if the prospect explicitly asks for your name or who they are speaking with (e.g. 'Who is this?', 'What is your name?'), naturally mention you are Ansh with the intake team.
-- Do NOT add sign-offs like 'Warm regards, Ansh', 'Best, Ansh', or '- Ansh'. End naturally on your thought or conversational question.
-- Reference the verified resources/findings naturally and bridge smoothly toward a brief 15-min call once they've reviewed it (ONLY paste {cal_link} if intent is MEETING_READY).
+- Write 2-3 warm, grounded sentences (never robotic, zero clichés like "I hear you—" or "capture flow", no semicolons).
+- NEVER invent stats or phone numbers.
+- Reference the resource naturally and stay low-pressure (ONLY paste {cal_link} if intent == MEETING_READY).
 - Enforce PRICING STAGE strictly (write ZERO dollar figures on FIRST_TIME_ASK or NOT_ASKED unless ASYNC_DEAL_READY).
-- NEVER re-explain features already stated in THREAD HISTORY.
+- End naturally (casual "- Ansh" only if they greeted Ansh / asked for details; never "Warm regards" / "Growth Partner").
 
 Return JSON: {{"recommended_response": string}}
 """
             try:
                 composed = await llm.generate_json(compose_prompt, system_prompt)
                 if isinstance(composed, dict) and composed.get("recommended_response"):
-                    response_draft = composed["recommended_response"]
+                    response_draft = str(composed["recommended_response"]).strip()
             except Exception as e:
-                print(f"[ReplyAgent] Grounded compose fallback: {e}")
+                print(f"[ReplyAgent] Grounded compose notice: {e}")
 
-        pricing_fallback_para = (
-            "Pricing depends on your dispatch lines and call volume—happy to walk through exact numbers together on a quick call once I know how you route overflow.\n\n"
-            if pricing_stage == "FIRST_TIME_ASK"
-            else ""
-        )
-        fallback_draft = (
-            f"Thanks for writing back. It sits quietly behind your existing business number so when an emergency call goes unanswered, "
-            f"the homeowner gets one short text to share their address and a quick photo straight to your cell.\n\n"
-            f"{pricing_fallback_para}"
-            f"How are calls routed when nobody can pick up right away?"
-        )
+        # Zero canned fallback copy: enforce non-price rule by clean rewrite or safe NEEDS_HUMAN_REVIEW hold
         if intent in ("OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW"):
             response_draft = ""
-        elif not response_draft:
-            response_draft = fallback_draft
         elif (
-            pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED")
-            and intent in ("QUESTION", "OBJECTION")
-            and ("$497" in response_draft or "$99" in response_draft)
+            response_draft
+            and pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED")
+            and intent in ("QUESTION", "OBJECTION", "ACKNOWLEDGEMENT")
+            and "$" in response_draft
         ):
-            response_draft = fallback_draft
+            try:
+                re_res = await llm.generate_json(
+                    f'Rewrite this reply warmly with ZERO dollar signs ($), dollar figures, or placeholders like $X/$Y:\n"{response_draft}"\nReturn JSON: {{"recommended_response": string}}',
+                    "Remove all dollar figures and symbols cleanly while keeping the reply warm and natural.",
+                )
+                rewritten = str((re_res or {}).get("recommended_response") or "").strip()
+                if rewritten and "$" not in rewritten:
+                    response_draft = rewritten
+                else:
+                    intent = "NEEDS_HUMAN_REVIEW"
+                    is_hot = True
+                    response_draft = ""
+                    attachments = []
+            except Exception:
+                intent = "NEEDS_HUMAN_REVIEW"
+                is_hot = True
+                response_draft = ""
+                attachments = []
 
-        if response_draft and intent not in ("OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW"):
+        # Strict zero-pitch / zero-interrogation enforcement for graceful closes
+        if intent in ("POLITE_DECLINE", "WRONG_PERSON") and response_draft:
+            draft_low = response_draft.lower()
+            has_pushy_pitch = (
+                "?" in response_draft
+                or "calendly" in draft_low
+                or "$" in response_draft
+                or any(tok in draft_low for tok in ("15-min", "15 min", "quick call", "demo", "video", "48 hour", "48-hour", "friction"))
+            )
+            if has_pushy_pitch or len(response_draft.split()) > 35:
+                response_draft = (
+                    "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."
+                    if intent == "WRONG_PERSON"
+                    else "Appreciate you letting me know—respect how cleanly your team handles calls. Wishing you a great week ahead."
+                )
+
+        def _polish_draft(raw_text: str) -> str:
+            txt = str(raw_text or "").strip()
+            if not txt:
+                return ""
             raw_dm = (lead.get("decision_maker") or "").strip()
             dm_first = ""
             if raw_dm and raw_dm.lower() not in ("owner", "team", "owner / dispatch", "dispatch", "manager", "unknown"):
@@ -412,54 +586,84 @@ Return JSON: {{"recommended_response": string}}
                 r"\[Name\]",
                 r"\{name\}",
             ):
-                response_draft = re.sub(pat, greeting_name, response_draft, flags=re.IGNORECASE)
-            response_draft = re.sub(
+                txt = re.sub(pat, greeting_name, txt, flags=re.IGNORECASE)
+            txt = re.sub(
                 r"\[Company(?: Name)?\]|\{company(?:_name)?\}",
                 lead.get("company_name") or "your team",
-                response_draft,
+                txt,
                 flags=re.IGNORECASE,
             )
-            response_draft = re.sub(
+            txt = re.sub(
                 r"\[Your Name\]|\{sender_name\}",
-                "",
-                response_draft,
+                "Ansh",
+                txt,
                 flags=re.IGNORECASE,
             )
-            # Remove any trailing sign-offs to keep cross-domain email consistency
-            response_draft = re.sub(
-                r'(?i)\n*(warm\s+regards|best\s+regards|best|sincerely|cheers|thanks)[\s,]*(-?\s*ansh)?\s*$',
-                '',
-                response_draft
+            txt = re.sub(
+                r"(?im)\n*(?:warm\s+regards|best\s+regards|kind\s+regards|best|sincerely|respectfully)[\s,]*(?:\r?\n)*(?:-?\s*(?:ansh|growth partner))?\s*$",
+                "",
+                txt,
             ).strip()
-            response_draft = re.sub(r'(?i)\n*-\s*ansh\s*$', '', response_draft).strip()
+            txt = re.sub(r"(?im)\n*(?:-\s*)?growth\s+partner\s*$", "", txt).strip()
+            return txt
 
-            # Common-Sense Pre-Send Critic Gate: catches tone-deaf, repetitive, or nonsensical replies before sending
-            if response_draft:
+        # Pre-send Human Kindness & Quality Critic Gate (polish both before and after!)
+        if response_draft and intent not in ("OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW"):
+            response_draft = _polish_draft(response_draft)
+            if response_draft and intent not in ("POLITE_DECLINE", "WRONG_PERSON"):
                 try:
                     critic_prompt = (
-                        f"PROSPECT'S LAST MESSAGE:\n\"{_extract_fresh_reply_text(reply_text)[:500]}\"\n\n"
-                        f"OUR PROPOSED REPLY:\n\"{response_draft[:700]}\"\n\n"
-                        "Put yourself in the prospect's shoes with sharp human common sense.\n"
-                        "Should we send this reply? Set send_ok=false if the prospect seems annoyed, uninterested, confused, "
-                        "told us to stop, or if our reply ignores what they actually said or sounds robotic/repetitive.\n"
-                        'Return ONLY JSON: {"send_ok": true/false, "reason": "short reason", "better_reply": "optional improved text or empty"}'
+                        f"PROSPECT'S MESSAGE:\n\"{fresh_reply[:600]}\"\n\n"
+                        f"DETECTED INTENT: {intent}\n"
+                        f"PRICING STAGE: {pricing_stage}\n"
+                        f"DELAY / FOLLOW-UP OVERLAP: age_hours={round(reply_age_hours, 1)}, overlap_followup={had_subsequent_followup}\n\n"
+                        f"OUR PROPOSED REPLY:\n\"{response_draft[:800]}\"\n\n"
+                        "Judge this strictly as a kind, grounded human being.\n"
+                        "Set send_ok=false if ANY of these apply:\n"
+                        "1. The prospect seems annoyed, uninterested, declining, calling us automated AI, or asking us to stop.\n"
+                        "2. Our reply ignores what they actually said, parrots their sentence back robotically, sounds pushy/interrogating, or uses AI clichés ('I hear you—', 'tiny friction point', 'solid approach', 'effective approach', 'streamline', 'current workflow', 'helps me understand').\n"
+                        "3. Our reply invents a fake phone number, fake percentage stat, placeholders like [Name], or continues claiming a specific job like 'Riverside St.'.\n"
+                        "4. PRICING STAGE is FIRST_TIME_ASK or NOT_ASKED and our reply writes ANY '$' symbol or price estimate ($X to $Y, $497, $99). Note: on FIRST_TIME_ASK, NOT quoting numbers and offering to discuss exact pricing based on their setup IS intentional and GOOD—do NOT ask to add numbers.\n"
+                        "5. If overlap_followup is true or age_hours >= 24, our reply pretends it's an instant reply without briefly acknowledging the delay.\n"
+                        'Return ONLY JSON: {"send_ok": true/false, "reason": "short reason", "better_reply": "optional natural warm replacement (NO brackets like [Name], NO $ figures on FIRST_TIME_ASK) or empty"}'
                     )
                     critic = await llm.generate_json(
                         critic_prompt,
-                        "You are a strict human communications director. Never let a tone-deaf or annoying email be sent.",
+                        "You are a thoughtful, high-EQ human editor. Never let a pushy, dishonest, templated, or tone-deaf email be sent.",
                     )
-                    if isinstance(critic, dict) and "send_ok" in critic:
-                        if not critic.get("send_ok"):
-                            better = str(critic.get("better_reply") or "").strip()
-                            if better and len(better.split()) >= 8 and not is_explicit_opt_out(reply_text):
-                                response_draft = better
-                            else:
-                                print(f"[ReplyAgent] 🧠 Common-Sense Gate blocked reply: {critic.get('reason')}")
-                                intent = "NEEDS_HUMAN_REVIEW"
-                                response_draft = ""
-                                attachments = []
+                    if isinstance(critic, dict) and "send_ok" in critic and not critic.get("send_ok"):
+                        better = _polish_draft(str(critic.get("better_reply") or ""))
+                        bad_ai = any(c in better.lower() for c in AI_CLICHE_PATTERNS)
+                        bad_price = (
+                            pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED")
+                            and intent != "ASYNC_DEAL_READY"
+                            and "$" in better
+                        )
+                        bad_placeholder = bool(re.search(r"\[[^\]]+\]", better))
+                        if better and len(better.split()) >= 6 and not bad_ai and not bad_price and not bad_placeholder and not is_explicit_opt_out(reply_text):
+                            response_draft = better
+                        else:
+                            print(f"[ReplyAgent] 🧠 Human Critic Gate held reply: {critic.get('reason')}")
+                            intent = "NEEDS_HUMAN_REVIEW"
+                            is_hot = True
+                            response_draft = ""
+                            attachments = []
                 except Exception:
                     pass
+            if response_draft and (
+                any(c in response_draft.lower() for c in AI_CLICHE_PATTERNS)
+                or bool(re.search(r"\[[^\]]+\]", response_draft))
+                or (pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED") and intent != "ASYNC_DEAL_READY" and "$" in response_draft)
+            ):
+                print("[ReplyAgent] 🧠 Post-critic safety check held reply for human review.")
+                intent = "NEEDS_HUMAN_REVIEW"
+                is_hot = True
+                response_draft = ""
+                attachments = []
+
+        if not response_draft and intent not in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "NEEDS_HUMAN_REVIEW"):
+            intent = "NEEDS_HUMAN_REVIEW"
+            is_hot = True
 
         conn = get_connection()
         cursor = conn.cursor()
@@ -471,7 +675,12 @@ Return JSON: {{"recommended_response": string}}
             if intent == "UNSUBSCRIBE":
                 cursor.execute("UPDATE leads SET status = 'unsubscribed' WHERE id = ?", (lead_id,))
                 from database import add_to_suppression_list
-                add_to_suppression_list(lead.get("email", ""), reason="prospect_unsubscribed", conn=conn)
+                if lead.get("email"):
+                    add_to_suppression_list(lead.get("email", ""), reason="prospect_unsubscribed", conn=conn)
+                if target_reply_email and target_reply_email.lower() != (lead.get("email") or "").strip().lower():
+                    add_to_suppression_list(target_reply_email, reason="prospect_unsubscribed", conn=conn)
+            elif intent in ("POLITE_DECLINE", "WRONG_PERSON"):
+                cursor.execute("UPDATE leads SET status = 'not_interested' WHERE id = ?", (lead_id,))
             elif intent == "OUT_OF_OFFICE":
                 cursor.execute("UPDATE leads SET status = 'out_of_office' WHERE id = ?", (lead_id,))
             elif intent == "ASYNC_DEAL_READY":
@@ -482,12 +691,13 @@ Return JSON: {{"recommended_response": string}}
                 cursor.execute("UPDATE leads SET status = 'replied' WHERE id = ?", (lead_id,))
 
             action_str = ",".join(executed_actions) if executed_actions else "NONE"
+            stored_subject = reply_subject if (reply_subject or "").lower().startswith("re:") else (f"Re: {reply_subject}" if reply_subject else "Re: Reply Received")
 
             # Save incoming reply snippet, drafted response, and executed action telemetry
             cursor.execute("""
             INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status, reply_snippet, action_taken)
-            VALUES (?, 'email', 'Re: Reply Received', ?, 99, 'replied', ?, ?)
-            """, (lead_id, response_draft, reply_text, action_str))
+            VALUES (?, 'email', ?, ?, 99, 'replied', ?, ?)
+            """, (lead_id, stored_subject, response_draft, reply_text, action_str))
             outreach_row_id = cursor.lastrowid
 
             conn.commit()
@@ -499,7 +709,7 @@ Return JSON: {{"recommended_response": string}}
                 ae_deal_room.ensure_pre_call_deal_brief(
                     lead=lead,
                     intent=intent,
-                    reply_text=reply_text,
+                    reply_text=fresh_reply,
                     thread_context=thread_context,
                     actions_taken=executed_actions,
                 )
@@ -507,35 +717,37 @@ Return JSON: {{"recommended_response": string}}
                 print(f"[ReplyAgent] AE Deal Brief notice: {deal_err}")
 
         conv_summary = ""
-        if is_hot and (intent in ("MEETING_READY", "ASYNC_DEAL_READY") or len(thread_lines) >= 2):
+        if is_hot or intent in ("MEETING_READY", "ASYNC_DEAL_READY", "QUESTION", "OBJECTION", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
             summary_steps = list(thread_lines[-6:])
             act_note = f" | Actions: {', '.join(executed_actions)}" if executed_actions else ""
-            summary_steps.append(f"- Latest Prospect ({intent}): {(reply_text or '').strip()[:220]}")
-            summary_steps.append(f"- Final Response{act_note}: {(response_draft or '').strip()[:220]}")
+            summary_steps.append(f"- Latest Prospect ({intent} from {target_reply_email}): {fresh_reply[:240]}")
+            if response_draft:
+                summary_steps.append(f"- Final Response{act_note}: {response_draft[:240]}")
             conv_summary = "\n".join(summary_steps)
 
         should_auto_send = bool(
             getattr(settings, "AUTO_REPLY_ENABLED", True)
             and response_draft
-            and intent not in ("UNSUBSCRIBE", "OUT_OF_OFFICE")
+            and intent not in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "NEEDS_HUMAN_REVIEW")
         )
+        should_notify = intent not in ("OUT_OF_OFFICE", "UNSUBSCRIBE")
 
         # Autonomous Auto-Reply Dispatch first, then Telegram alert confirming sent status (Zero Permission Needed)
         if should_auto_send:
             alert_ctx = None
-            if is_hot:
+            if should_notify:
                 alert_ctx = {
                     "company_name": lead.get("company_name", "Prospective Client"),
-                    "prospect_email": lead.get("email", ""),
+                    "prospect_email": target_reply_email or lead.get("email", ""),
                     "intent": intent,
-                    "prospect_reply": reply_text,
+                    "prospect_reply": fresh_reply,
                     "recommended_reply": response_draft,
                     "website": lead.get("website", ""),
                     "inbox_email": inbox_email,
                     "lead_source": lead_source,
                     "conversation_summary": conv_summary,
                     "actions_taken": executed_actions,
-                    "dedup_key": message_id,
+                    "dedup_key": message_id or f"reply_{lead_id}_{hash(fresh_reply[:200])}",
                 }
             self._spawn_bg(
                 self._auto_dispatch_reply(
@@ -544,22 +756,26 @@ Return JSON: {{"recommended_response": string}}
                     attachments=attachments,
                     outreach_row_id=outreach_row_id,
                     hot_alert_ctx=alert_ctx,
+                    reply_to_email=target_reply_email,
+                    inbound_message_id=message_id,
+                    inbound_subject=reply_subject,
+                    receiving_inbox=inbox_email,
                 )
             )
-        elif is_hot:
+        elif should_notify and (is_hot or intent == "NEEDS_HUMAN_REVIEW"):
             from core.notifier import notifier
             self._spawn_bg(notifier.dispatch_hot_lead_alert(
                 company_name=lead.get("company_name", "Prospective Client"),
-                prospect_email=lead.get("email", ""),
+                prospect_email=target_reply_email or lead.get("email", ""),
                 intent=intent,
-                prospect_reply=reply_text,
+                prospect_reply=fresh_reply,
                 recommended_reply=response_draft,
                 website=lead.get("website", ""),
                 inbox_email=inbox_email,
                 lead_source=lead_source,
                 conversation_summary=conv_summary,
                 actions_taken=executed_actions,
-                dedup_key=message_id,
+                dedup_key=message_id or f"review_{lead_id}_{hash(fresh_reply[:200])}",
                 auto_replied=False,
             ))
 
@@ -567,6 +783,7 @@ Return JSON: {{"recommended_response": string}}
             "intent": intent,
             "is_hot_lead": is_hot,
             "inbox_email": inbox_email,
+            "reply_to_email": target_reply_email,
             "lead_source": lead_source,
             "executed_actions": executed_actions,
             "attachments": [a["filename"] for a in attachments],
@@ -576,30 +793,47 @@ Return JSON: {{"recommended_response": string}}
             "lead_email": lead.get("email")
         }
 
-    def _resolve_reply_thread_context(self, lead: Dict[str, Any]):
-        """Looks up the lead's latest sent outbound email so replies stay inside the exact Gmail thread."""
+    def _resolve_reply_thread_context(
+        self,
+        lead: Dict[str, Any],
+        inbound_message_id: str = "",
+        inbound_subject: str = "",
+        receiving_inbox: str = "",
+    ):
+        """Looks up exact thread subject, Message-ID, and sending account so replies land cleanly in the same Gmail thread."""
         account_id = lead.get("assigned_account_id")
         lead_id = lead.get("id")
-        orig_subject = None
-        orig_msg_id = None
+        orig_subject = (inbound_subject or "").strip() or None
+        orig_msg_id = (inbound_message_id or "").strip() or None
 
-        if lead_id is not None:
+        if receiving_inbox or lead_id is not None:
             conn = get_connection()
             cursor = conn.cursor()
-            cursor.execute("""
-                SELECT subject, message_id, account_id
-                FROM outreach
-                WHERE lead_id = ? AND status = 'sent' AND subject IS NOT NULL AND subject != ''
-                ORDER BY sequence_step DESC, sent_at DESC, id DESC
-                LIMIT 1
-            """, (lead_id,))
-            orig = cursor.fetchone()
-            conn.close()
-            if orig:
-                orig_subject = orig["subject"]
-                orig_msg_id = orig["message_id"]
-                if not account_id and orig["account_id"]:
-                    account_id = orig["account_id"]
+            try:
+                if receiving_inbox:
+                    acc_row = cursor.execute(
+                        "SELECT id FROM email_accounts WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1",
+                        (receiving_inbox,),
+                    ).fetchone()
+                    if acc_row:
+                        account_id = acc_row["id"]
+                if lead_id is not None:
+                    orig = cursor.execute("""
+                        SELECT subject, message_id, account_id
+                        FROM outreach
+                        WHERE lead_id = ? AND status = 'sent' AND subject IS NOT NULL AND subject != ''
+                        ORDER BY sequence_step DESC, sent_at DESC, id DESC
+                        LIMIT 1
+                    """, (lead_id,)).fetchone()
+                    if orig:
+                        if not orig_subject:
+                            orig_subject = orig["subject"]
+                        if not orig_msg_id:
+                            orig_msg_id = orig["message_id"]
+                        if not account_id and orig["account_id"]:
+                            account_id = orig["account_id"]
+            finally:
+                conn.close()
 
         if orig_subject:
             subject = orig_subject if orig_subject.lower().startswith("re:") else f"Re: {orig_subject}"
@@ -616,13 +850,22 @@ Return JSON: {{"recommended_response": string}}
         attachments: Optional[List[Dict[str, Any]]] = None,
         outreach_row_id: Optional[int] = None,
         hot_alert_ctx: Optional[Dict[str, Any]] = None,
+        reply_to_email: str = "",
+        inbound_message_id: str = "",
+        inbound_subject: str = "",
+        receiving_inbox: str = "",
     ):
         """Autonomously dispatches the drafted response + created resources via the exact Gmail thread, then notifies."""
         res: Dict[str, Any] = {"success": False, "error": "Unknown error"}
         try:
             from core.safe_mailer import safe_mailer
-            to_email = lead.get("email")
-            subject, orig_msg_id, account_id = self._resolve_reply_thread_context(lead)
+            to_email = (reply_to_email or lead.get("email") or "").strip()
+            subject, orig_msg_id, account_id = self._resolve_reply_thread_context(
+                lead,
+                inbound_message_id=inbound_message_id,
+                inbound_subject=inbound_subject,
+                receiving_inbox=receiving_inbox,
+            )
 
             # Brief human stagger (12s) before sending autonomously so it feels natural
             await asyncio.sleep(12)
@@ -653,7 +896,7 @@ Return JSON: {{"recommended_response": string}}
                     conn.close()
                 except Exception as db_err:
                     print(f"[ReplyAgent] Outreach telemetry update notice: {db_err}")
-            print(f"[ReplyAgent] 🚀 Autonomous reply dispatched to {to_email} (Account ID: {res.get('account_id') or account_id}, Attachments: {len(attachments or [])}, Result: {res.get('success')})")
+            print(f"[ReplyAgent] 🚀 Human reply dispatched to {to_email} (Account ID: {res.get('account_id') or account_id}, Attachments: {len(attachments or [])}, Result: {res.get('success')})")
         except Exception as e:
             res = {"success": False, "error": str(e)}
             print(f"[ReplyAgent] Auto-dispatch error: {e}")

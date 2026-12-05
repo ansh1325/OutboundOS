@@ -1,12 +1,24 @@
 import imaplib
 import email
+import re
 from email.header import decode_header
 import asyncio
 import time
-from datetime import datetime
-from typing import Dict, Any, List
-from database import get_connection, update_lead_status
+from datetime import datetime, timedelta
+from typing import Dict, Any, List, Optional, Tuple
+from database import get_connection
 from core.reply_agent import reply_agent
+
+FREEMAIL_DOMAINS = {
+    "gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "aol.com",
+    "icloud.com", "comcast.net", "att.net", "verizon.net", "sbcglobal.net",
+    "me.com", "live.com", "msn.com", "proton.me", "protonmail.com", "ymail.com",
+}
+
+AUTOMATED_SENDER_PREFIXES = (
+    "noreply@", "no-reply@", "donotreply@", "do-not-reply@",
+    "newsletter@", "notifications@", "billing@", "receipts@", "support@google",
+)
 
 class IMAPPoller:
     """
@@ -42,19 +54,151 @@ class IMAPPoller:
 
     def _extract_body(self, msg) -> str:
         body = ""
+        html_fallback = ""
         if msg.is_multipart():
             for part in msg.walk():
                 content_type = part.get_content_type()
-                content_disposition = str(part.get("Content-Disposition"))
-                if content_type == "text/plain" and "attachment" not in content_disposition:
+                content_disposition = str(part.get("Content-Disposition") or "")
+                if "attachment" in content_disposition:
+                    continue
+                if content_type == "text/plain":
                     payload = part.get_payload(decode=True)
                     if payload:
-                        body += payload.decode("utf-8", errors="ignore") + "\n"
+                        charset = part.get_content_charset() or "utf-8"
+                        body += payload.decode(charset, errors="replace") + "\n"
+                elif content_type == "text/html" and not html_fallback:
+                    payload = part.get_payload(decode=True)
+                    if payload:
+                        charset = part.get_content_charset() or "utf-8"
+                        html_fallback = payload.decode(charset, errors="replace")
         else:
             payload = msg.get_payload(decode=True)
             if payload:
-                body = payload.decode("utf-8", errors="ignore")
-        return body.strip()
+                charset = msg.get_content_charset() or "utf-8"
+                raw = payload.decode(charset, errors="replace")
+                if msg.get_content_type() == "text/html":
+                    html_fallback = raw
+                else:
+                    body = raw
+        clean_text = body.strip()
+        if not clean_text and html_fallback:
+            clean_text = re.sub(r"<style[^>]*>.*?</style>", " ", html_fallback, flags=re.IGNORECASE | re.DOTALL)
+            clean_text = re.sub(r"<br\s*/?>|</p>|</div>|</li>", "\n", clean_text, flags=re.IGNORECASE)
+            clean_text = re.sub(r"<[^>]+>", " ", clean_text)
+            clean_text = re.sub(r"[ \t]+", " ", clean_text).strip()
+        return clean_text
+
+    def _parse_sender_email(self, from_raw: str) -> str:
+        parsed_addr = (email.utils.parseaddr(from_raw)[1] or "").strip().lower()
+        if "@" not in parsed_addr:
+            match = re.search(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', from_raw or "")
+            parsed_addr = match.group(0).lower() if match else ""
+        return parsed_addr
+
+    def _load_match_index(self) -> Tuple[set, set, set, set]:
+        conn = get_connection()
+        cursor = conn.cursor()
+        try:
+            lead_emails = set()
+            lead_domains = set()
+            for row in cursor.execute("SELECT email FROM leads WHERE email IS NOT NULL").fetchall():
+                em = (row["email"] or "").strip().lower()
+                if "@" in em:
+                    lead_emails.add(em)
+                    dom = em.split("@", 1)[1]
+                    if dom not in FREEMAIL_DOMAINS:
+                        lead_domains.add(dom)
+
+            outreach_msgids = set()
+            for row in cursor.execute(
+                "SELECT message_id FROM outreach WHERE COALESCE(is_warmup, 0) = 0 AND message_id IS NOT NULL"
+            ).fetchall():
+                mid = (row["message_id"] or "").strip().lower()
+                if mid:
+                    outreach_msgids.add(mid)
+
+            processed_msgids = set()
+            for row in cursor.execute("SELECT message_id FROM processed_inbox_messages WHERE message_id IS NOT NULL").fetchall():
+                mid = (row["message_id"] or "").strip().lower()
+                if mid:
+                    processed_msgids.add(mid)
+            return lead_emails, lead_domains, outreach_msgids, processed_msgids
+        finally:
+            conn.close()
+
+    def _resolve_lead_for_inbound(
+        self,
+        cursor,
+        account_id: Optional[int],
+        from_email: str,
+        subject: str,
+        in_reply_to: str,
+        references: str = "",
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Resolves incoming email to the exact CRM lead:
+        1. In-Reply-To / References -> outreach.message_id (catches forwards & cross-domain colleague replies)
+        2. Exact lead email match (includes completed_no_reply / out_of_office / historical leads)
+        3. Corporate domain match (non-freemail) when thread/reply indicators exist
+        """
+        ref_tokens = []
+        if in_reply_to:
+            ref_tokens.append(in_reply_to.strip().lower())
+        if references:
+            for tok in references.split():
+                t = tok.strip().lower()
+                if t and t not in ref_tokens:
+                    ref_tokens.append(t)
+
+        for tok in ref_tokens:
+            row = cursor.execute(
+                """
+                SELECT l.id, l.company_name, l.email, l.status
+                FROM outreach o
+                JOIN leads l ON o.lead_id = l.id
+                WHERE COALESCE(o.is_warmup, 0) = 0 AND LOWER(TRIM(o.message_id)) = ?
+                ORDER BY o.id DESC LIMIT 1
+                """,
+                (tok,),
+            ).fetchone()
+            if row:
+                return dict(row)
+
+        clean_from = (from_email or "").strip().lower()
+        row = cursor.execute(
+            """
+            SELECT id, company_name, email, status
+            FROM leads
+            WHERE LOWER(TRIM(email)) = ?
+              AND status IN ('contacted', 'audited', 'discovered', 'replied', 'hot_deal_in_progress',
+                             'meeting_booked', 'completed_no_reply', 'out_of_office', 'not_interested', 'unsubscribed')
+            ORDER BY id DESC LIMIT 1
+            """,
+            (clean_from,),
+        ).fetchone()
+        if row:
+            return dict(row)
+
+        if "@" in clean_from and not clean_from.startswith(AUTOMATED_SENDER_PREFIXES):
+            dom = clean_from.split("@", 1)[1]
+            subj_low = (subject or "").strip().lower()
+            has_reply_cue = bool(ref_tokens) or subj_low.startswith(("re:", "automatic reply", "out of office", "limited email"))
+            if dom not in FREEMAIL_DOMAINS and has_reply_cue:
+                rows = cursor.execute(
+                    """
+                    SELECT id, company_name, email, status, assigned_account_id
+                    FROM leads
+                    WHERE LOWER(email) LIKE ?
+                      AND status IN ('contacted', 'replied', 'hot_deal_in_progress', 'meeting_booked',
+                                     'completed_no_reply', 'out_of_office', 'not_interested', 'unsubscribed')
+                    ORDER BY CASE WHEN assigned_account_id = ? THEN 0 ELSE 1 END, id DESC
+                    LIMIT 1
+                    """,
+                    (f"%@{dom}", account_id),
+                ).fetchone()
+                if rows:
+                    return dict(rows)
+        return None
 
     async def poll_account(self, account: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Checks a single email account's inbox for prospect replies."""
@@ -85,6 +229,10 @@ class IMAPPoller:
                         except Exception:
                             pass
 
+        lead_emails, lead_domains, outreach_msgids, processed_msgids = self._load_match_index()
+        since_str = (datetime.utcnow() - timedelta(days=7)).strftime("%d-%b-%Y")
+        acc_email_low = (account.get("email") or user or "").strip().lower()
+
         def sync_fetch():
             new_replies = []
             max_tries = 2
@@ -94,104 +242,159 @@ class IMAPPoller:
                     mail = imaplib.IMAP4_SSL(imap_host, 993, timeout=25)
                     mail.login(user, pwd)
 
-                    # 0. Spam Rescue for internal peer warmup emails ($0 P2P Warmup Deliverability Engine)
-                    inbox_selected = False
-                    try:
-                        res_spam = mail.select('"[Gmail]/Spam"')
-                        if res_spam[0] == "OK":
-                            st_s, s_msgs = mail.uid("search", None, "ALL")
-                            if st_s == "OK" and s_msgs[0]:
-                                from core.peer_warmup_engine import peer_warmup_engine
-                                for s_uid in s_msgs[0].split()[-10:]:
-                                    res_f, f_data = mail.uid("fetch", s_uid, "(BODY.PEEK[HEADER])")
-                                    if res_f == "OK" and f_data:
-                                        s_msg = email.message_from_bytes(f_data[0][1])
-                                        s_from = email.utils.parseaddr(s_msg.get("From", ""))[1].lower()
-                                        if peer_warmup_engine.is_peer_account(s_from):
-                                            mail.uid("COPY", s_uid, "INBOX")
-                                            mail.uid("STORE", s_uid, "+FLAGS", "(\\Deleted)")
-                                            print(f"[IMAP] 🚨 Rescued peer warmup email from {s_from} out of Spam into INBOX on {user}")
+                    from core.peer_warmup_engine import peer_warmup_engine
+
+                    def _collect_from_folder(folder_name: str, check_spam_only: bool = False):
+                        try:
+                            st_sel, _ = mail.select(f'"{folder_name}"' if "[" in folder_name else folder_name)
+                            if st_sel != "OK":
+                                return
+                        except Exception:
+                            return
+
+                        candidate_uids = []
+                        seen_uids = set()
+                        if check_spam_only:
+                            st_s, s_msgs = mail.uid("search", None, f'(SINCE "{since_str}")')
+                            if st_s == "OK" and s_msgs and s_msgs[0]:
+                                for u in s_msgs[0].split()[-25:]:
+                                    if u not in seen_uids:
+                                        seen_uids.add(u)
+                                        candidate_uids.append(u)
+                        else:
+                            for query_expr, tail_n in (
+                                ("UNSEEN", 60),
+                                (f'(SINCE "{since_str}")', 60),
+                                ('(FROM "mailer-daemon")', 10),
+                            ):
+                                try:
+                                    st_q, q_msgs = mail.uid("search", None, query_expr)
+                                    if st_q == "OK" and q_msgs and q_msgs[0]:
+                                        for u in q_msgs[0].split()[-tail_n:]:
+                                            if u not in seen_uids:
+                                                seen_uids.add(u)
+                                                candidate_uids.append(u)
+                                except Exception:
+                                    pass
+
+                        if not candidate_uids:
+                            return
+
+                        candidate_uids.sort(key=lambda u: int(u) if u.isdigit() else 0)
+                        # Batch header pre-filter keeps personal emails untouched and avoids downloading heavy newsletters
+                        uid_csv = b",".join(candidate_uids[-130:]).decode("ascii", errors="ignore")
+                        if not uid_csv:
+                            return
+                        st_h, hdr_data = mail.uid(
+                            "fetch",
+                            uid_csv,
+                            "(UID BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])",
+                        )
+                        if st_h != "OK" or not hdr_data:
+                            return
+
+                        uids_to_fetch = []
+                        rescued_spam = False
+                        for item in hdr_data:
+                            if not isinstance(item, tuple):
+                                continue
+                            meta = item[0].decode("utf-8", errors="ignore")
+                            m_uid = re.search(r"UID\s+(\d+)", meta)
+                            if not m_uid:
+                                continue
+                            uid_bytes = m_uid.group(1).encode("ascii")
+                            hdr_msg = email.message_from_bytes(item[1])
+                            from_raw = self._clean_header(hdr_msg.get("From", ""))
+                            from_addr = self._parse_sender_email(from_raw)
+                            if not from_addr or from_addr == acc_email_low:
+                                continue
+
+                            subject_raw = self._clean_header(hdr_msg.get("Subject", ""))
+                            msg_id = (hdr_msg.get("Message-ID") or "").strip() or f"<inbox_{account['id']}_{m_uid.group(1)}>"
+                            msg_id_low = msg_id.lower()
+
+                            if check_spam_only and peer_warmup_engine.is_peer_account(from_addr):
+                                try:
+                                    mail.uid("COPY", uid_bytes, "INBOX")
+                                    mail.uid("STORE", uid_bytes, "+FLAGS", "(\\Deleted)")
+                                    rescued_spam = True
+                                    print(f"[IMAP] 🚨 Rescued peer warmup email from {from_addr} out of Spam into INBOX on {user}")
+                                except Exception:
+                                    pass
+                                continue
+
+                            if msg_id_low in processed_msgids:
+                                continue
+
+                            in_rep = self._clean_header(hdr_msg.get("In-Reply-To", "")).lower()
+                            refs = self._clean_header(hdr_msg.get("References", "")).lower()
+                            subj_low = subject_raw.lower()
+
+                            is_peer = peer_warmup_engine.is_peer_account(from_addr)
+                            is_bounce = any(d in from_addr for d in ("mailer-daemon", "postmaster", "mail-daemon", "daemon")) or any(
+                                w in subj_low for w in ("delivery status notification", "undelivered", "returned to sender", "undeliverable")
+                            )
+                            ref_hit = (in_rep in outreach_msgids) or any(t in outreach_msgids for t in refs.split())
+                            dom = from_addr.split("@", 1)[1] if "@" in from_addr else ""
+                            lead_hit = (from_addr in lead_emails) or (
+                                dom not in FREEMAIL_DOMAINS
+                                and dom in lead_domains
+                                and not from_addr.startswith(AUTOMATED_SENDER_PREFIXES)
+                                and (bool(in_rep) or bool(refs) or subj_low.startswith(("re:", "automatic reply", "out of office", "limited email")))
+                            )
+
+                            if is_peer or is_bounce or ref_hit or lead_hit:
+                                uids_to_fetch.append((uid_bytes, is_peer, msg_id))
+
+                        if check_spam_only and rescued_spam:
+                            try:
                                 mail.expunge()
-                    except Exception:
-                        pass
+                            except Exception:
+                                pass
 
-                    # Safely select INBOX
-                    try:
-                        res_inbox = mail.select("INBOX")
-                        if res_inbox[0] == "OK":
-                            inbox_selected = True
-                    except Exception:
-                        inbox_selected = False
-
-                    if not inbox_selected:
-                        return []
-
-                    # Gather candidate UIDs: all UNSEEN + recent mailer-daemon notifications (even if previewed in browser)
-                    candidate_uids = []
-                    seen_uids = set()
-
-                    status, messages = mail.uid("search", None, "UNSEEN")
-                    if status == "OK" and messages[0]:
-                        for u in messages[0].split():
-                            if u not in seen_uids:
-                                seen_uids.add(u)
-                                candidate_uids.append(u)
-
-                    try:
-                        status_b, b_messages = mail.uid("search", None, '(FROM "mailer-daemon")')
-                        if status_b == "OK" and b_messages[0]:
-                            for u in b_messages[0].split()[-10:]:
-                                if u not in seen_uids:
-                                    seen_uids.add(u)
-                                    candidate_uids.append(u)
-                    except Exception:
-                        pass
-
-                    if not candidate_uids:
-                        return []
-
-                    for uid in candidate_uids[-25:]:
-                        # BODY.PEEK[] fetches email WITHOUT marking it as read, keeping personal emails untouched
-                        res, data = mail.uid("fetch", uid, "(BODY.PEEK[])")
-                        if res != "OK":
-                            continue
-                        for response_part in data:
-                            if isinstance(response_part, tuple):
+                        for uid_b, is_peer_msg, expected_msg_id in uids_to_fetch:
+                            res, data = mail.uid("fetch", uid_b, "(BODY.PEEK[])")
+                            if res != "OK" or not data:
+                                continue
+                            for response_part in data:
+                                if not isinstance(response_part, tuple):
+                                    continue
                                 msg = email.message_from_bytes(response_part[1])
-                                uid_str = uid.decode("utf-8", errors="ignore")
-                                msg_id = (msg.get("Message-ID") or "").strip() or f"<inbox_{account['id']}_{uid_str}>"
+                                uid_str = uid_b.decode("utf-8", errors="ignore")
+                                msg_id = (msg.get("Message-ID") or "").strip() or expected_msg_id or f"<inbox_{account['id']}_{uid_str}>"
                                 from_raw = self._clean_header(msg.get("From", ""))
+                                from_addr = self._parse_sender_email(from_raw)
+                                if not from_addr:
+                                    continue
                                 subject_raw = self._clean_header(msg.get("Subject", ""))
                                 in_reply_to = self._clean_header(msg.get("In-Reply-To", ""))
+                                references = self._clean_header(msg.get("References", ""))
+                                date_hdr = (msg.get("Date") or "").strip()
                                 body_text = self._extract_body(msg)
 
-                                import re
-                                parsed_addr = (email.utils.parseaddr(from_raw)[1] or "").strip().lower()
-                                if "@" not in parsed_addr:
-                                    match = re.search(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', from_raw)
-                                    parsed_addr = match.group(0).lower() if match else ""
-                                if parsed_addr:
-                                    from_addr = parsed_addr
-                                    flagged_inline = False
+                                flagged_inline = False
+                                if not check_spam_only and is_peer_msg:
+                                    try:
+                                        mail.uid("store", uid_b, "+FLAGS", "(\\Seen \\Flagged)")
+                                        flagged_inline = True
+                                    except Exception:
+                                        pass
 
-                                    # Instant in-line Starring & Read status for peer warmup emails on open IMAP socket
-                                    from core.peer_warmup_engine import peer_warmup_engine
-                                    if peer_warmup_engine.is_peer_account(from_addr):
-                                        try:
-                                            mail.uid("store", uid, "+FLAGS", "(\\Seen \\Flagged)")
-                                            flagged_inline = True
-                                        except Exception:
-                                            pass
+                                new_replies.append({
+                                    "mid": uid_b,
+                                    "folder": folder_name,
+                                    "message_id": msg_id,
+                                    "from_email": from_addr,
+                                    "subject": subject_raw,
+                                    "in_reply_to": in_reply_to,
+                                    "references": references,
+                                    "date": date_hdr,
+                                    "body": body_text[:2000],
+                                    "flagged_inline": flagged_inline,
+                                })
 
-                                    new_replies.append({
-                                        "mid": uid,
-                                        "message_id": msg_id,
-                                        "from_email": from_addr,
-                                        "subject": subject_raw,
-                                        "in_reply_to": in_reply_to,
-                                        "body": body_text[:1000],
-                                        "flagged_inline": flagged_inline,
-                                    })
+                    _collect_from_folder("[Gmail]/Spam", check_spam_only=True)
+                    _collect_from_folder("INBOX", check_spam_only=False)
                     return new_replies
                 except Exception as e:
                     err_txt = str(e)
@@ -282,11 +485,10 @@ class IMAPPoller:
 
             if is_bounce_daemon:
                 msg_id = reply["message_id"]
-                cursor.execute("SELECT id FROM processed_inbox_messages WHERE message_id = ?", (msg_id,))
+                cursor.execute("SELECT id FROM processed_inbox_messages WHERE LOWER(message_id) = LOWER(?)", (msg_id,))
                 if cursor.fetchone():
                     continue
 
-                import re
                 found_emails = re.findall(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', reply["body"])
                 matched_lead = None
                 for candidate_email in found_emails:
@@ -323,29 +525,39 @@ class IMAPPoller:
                 continue
 
             # 1. PERSONAL INBOX SAFETY CHECK:
-            # Is this email from an active, contacted prospect in our CRM?
-            cursor.execute("""
-            SELECT id, company_name, status FROM leads 
-            WHERE lower(email) = ? AND status IN ('contacted', 'audited', 'discovered', 'replied', 'hot_deal_in_progress', 'meeting_booked')
-            """, (from_email,))
-            lead = cursor.fetchone()
+            # Resolve via In-Reply-To / References, exact email, or same corporate domain
+            lead = self._resolve_lead_for_inbound(
+                cursor=cursor,
+                account_id=account.get("id"),
+                from_email=from_email,
+                subject=reply.get("subject", ""),
+                in_reply_to=reply.get("in_reply_to", ""),
+                references=reply.get("references", ""),
+            )
 
-            # If NOT an outreach lead, this is a personal email (family, receipts, newsletters).
-            # Ignore completely and leave unread so personal mail is 100% untouched!
+            # If NOT an outreach lead, ignore completely and leave unread so personal mail is 100% untouched
             if not lead:
-                continue
-
-            from database import is_email_suppressed
-            if is_email_suppressed(from_email):
-                loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
                 continue
 
             msg_id = reply["message_id"]
 
-            # 2. DEDUPLICATION CHECK: Have we already processed this exact reply before?
-            cursor.execute("SELECT id FROM processed_inbox_messages WHERE message_id = ?", (msg_id,))
+            # 2. DEDUPLICATION CHECK BEFORE suppression check so every unique message is logged once
+            cursor.execute("SELECT id FROM processed_inbox_messages WHERE LOWER(message_id) = LOWER(?)", (msg_id,))
             if cursor.fetchone():
-                # Already processed previously. Skip completely (Not New).
+                continue
+
+            from database import is_email_suppressed
+            if is_email_suppressed(from_email) or is_email_suppressed(lead.get("email", "")):
+                cursor.execute(
+                    """
+                    INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
+                    VALUES (?, ?, ?, ?, 'UNSUBSCRIBE')
+                    """,
+                    (account.get("id"), msg_id, from_email, reply["subject"]),
+                )
+                conn.commit()
+                if reply.get("folder") == "INBOX":
+                    loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
                 continue
 
             # Record in processed messages table
@@ -357,12 +569,9 @@ class IMAPPoller:
 
             lead_id = lead["id"]
             company = lead["company_name"]
-            print(f"[IMAPPoller] 🚨 NEW OUTREACH REPLY DETECTED from {company} ({from_email})!")
+            print(f"[IMAPPoller] 🚨 NEW OUTREACH REPLY DETECTED from {company} ({from_email} -> {account.get('email')})!")
 
-            # 3. Update lead status to 'replied'
-            update_lead_status(lead_id, status="replied")
-
-            # 4. Halt all remaining sequence steps immediately (Stop-On-Reply rule)
+            # Halt all remaining sequence steps immediately (Stop-On-Reply rule)
             cursor.execute("""
             UPDATE outreach 
             SET status = 'cancelled' 
@@ -371,19 +580,30 @@ class IMAPPoller:
             conn.commit()
             conn.close()
 
-            # 5. Analyze reply with Groq 120B & draft custom 1-on-1 response
-            analysis = await reply_agent.analyze_and_respond(
-                lead_id,
-                reply["body"],
-                receiving_inbox=account.get("email", ""),
-                message_id=msg_id,
-            )
+            # Analyze reply & draft careful human 1-on-1 response
+            try:
+                analysis = await reply_agent.analyze_and_respond(
+                    lead_id,
+                    reply["body"],
+                    receiving_inbox=account.get("email", ""),
+                    message_id=msg_id,
+                    reply_from_email=from_email,
+                    reply_date=reply.get("date", ""),
+                    reply_subject=reply.get("subject", ""),
+                )
+                detected_intent = analysis.get("intent", "QUESTION")
+            except Exception as err:
+                print(f"[IMAPPoller] ReplyAgent analysis error for lead {lead_id}: {err}")
+                analysis = {"intent": "NEEDS_HUMAN_REVIEW", "recommended_response": ""}
+                detected_intent = "NEEDS_HUMAN_REVIEW"
 
             # Re-open connection to record final detected intent
             conn = get_connection()
             cursor = conn.cursor()
-            cursor.execute("UPDATE processed_inbox_messages SET detected_intent = ? WHERE message_id = ?", 
-                           (analysis.get("intent", "QUESTION"), msg_id))
+            cursor.execute(
+                "UPDATE processed_inbox_messages SET detected_intent = ? WHERE LOWER(message_id) = LOWER(?)",
+                (detected_intent, msg_id),
+            )
             conn.commit()
 
             processed_events.append({
@@ -392,8 +612,8 @@ class IMAPPoller:
                 "from_email": from_email,
                 "subject": reply["subject"],
                 "body": reply["body"][:200],
-                "intent": analysis.get("intent", "QUESTION"),
-                "suggested_response": analysis.get("suggested_response", "")
+                "intent": detected_intent,
+                "suggested_response": analysis.get("recommended_response") or analysis.get("suggested_response", ""),
             })
 
         conn.close()
