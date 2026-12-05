@@ -297,7 +297,7 @@ Write an ideal 5-touch plain-text email sequence tailored specifically for the {
 
 WORD COUNT & OUTCOME COPY RULES:
 1. Speak as a trusted peer in the {ind_key} space — plain everyday business English, NEVER technical jargon (NEVER say "intake log", "photo text-backs", "dispatch ticket", "capture flow", "workflow", or "our system works quietly").
-2. Talk about the REAL BUSINESS OUTCOME they achieve (e.g., not losing a $4,000-$8,000 emergency job to the next company on Google when a call gets missed after hours or while the crew is on a job).
+2. Talk about the REAL BUSINESS OUTCOME they achieve (catching urgent missed emergency calls with homeowner address & damage photo straight to their phone instead of losing them to voicemail or on-hold drop-offs — NEVER invent specific dollar losses).
 3. WORD COUNT BUDGET (UP TO 100 WORDS): Write naturally and genuinely without cramping sentences.
    - Touch 1 (Day 1): 65 to 95 words max (strict ceiling 100 words). Clear outcome + simple explanation of how it runs behind their current number + easy low-friction question or live sample text offer. Zero links.
    - Touch 2 (Day 3): 45 to 80 words max (up to 100 words). Explain what the homeowner experiences and the revenue outcome.
@@ -398,7 +398,7 @@ async def generate_dynamic_touch1(
     safe_first = _safe_first_name(decision_maker)
     greeting = _safe_company_greeting(clean_company, safe_first)
     has_real_brand = _safe_company_greeting(clean_company, "") != "Hi there,"
-    prompt_company = clean_company if has_real_brand else "this team"
+    prompt_company = clean_company if has_real_brand else "your team"
     is_water = (not icp) or any(k in (icp or "").lower() for k in ("water", "restoration", "flood", "mitigation"))
     heuristics = second_brain.get_second_brain_heuristics() if is_water else ""
 
@@ -463,7 +463,7 @@ Write a short, crystal-clear, honest first-touch cold email (38 to 55 words MAX)
 
 PROSPECT:
 - Exact greeting line to start with: "{greeting}"
-- Brand label: {prompt_company}
+{f"- Brand: {prompt_company}" if has_real_brand else "- Write directly in 1st person ('I built...') addressing 'your team'—NEVER say 'This team in [City] built...' or invent a shop name."}
 - City: {city}
 {offer_hint}{signal_hint}- Angle: {focus_angle}
 - Subject style example (make unique to this company/city, 2-4 lowercase words, NO 'flood' lies, no punctuation): "{default_subj_hint}"

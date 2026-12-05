@@ -194,6 +194,11 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
     local_part = el.split("@", 1)[0]
     if local_part in ('po', 'ap', 'ar', 'hr'):
         return False
+    # Exact-match rank-and-rent SEO farm domains frequently bounce on dead info@ mailboxes
+    dom_slug = email_domain.split(".", 1)[0]
+    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service") if kw in dom_slug)
+    if len(dom_slug) >= 26 and kw_hits >= 3 and local_part in ("info", "hello", "contact", "quote", "estimates"):
+        return False
     if website_domain and email_domain not in FREE_EMAIL_DOMAINS:
         site_root = _root_domain(website_domain)
         mail_root = _root_domain(email_domain)
@@ -313,11 +318,11 @@ async def _extract_site_intelligence_with_llm(site_text: str, url: str, candidat
         prompt = (
             f"WEBSITE: {url}\nCANDIDATE EMAILS FOUND: {cands}\nPAGE TEXT:\n{snippet}\n\n"
             "Analyze this company:\n"
-            "1. icp_fit_score (0-100): score <50 if this is a blog, directory, franchise, or unrelated vendor rather than an operating local service business.\n"
+            "1. icp_fit_score (0-100): score <50 if this is a blog, directory, software article, franchise, or an SEO rank-and-rent doorway template with generic city+service titles and no real local team/brand identity.\n"
             "2. best_email: pick the highest-value email from CANDIDATE EMAILS FOUND (prefer real owner/personal email over info@, never invent emails).\n"
             "3. company_name: real short brand name (never a generic SEO title like 'Atlanta Plumber').\n"
             "4. owner_name & owner_title: explicit founder/owner/president/CEO name ONLY if written on this page (do NOT invent).\n"
-            "5. pitch_angle: one concise 1-sentence factual observation strictly from PAGE TEXT.\n"
+            "5. pitch_angle: one concise 1-sentence factual service note strictly from PAGE TEXT (NEVER cite 'since 18xx/19xx' dates, unverified customer counts, or fake storms/floods).\n"
             'Return ONLY JSON: {"icp_fit_score": 80, "best_email": "", "company_name": "", "owner_name": "", "owner_title": "", "pitch_angle": ""}'
         )
         res = await llm.generate_json(prompt, "You qualify local businesses and pick the highest-value decision-maker email from real website text without guessing.")
@@ -459,7 +464,7 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
             )
         except Exception:
             intel = {}
-        if intel and intel.get("icp_fit_score", 75) < 35:
+        if intel and intel.get("icp_fit_score", 75) < 55:
             details['email'] = ''
             return details
         if intel.get("best_email") and is_clean_lead_email(intel["best_email"], website_domain=site_host):

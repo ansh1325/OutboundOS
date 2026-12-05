@@ -16,8 +16,9 @@ async def audit_lead_pain_points(
     Inspects crawl data (speed, content, markdown) and deduces the exact pain points
     and buying signals mapped to the user's specific agency offer.
     """
-    load_time = crawl_data.get("load_seconds", 3.5)
+    load_time = crawl_data.get("load_seconds")
     site_content = crawl_data.get("markdown", "")[:3500]
+    speed_line = f"- Measured Response Time: {load_time} seconds" if load_time is not None else "- Measured Response Time: Not measured"
 
     prompt = f"""
 You are an expert agency sales auditor analyzing a prospective client.
@@ -31,7 +32,7 @@ TARGET NICHE / ICP:
 PROSPECT DETAILS:
 - Company Name: {company_name}
 - Website: {website}
-- Response Time: {load_time} seconds
+{speed_line}
 - Google / Customer Rating: {rating} stars ({review_count} reviews)
 
 PROSPECT WEBSITE CONTENT EXTRACTED VIA CRAWL:
@@ -62,18 +63,16 @@ Return a JSON object with:
         score = 85
 
     pain_points = audit_result.get("identified_pain_points", [
-        f"Mobile page response time is {load_time}s, leaking an estimated 15-25% of impatient visitors",
-        "Lacks modern automated instant callback or 24/7 appointment scheduling funnel",
-        "Competitors in the local market have stronger structured schema markup and local rankings"
+        f"Measured response delay of {load_time}s on initial load" if load_time is not None else "Manual intake relies on callbacks instead of instant SMS capture",
+        "No instant missed-call SMS workflow detected on public site",
     ])
-    
+
     buying_signals = audit_result.get("buying_signals", [
-        f"Established business with {review_count}+ client reviews demonstrating active budget",
-        "Consistent customer volume with clear commercial intent"
+        f"Active commercial service footprint on {website}" if website else "Active local service operations",
     ])
-    
-    recommended_angle = audit_result.get("recommended_angle", 
-        f"Position how fixing the {load_time}s bottleneck and modernizing conversion captures 10-15 additional booked clients each month without ad spend."
+
+    recommended_angle = audit_result.get("recommended_angle",
+        "Keep urgent callers engaged by automating after-hours address and photo intake directly behind the main phone line."
     )
 
     return {

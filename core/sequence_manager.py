@@ -351,6 +351,8 @@ class SequenceManager:
         heuristics = second_brain.get_second_brain_heuristics()
         first_name = _safe_first_name(lead.get("decision_maker"))
         greeting = _safe_company_greeting(company, first_name)
+        has_real_co = _safe_company_greeting(company, "") != "Hi there,"
+        safe_company = company if has_real_co else "your team"
         site_signal = (lead.get("site_signal") or "").strip()
 
         step_goals = {
@@ -364,7 +366,7 @@ class SequenceManager:
         body = ""
         try:
             prompt = f"""
-Write a short, plain, human follow-up email (30 to 50 words max) in the same thread to {company} in {city}.
+Write a short, plain, human follow-up email (30 to 50 words max) in the same thread to {safe_company} in {city}.
 
 START WITH GREETING: "{greeting}"
 
@@ -409,31 +411,31 @@ ANTI-SLOP & ZERO-LIE RULES:
             is_water_fu = (not icp_txt) or any(k in icp_txt for k in ("water", "restoration", "flood", "mitigation"))
             if not is_water_fu and offer_txt:
                 if step in (2, 3):
-                    body = f"{greeting}\n\nQuick check-in — do busy-hour or late calls at {company} ever roll to voicemail, or does staff answer every ring live?"
+                    body = f"{greeting}\n\nQuick check-in — do busy-hour or late calls at {safe_company} ever roll to voicemail, or does staff answer every ring live?"
                 elif step == 4:
                     body = f"{greeting}\n\nWant me to reply in 2 lines showing how teams catch missed calls off their current number, or are you all set?"
                 else:
-                    body = f"Closing the loop for {company} — if missed call coverage ever comes up later this year, feel free to reply here."
+                    body = f"Closing the loop for {safe_company} — if missed call coverage ever comes up later this year, feel free to reply here."
             elif step == 2:
                 body = (
                     f"{greeting}\n\n"
-                    f"Quick follow-up — basically if nobody catches an emergency call on your line, your existing number texts the caller immediately so they send their address back to your phone instead of hanging up.\n\n"
-                    f"Want to see a quick example?"
+                    f"Quick follow-up — if nobody catches an emergency call on your line, your existing number texts the caller immediately so they reply with their address and a damage photo straight to your cell.\n\n"
+                    f"Worth sending a 20-second clip?"
                 )
             elif step == 3:
                 body = (
                     f"{greeting}\n\n"
-                    f"Talking with a few restoration owners near {city}, most didn't want answering-service hold queues for urgent callers. Having the shop's own line shoot a quick text saves those jobs.\n\n"
-                    f"Is after-hours overflow covered at your shop?"
+                    f"Connects behind your existing call forwarding in about 48 hours—no new phone numbers for homeowners and zero apps for your crew.\n\n"
+                    f"Worth a quick look, or already covered cleanly?"
                 )
             elif step == 4:
                 body = (
                     f"{greeting}\n\n"
-                    f"Should I explain in two lines how crews wire missed-call texts behind their main number (no new apps), or all set on call handling?"
+                    f"Happy to share in two lines over email how crews wire missed-call texts behind their main number, or all set on after-hours call handling?"
                 )
             else:
                 body = (
-                    f"Haven't heard back so I'll leave it here for {company}. If catching missed after-hours calls ever moves up the list, reply anytime."
+                    f"Haven't heard back so I'll leave it here for {safe_company}. If catching missed after-hours calls ever moves up the list, reply anytime."
                 )
 
         cursor.execute("""

@@ -77,13 +77,30 @@ class AutonomousReactivationAgent:
                 elif t.get("body"):
                     thread_text.append(f"ANSH: {t['body']}")
 
-            from core.reply_agent import is_explicit_opt_out
+            from core.reply_agent import is_explicit_opt_out, is_wrong_recipient_reply, is_polite_decline_reply
             if any(t.get("reply_snippet") and is_explicit_opt_out(t["reply_snippet"]) for t in thread_rows):
                 cursor.execute("UPDATE leads SET status = 'unsubscribed' WHERE id = ?", (lead_id,))
                 from database import add_to_suppression_list
                 add_to_suppression_list(cand.get("email", ""), reason="prospect_unsubscribed", conn=conn)
                 conn.commit()
                 print(f"[Reactivation] Opt-out detected in thread for {cand['company_name']}; suppressed permanently.")
+                continue
+            if any(
+                t.get("reply_snippet") and (is_wrong_recipient_reply(t["reply_snippet"]) or is_polite_decline_reply(t["reply_snippet"]))
+                for t in thread_rows
+            ):
+                cursor.execute("UPDATE leads SET status = 'not_interested' WHERE id = ?", (lead_id,))
+                conn.commit()
+                print(f"[Reactivation] Polite decline / wrong recipient detected in thread for {cand['company_name']}; skipping permanently.")
+                continue
+
+            # Do not nudge casual ACKNOWLEDGEMENT survey replies where no active sales inquiry happened
+            last_intent_row = cursor.execute(
+                "SELECT detected_intent FROM processed_inbox_messages WHERE LOWER(sender_email) = LOWER(?) ORDER BY id DESC LIMIT 1",
+                (cand.get("email", ""),),
+            ).fetchone()
+            if last_intent_row and (last_intent_row["detected_intent"] or "").upper() in ("ACKNOWLEDGEMENT", "POLITE_DECLINE", "WRONG_PERSON", "OUT_OF_OFFICE", "UNSUBSCRIBE"):
+                print(f"[Reactivation] Skipping {cand['company_name']}: prior intent was {last_intent_row['detected_intent']}.")
                 continue
 
             # AI Evaluation: Is this lead truly ghosted, or did they book/defer?

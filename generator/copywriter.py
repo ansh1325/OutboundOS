@@ -19,7 +19,8 @@ async def generate_outreach_sequence(
     public_url = f"{settings.PUBLIC_BASE_URL}/audit/{funnel_slug}"
     pain_points = audit_data.get("identified_pain_points", [])
     primary_pain = pain_points[0] if pain_points else "friction in mobile intake"
-    load_time = audit_data.get("load_seconds", 3.5)
+    load_time = audit_data.get("load_seconds")
+    speed_note = f" (Measured response latency: {load_time}s)" if load_time is not None else ""
     recommended_angle = audit_data.get("recommended_angle", "")
 
     prompt = f"""
@@ -32,7 +33,7 @@ OUR AGENCY OFFER:
 PROSPECT DETAILS:
 - Company Name: {company_name}
 - Website: {website}
-- Discovered Primary Friction: {primary_pain} (Mobile response latency: {load_time}s)
+- Discovered Primary Friction: {primary_pain}{speed_note}
 - Custom Teardown Landing Page URL: {public_url}
 
 OUTREACH STRATEGY RULES:
@@ -60,21 +61,19 @@ Return a JSON object with:
 
     subject = copy_result.get("email_subject") or f"quick observation: {company_name}"
     step1 = copy_result.get("email_step_1") or (
-        f"Hey team,\n\n"
-        f"Was reviewing {company_name}'s site and noticed {primary_pain} on mobile viewports.\n\n"
-        f"We put together a private 2-minute diagnostic teardown showing the exact leak and how to fix it to recapture lost bookings.\n\n"
-        f"Mind if I send the link over?\n\n"
-        f"Best,\nGrowth Partner"
+        f"Hey {company_name} team,\n\n"
+        f"I built a small tool that sits behind a crew's main phone line so missed emergency calls trigger a quick text for the homeowner's address and a damage photo.\n\n"
+        f"Open to a quick look, or already handled cleanly?"
     )
     step2 = copy_result.get("email_step_2") or (
-        f"Hey, here is the direct teardown page we put together for {company_name}:\n{public_url}\n\n"
-        f"Let me know if you'd like us to walk through the implementation this week."
+        f"Hey, here is the overview we put together for {company_name}:\n{public_url}\n\n"
+        f"Happy to answer any questions over email."
     )
     sms = copy_result.get("sms_message") or (
-        f"Hey, noticed {company_name}'s site has noticeable friction on mobile booking. Put together a 60-sec fix - mind if I share the link?"
+        f"Hey {company_name} team — put together a quick missed-call intake preview here: {public_url} - open to a quick look?"
     )
     linkedin = copy_result.get("linkedin_dm") or (
-        f"Hey! Came across {company_name} and put together a quick teardown on 3 spots you're losing warm inbound leads. Happy to send the link if you're open to it!"
+        f"Hey! Put together a quick missed-call photo intake preview for {company_name}. Happy to share the link if useful!"
     )
 
     return {
