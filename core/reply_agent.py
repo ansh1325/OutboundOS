@@ -63,6 +63,7 @@ AI_CLICHE_PATTERNS = (
     "capture flow",
     "intake log",
     "solid approach",
+    "solid process",
     "before they dial the next",
     "dial the next shop on google",
     "walking out the door",
@@ -377,13 +378,13 @@ HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 3. "POLITE_DECLINE": They clearly let us know they already have live 24/7 phone coverage, are happy with their setup, or don't need help right now -> chosen_actions=["NONE"]. Respect them immediately! Do NOT challenge their process, do NOT say "just curious about tiny friction points", and do NOT ask a follow-up sales question. Write 1 brief, warm, kind closing sentence wishing them well with ZERO question marks and ZERO product pitch (or "" if terse).
 4. "ACKNOWLEDGEMENT": They kindly answered our earlier workflow question simply to help ("The caller usually gives us cross streets and techs take photos", "We text on our iPhone, hope this helps") without asking for a demo/pitch -> Thank them warmly in 1-2 natural sentences WITHOUT parroting their words back verbatim and WITHOUT stiff phrasing like "that helps me understand your current workflow" or "streamline". React casually like a real peer (e.g., glad that works smoothly for them), share in 1 honest, zero-pressure sentence why you asked ("I asked because I'm building a simple missed-call text helper for flood crews so homeowners can send their address and a photo when nobody can grab the phone."), and leave the door open nicely with zero push for a call.
 5. "QUESTION" / "OBJECTION": Genuine open curiosity, or asking how something works -> Answer directly and warmly in 2-3 clear human sentences matching their tone. Never use canned scripts.
-6. "MEETING_READY": Asked for contact details, asked to talk, or asked for a link -> Reply warmly as Ansh, share ONLY verified contact info (`{inbox_email}` and optional `{cal_link}`, NEVER an invented phone number!), invite them to share their number if they'd prefer a quick call, and don't double down on any stale "Riverside St." claim if mentioned.
+6. "MEETING_READY": Asked for contact details, asked to talk, or asked for a link -> Reply warmly as Ansh. First, if it sounds like an office CSR/intake rep might mistake you for a homeowner needing restoration work (e.g., asking for contact info after a generic thank-you), politely clarify in one casual sentence that you build missed-call text software rather than needing cleanup yourself, and NEVER echo old 'Riverside St.' flood claims. Offer that they can reply with their best number & time for you to call them FIRST, alongside `{inbox_email}` and optional `{cal_link}` (never invent a phone number!).
 7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, helpful setup details + baseline pricing/checkout link.
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
 STRICT VOICE RULES:
 - Match their warmth, length, and energy. If they wrote 1 friendly line, write 1-3 short plain lines—never a wall of sales copy.
-- BANNED AI CLICHES: Never write "I hear you—", "solid approach", "effective approach", "tiny friction point", "smooth out", "capture flow", "intake log", "current workflow", "helps me understand", "before they dial the next", "15-second SMS", "I'd love to", "delighted", "streamline", "anything else you'd like to discuss", "Growth Partner", placeholders like "[Name]", "$X", semicolons, or excessive em-dashes.
+- BANNED AI CLICHES: Never write "I hear you—", "solid approach", "solid process", "effective approach", "tiny friction point", "smooth out", "capture flow", "intake log", "current workflow", "helps me understand", "before they dial the next", "15-second SMS", "I'd love to", "delighted", "streamline", "anything else you'd like to discuss", "Growth Partner", placeholders like "[Name]", "$X", semicolons, or excessive em-dashes.
 - Never repeat features already stated in THREAD HISTORY.
 - Sign-off rule: If they addressed Ansh by name, signed their name, or asked for contact info, a simple casual sign-off like "Thanks,\nAnsh" or "- Ansh" is natural. Otherwise no formal signature needed (NEVER "Warm regards", "Best regards", "Sincerely", or "Growth Partner").
 
@@ -621,7 +622,7 @@ Return JSON: {{"recommended_response": string}}
                         "Judge this strictly as a kind, grounded human being.\n"
                         "Set send_ok=false if ANY of these apply:\n"
                         "1. The prospect seems annoyed, uninterested, declining, calling us automated AI, or asking us to stop.\n"
-                        "2. Our reply ignores what they actually said, parrots their sentence back robotically, sounds pushy/interrogating, or uses AI clichés ('I hear you—', 'tiny friction point', 'solid approach', 'effective approach', 'streamline', 'current workflow', 'helps me understand').\n"
+                        "2. Our reply ignores what they actually said, parrots their sentence back robotically, sounds pushy/interrogating, or uses AI clichés ('I hear you—', 'tiny friction point', 'solid approach', 'solid process', 'effective approach', 'streamline', 'current workflow', 'helps me understand').\n"
                         "3. Our reply invents a fake phone number, fake percentage stat, placeholders like [Name], or continues claiming a specific job like 'Riverside St.'.\n"
                         "4. PRICING STAGE is FIRST_TIME_ASK or NOT_ASKED and our reply writes ANY '$' symbol or price estimate ($X to $Y, $497, $99). Note: on FIRST_TIME_ASK, NOT quoting numbers and offering to discuss exact pricing based on their setup IS intentional and GOOD—do NOT ask to add numbers.\n"
                         "5. If overlap_followup is true or age_hours >= 24, our reply pretends it's an instant reply without briefly acknowledging the delay.\n"
@@ -633,17 +634,46 @@ Return JSON: {{"recommended_response": string}}
                     )
                     if isinstance(critic, dict) and "send_ok" in critic and not critic.get("send_ok"):
                         better = _polish_draft(str(critic.get("better_reply") or ""))
-                        bad_ai = any(c in better.lower() for c in AI_CLICHE_PATTERNS)
-                        bad_price = (
-                            pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED")
-                            and intent != "ASYNC_DEAL_READY"
-                            and "$" in better
-                        )
-                        bad_placeholder = bool(re.search(r"\[[^\]]+\]", better))
-                        if better and len(better.split()) >= 6 and not bad_ai and not bad_price and not bad_placeholder and not is_explicit_opt_out(reply_text):
+                        reason_txt = str(critic.get("reason") or "")
+                        reason_low = reason_txt.lower()
+                        is_hard_stop = any(tok in reason_low for tok in ("annoyed", "uninterested", "declin", "stop", "unsubscribe", "automated ai", "spam", "hostile"))
+
+                        def _is_valid_revised(cand: str) -> bool:
+                            if not cand or len(cand.split()) < 6:
+                                return False
+                            if any(c in cand.lower() for c in AI_CLICHE_PATTERNS):
+                                return False
+                            if pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED") and intent != "ASYNC_DEAL_READY" and "$" in cand:
+                                return False
+                            if re.search(r"\[[^\]]+\]", cand):
+                                return False
+                            return not is_explicit_opt_out(reply_text)
+
+                        if _is_valid_revised(better):
                             response_draft = better
+                        elif not is_hard_stop and not is_explicit_opt_out(reply_text):
+                            # One clean rewrite pass for style/cliche issues instead of escalating easy replies to NEEDS_HUMAN_REVIEW
+                            rew = await llm.generate_json(
+                                (
+                                    f'PROSPECT MESSAGE: "{fresh_reply[:400]}"\n'
+                                    f'PREVIOUS DRAFT: "{response_draft[:600]}"\n'
+                                    f'ISSUE TO FIX: {reason_txt}\n'
+                                    'Rewrite cleanly in 1-3 warm plain human sentences (zero clichés like solid process/streamline, zero brackets like [Name], zero $ figures on first ask).\n'
+                                    'Return ONLY JSON: {"recommended_response": string}'
+                                ),
+                                "Rewrite naturally like a real founder typing a kind short note.",
+                            )
+                            rew_clean = _polish_draft(str((rew or {}).get("recommended_response") or ""))
+                            if _is_valid_revised(rew_clean):
+                                response_draft = rew_clean
+                            else:
+                                print(f"[ReplyAgent] 🧠 Human Critic Gate held reply: {reason_txt}")
+                                intent = "NEEDS_HUMAN_REVIEW"
+                                is_hot = True
+                                response_draft = ""
+                                attachments = []
                         else:
-                            print(f"[ReplyAgent] 🧠 Human Critic Gate held reply: {critic.get('reason')}")
+                            print(f"[ReplyAgent] 🧠 Human Critic Gate held reply: {reason_txt}")
                             intent = "NEEDS_HUMAN_REVIEW"
                             is_hot = True
                             response_draft = ""
