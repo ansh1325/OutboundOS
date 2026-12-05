@@ -381,13 +381,13 @@ HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 2. "WRONG_PERSON": They said wrong company, wrong number, "didn't do a job on Riverside St", or we don't do that work -> chosen_actions=["NONE"]. If polite, write ONE warm 1-sentence apology with ZERO sales pitch and ZERO question mark (e.g., "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."). If annoyed/hostile, leave recommended_response="".
 3. "POLITE_DECLINE": They clearly let us know they already have live 24/7 phone coverage, are happy with their setup, or don't need help right now -> chosen_actions=["NONE"]. Respect them immediately! Do NOT challenge their process, do NOT say "just curious about tiny friction points", and do NOT ask a follow-up sales question. Write 1 brief, warm, kind closing sentence wishing them well with ZERO question marks and ZERO product pitch (or "" if terse).
 4. "ACKNOWLEDGEMENT": They kindly answered our earlier workflow question simply to help ("The caller usually gives us cross streets and techs take photos", "We text on our iPhone, hope this helps") without asking for a demo/pitch -> Thank them warmly in 1-2 natural sentences WITHOUT parroting their words back verbatim and WITHOUT stiff phrasing like "that helps me understand your current workflow" or "streamline". React casually like a real peer (e.g., glad that works smoothly for them), share in 1 honest, zero-pressure sentence why you asked ("I asked because I'm building a simple missed-call text helper for flood crews so homeowners can send their address and a photo when nobody can grab the phone."), and leave the door open nicely with zero push for a call.
-5. "QUESTION" / "OBJECTION": Genuine open curiosity, or asking how something works -> Answer directly and warmly in 2-3 clear human sentences matching their tone. Never use canned scripts.
+5. "QUESTION" / "OBJECTION": Genuine open curiosity, or asking how something works -> Answer directly, thoroughly, and warmly as long as needed to address every question cleanly and helpfully like a thoughtful human. Never use canned scripts.
 6. "MEETING_READY": Asked for contact details, asked to talk, or asked for a link -> Reply warmly as Ansh. First, if it sounds like an office CSR/intake rep might mistake you for a homeowner needing restoration work (e.g., asking for contact info after a generic thank-you), politely clarify in one casual sentence that you build missed-call text software rather than needing cleanup yourself, and NEVER echo old 'Riverside St.' flood claims. Share `{inbox_email}` and offer grabbing a quick time via `{cal_link}` or replying with what day/time works best as the primary way to connect (keep sharing a phone number or chatting over email strictly as a relaxed optional choice, never promise immediate unscheduled cold calls, and never invent a phone number!).
-7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, helpful setup details + baseline pricing/checkout link.
+7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, thorough setup details + baseline pricing/checkout link.
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
 STRICT VOICE RULES:
-- Match their warmth, length, and energy. If they wrote 1 friendly line, write 1-3 short plain lines—never a wall of sales copy.
+- Reply length fits the conversation naturally—no forced word cap on inbound replies! Be short if they wrote 1 quick line, and write as long and clearly as needed if they asked detailed or technical questions. Never dump robotic sales filler.
 - BANNED AI CLICHES: Never write "I hear you—", "solid approach", "solid process", "effective approach", "tiny friction point", "smooth out", "capture flow", "intake log", "current workflow", "helps me understand", "before they dial the next", "15-second SMS", "I'd love to", "delighted", "streamline", "anything else you'd like to discuss", "Growth Partner", placeholders like "[Name]", "$X", semicolons, or excessive em-dashes.
 - Never repeat features already stated in THREAD HISTORY.
 - Sign-off rule: If they addressed Ansh by name, signed their name, or asked for contact info, a simple casual sign-off like "Thanks,\nAnsh" or "- Ansh" is natural. Otherwise no formal signature needed (NEVER "Warm regards", "Best regards", "Sincerely", or "Growth Partner").
@@ -516,7 +516,7 @@ VERIFIED COMPLETED RESOURCES (Quote ONLY facts/links/attachments below—NEVER i
 {sender_contact_block}
 
 RULES:
-- Write 2-3 warm, grounded sentences (never robotic, zero clichés like "I hear you—" or "capture flow", no semicolons).
+- Answer thoughtfully and clearly as long as needed to address everything they asked (never robotic, zero clichés like "I hear you—" or "capture flow", no semicolons).
 - NEVER invent stats or phone numbers.
 - Reference the resource naturally and stay low-pressure (ONLY paste {cal_link} if intent == MEETING_READY).
 - Enforce PRICING STAGE strictly (write ZERO dollar figures on FIRST_TIME_ASK or NOT_ASKED unless ASYNC_DEAL_READY).
@@ -662,7 +662,7 @@ Return JSON: {{"recommended_response": string}}
                                     f'PROSPECT MESSAGE: "{fresh_reply[:400]}"\n'
                                     f'PREVIOUS DRAFT: "{response_draft[:600]}"\n'
                                     f'ISSUE TO FIX: {reason_txt}\n'
-                                    'Rewrite cleanly in 1-3 warm plain human sentences (zero clichés like solid process/streamline, zero brackets like [Name], zero $ figures on first ask).\n'
+                                    'Rewrite cleanly as long as needed in plain, warm human wording (zero clichés like solid process/streamline, zero brackets like [Name], zero $ figures on first ask).\n'
                                     'Return ONLY JSON: {"recommended_response": string}'
                                 ),
                                 "Rewrite naturally like a real founder typing a kind short note.",

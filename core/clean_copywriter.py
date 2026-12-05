@@ -459,7 +459,7 @@ async def generate_dynamic_touch1(
     offer_hint = f"- Context (background only, DO NOT pitch features yet): {safe_offer}\n" if safe_offer else ""
     signal_hint = f"- Real Site Detail (mention naturally if relevant): {pitch_angle}\n" if pitch_angle else ""
     prompt = f"""
-Write a short, crystal-clear, honest first-touch cold email (38 to 55 words MAX) from a practical software builder to a {target_role}.
+Write a clear, natural, honest first-touch cold email (up to 100 words max — no need to cramp, aim naturally around 55 to 95 words if helpful) from a practical software builder to a {target_role}.
 
 PROSPECT:
 - Exact greeting line to start with: "{greeting}"
@@ -471,7 +471,7 @@ PROSPECT:
 {f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
 CRITICAL RULES FOR HIGH REPLY RATE & TRUST:
-1. Keep it strictly 38 to 55 words (never over 65 words). Sound like a plain-spoken founder typing quickly—NEVER pushy, NEVER tricky, NEVER asking vague survey trivia so CSRs confuse you for a customer. Start the body sentence with a capital letter.
+1. Stay at or under 100 words MAX (natural 50-95 words gives you room to explain clearly without cramping). Sound like a plain-spoken founder—NEVER tricky, NEVER asking vague survey trivia so CSRs confuse you for a customer. Start the body sentence with a capital letter.
 2. BE CLEAR WHY YOU ARE EMAILING: Explain in one simple everyday sentence what you built (sits behind their main line and texts missed emergency callers back in seconds for their address + photo straight to your phone) and end with a low-friction yes/no question ("Open to a 20-second clip?" / "Worth a quick 2-line look, or already covered cleanly?").
 3. STRICT ZERO-LIE RULE: NEVER invent recent storms, recent city floods, River Road, downtown emergencies, social media posts, awards, or claim they "handled a flood last week"! Only state verified facts from Real Site Detail above if present (and never copy promotional history like "since 1830"). Avoid awkward possessives like "Props's".
 4. STRICTLY FORBIDDEN CLICHES & JARGON: NEVER use "YourShop", "YourTeam", "when your techs are tied up on a job", "dial the next shop on Google", "automatic check-in text", "intake log", "capture flow", "dispatch ticket", "photo text-back", "smooth process", "Ask because", "I'm the founder at", or "Aaron". Do not start the body with a placeholder company header like "YourShop, City.".
@@ -480,7 +480,7 @@ CRITICAL RULES FOR HIGH REPLY RATE & TRUST:
 """
     try:
         from core.sales_qa_gate import FAKE_EVENT_REGEX
-        res = await llm.generate_json(prompt, "You write ultra-clear, zero-BS 38-55 word B2B cold emails with real value and zero fabricated events.")
+        res = await llm.generate_json(prompt, "You write clear, natural human B2B cold emails (up to 100 words max) with real value and zero fabricated events.")
         subj = sanitize_subject(res.get("subject", "") or default_subj_hint, clean_company)
         if subj in ("overflow calls", "missed calls", "quick question") or "flood" in subj:
             subj = default_subj_hint
@@ -495,7 +495,7 @@ CRITICAL RULES FOR HIGH REPLY RATE & TRUST:
             if raw_body[0].islower():
                 raw_body = raw_body[0].upper() + raw_body[1:]
             raw_body = f"{greeting}\n\n{raw_body}"
-        body = sanitize_body(raw_body, max_words=68)
+        body = sanitize_body(raw_body, max_words=100)
         b_low = body.lower()
         has_bad = any(tok in b_low for tok in (
             "riverside st", "maple st", "main st", "you posted", "posted last week", "instagram post",
@@ -539,6 +539,6 @@ CRITICAL RULES FOR HIGH REPLY RATE & TRUST:
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]
     return {
         "subject": sanitize_subject(subj_fb, prompt_company),
-        "body": sanitize_body(body_fb, max_words=68),
+        "body": sanitize_body(body_fb, max_words=100),
         "angle_tag": angle_tag,
     }

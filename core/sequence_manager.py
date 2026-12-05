@@ -356,17 +356,17 @@ class SequenceManager:
         site_signal = (lead.get("site_signal") or "").strip()
 
         step_goals = {
-            2: "Touch 2 (Day 3): Ultra-short 30-45 word follow-up explaining clearly how it protects missed calls (your own number texts the caller immediately so they reply with their address & photo straight to your on-call cell) and asking 'Worth sending a 20-sec clip to see firsthand?'",
-            3: "Touch 3 (Day 7): Short 30-45 word peer note highlighting zero crew hassle (~48h setup behind existing forwarding, no new apps or phone numbers)—ask casually if worth a quick look or if overflow calls are covered cleanly.",
-            4: "Touch 4 (Day 11): Humble 25-35 word check-in offering to write back in 2 lines over email how it sits behind their main number, or leave it if covered.",
-            5: "Touch 5 (Day 15): Brief 20-30 word polite closing note releasing any pressure."
+            2: "Touch 2 (Day 3): Clear 45-90 word follow-up (up to 100 words max) explaining plainly how it protects missed calls (your own number texts the caller immediately so they reply with their address & photo straight to your on-call cell) and asking 'Worth sending a 20-sec clip to see firsthand?'",
+            3: "Touch 3 (Day 7): Helpful 45-90 word peer note (up to 100 words max) highlighting zero crew hassle (~48h setup behind existing forwarding, no new apps or phone numbers)—ask casually if worth a quick look or if overflow calls are covered cleanly.",
+            4: "Touch 4 (Day 11): Humble 35-75 word check-in offering to write back clearly over email how it sits behind their main number, or leave it if covered.",
+            5: "Touch 5 (Day 15): Brief 25-45 word polite closing note releasing any pressure."
         }
         goal = step_goals.get(step, step_goals[5])
 
         body = ""
         try:
             prompt = f"""
-Write a short, plain, human follow-up email (30 to 50 words max) in the same thread to {safe_company} in {city}.
+Write a clear, natural, human follow-up email (45 to 90 words, strictly 100 words max) in the same thread to {safe_company} in {city}.
 
 START WITH GREETING: "{greeting}"
 
@@ -383,12 +383,12 @@ ANTI-SLOP & ZERO-LIE RULES:
 - STRICT ZERO-LIE RULE: NEVER invent recent local storms, recent floods, river road cleanups, or social media posts!
 - FORBIDDEN CLICHES: NEVER write "Just a quick thought from my end", "when a line goes unanswered", "dial the next shop on Google", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "i'd love to", "pain right now", "$4,000-$8,000", "how our line works", or any jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
 - Prospect has NOT replied yet: DO NOT push calls, meetings, or calendar links. (Only Touch 2 may ask cleanly "Worth sending a 20-sec clip?" if natural.)
-- Keep it crisp (25-50 words, <=65 max).
+- Stay at or under 100 words MAX (use natural 45-90 words when clarity helps reply rate).
 - NEVER sign with any personal name ("Ansh", "Aaron", "Best,").
 - Return ONLY JSON with key "body".
 """
             from core.sales_qa_gate import FAKE_EVENT_REGEX
-            llm_res = await llm.generate_json(prompt, "You write crisp, natural 30-50 word B2B follow-ups that sound completely human with zero invented emergencies.")
+            llm_res = await llm.generate_json(prompt, "You write clear, natural B2B follow-ups (up to 100 words max) that sound completely human with zero invented emergencies.")
             raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
             b_low = raw_body.lower()
             has_bad = any(tok in b_low for tok in (
@@ -401,7 +401,7 @@ ANTI-SLOP & ZERO-LIE RULES:
             has_fake_event = bool(FAKE_EVENT_REGEX.search(raw_body))
             has_jargon = any(j in b_low for j in JARGON_PHRASES)
             if raw_body and len(raw_body.split()) >= 15 and "calendly" not in b_low and not has_bad and not has_fake_event and not has_jargon:
-                body = sanitize_body(raw_body, max_words=75)
+                body = sanitize_body(raw_body, max_words=100)
         except Exception:
             body = ""
 

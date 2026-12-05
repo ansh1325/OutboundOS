@@ -149,7 +149,7 @@ class SalesQAGate:
     - Spam trigger phrases, excessive exclamation marks, and ALL-CAPS shouting
     - Unresolved template placeholders ([First Name], {company})
     - Fabricated street/social-post hallucinations
-    - Mobile brevity (Touch 1 <= 75 words, Touch 2-5 <= 55 words)
+    - Word count ceiling (Touch 1-5 <= 100 words max)
     """
 
     def grade_email(self, subject: str, body: str, step: int = 1) -> Dict[str, Any]:
@@ -282,7 +282,7 @@ class SalesQAGate:
                 f"Original Body:\n{txt}\n\n"
                 f"Rules:\n"
                 f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks.\n"
-                f"- Keep it crisp (35-60 words max): plainly mention what we built (missed emergency calls get a fast automated text from their own number asking for address & damage photo straight to their on-call phone) and ask a low-friction yes/no question like 'Open to a 20-second clip of how it looks, or already covered cleanly?'.\n"
+                f"- Keep it clear and natural (up to 100 words max — no artificial cramping): plainly mention what we built (missed emergency calls get a fast automated text from their own number asking for address & damage photo straight to their on-call phone) and ask a low-friction yes/no question like 'Open to a 20-second clip of how it looks, or already covered cleanly?'.\n"
                 f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly').\n"
                 f"- STRICT ZERO-LIE RULE: NEVER invent floods, storms, cleanups, dates, streets, or awards.\n"
                 f'Return ONLY JSON: {{"subject": "...", "body": "..."}}'
