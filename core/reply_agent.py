@@ -290,12 +290,25 @@ class ReplyAgent:
         brain_heuristics = second_brain.get_second_brain_heuristics(for_replies=True)
         objection_playbook = ae_deal_room.get_objection_playbook(fresh_reply)
 
+        asks_free_or_trial = any(
+            tok in fresh_reply.lower()
+            for tok in ("for free", "free trial", "free pilot", "free test", "is it free", "any trial", "try it free")
+        )
+        free_note = (
+            "\nFREE / TRIAL QUESTION GUIDANCE:\n"
+            "- If they ask if they can get it for free or test a free trial: be warm and honest—do NOT promise an unapproved permanent free plan or invent custom discounts.\n"
+            "- Offer right away to send a free working preview or test text to their phone so they can judge how the homeowner text works at zero cost, and offer a quick 15-min chat (when convenient for them) to discuss a simple low-risk pilot behind their overflow line once you see their call flow.\n"
+            if asks_free_or_trial
+            else ""
+        )
+
         if pricing_stage == "FIRST_TIME_ASK":
             pricing_guidance = (
                 "PRICING STAGE = FIRST_TIME_ASK (STRICT DO-NOT-QUOTE RULE):\n"
                 "- Do NOT state ANY dollar numbers (NEVER write $497, $99, or exact prices) in your first reply to a price question!\n"
                 "- First answer any operational/technical question clearly in plain text.\n"
                 "- Then explain naturally that pricing depends on their dispatch lines and call volume (built to pay for itself after one rescued water loss job), and say you'd rather walk through exact numbers live on a quick call once you know their workflow (do NOT paste the raw calendar URL uninvited unless intent is MEETING_READY)."
+                + free_note
             )
         elif pricing_stage == "INSISTING_REPEAT_ASK":
             pricing_guidance = (
@@ -303,11 +316,13 @@ class ReplyAgent:
                 "- Judge their tone cleanly from THREAD HISTORY and share our flexible baseline honestly: $497 one-time setup + $99/month per dispatch line, no long-term lock-in.\n"
                 "- Explicitly mention that pricing is flexible and negotiable based on their dispatch needs and truck volume.\n"
                 "- Keep it calm, warm, and zero-pressure without stuffing calendar links unless intent is MEETING_READY."
+                + free_note
             )
         else:
             pricing_guidance = (
                 "PRICING STAGE = NOT_ASKED:\n"
                 "- Prospect did NOT ask about cost. NEVER mention money, fees, setup cost, or pricing at all unless intent is ASYNC_DEAL_READY."
+                + free_note
             )
 
         already_done_str = ", ".join(sorted(prior_actions_taken)) if prior_actions_taken else "None yet"
@@ -609,6 +624,25 @@ Return JSON: {{"recommended_response": string}}
                 "",
                 txt,
             ).strip()
+            txt = re.sub(
+                r"\s*(?:or\s+)?(?:you can\s+)?(?:call|reach|text)\s+(?:me\s+)?(?:on\s+(?:my\s+phone\s+)?at|at)\s+(?:\+?1[-.\s]?)?\(?555\)?[-.\s]?\d{3}[-.\s]?\d{4}",
+                "",
+                txt,
+                flags=re.IGNORECASE,
+            )
+            txt = re.sub(
+                r"\s*or\s+on\s+my\s+phone\s+at\s+(?:\+?1[-.\s]?)?\(?555\)?[-.\s]?\d{3}[-.\s]?\d{4}",
+                "",
+                txt,
+                flags=re.IGNORECASE,
+            )
+            if cal_link.startswith("http") and "your-agency" not in cal_link.lower():
+                txt = re.sub(
+                    r"https?://calendly\.com/[A-Za-z0-9_/-]*",
+                    lambda m: m.group(0) if m.group(0).rstrip(".") == cal_link else cal_link,
+                    txt,
+                    flags=re.IGNORECASE,
+                )
             txt = re.sub(r"(?im)\n*(?:-\s*)?growth\s+partner\s*$", "", txt).strip()
             return txt
 
@@ -629,7 +663,8 @@ Return JSON: {{"recommended_response": string}}
                         "2. Our reply ignores what they actually said, parrots their sentence back robotically, sounds pushy/interrogating, or uses AI clichés ('I hear you—', 'tiny friction point', 'solid approach', 'solid process', 'effective approach', 'streamline', 'current workflow', 'helps me understand').\n"
                         "3. Our reply invents a fake phone number, fake percentage stat, placeholders like [Name], or continues claiming a specific job like 'Riverside St.'.\n"
                         "4. PRICING STAGE is FIRST_TIME_ASK or NOT_ASKED and our reply writes ANY '$' symbol or price estimate ($X to $Y, $497, $99). Note: on FIRST_TIME_ASK, NOT quoting numbers and offering to discuss exact pricing based on their setup IS intentional and GOOD—do NOT ask to add numbers.\n"
-                        "5. If overlap_followup is true or age_hours >= 24, our reply pretends it's an instant reply without briefly acknowledging the delay.\n"
+                        f"5. If overlap_followup is true or age_hours >= 24, our reply pretends it's an instant reply without briefly acknowledging the delay.\n"
+                        f"6. Note: when DETECTED INTENT is MEETING_READY, sharing direct email AND our calendar link ({cal_link}) is intentional and helpful—do NOT strip it.\n"
                         'Return ONLY JSON: {"send_ok": true/false, "reason": "short reason", "better_reply": "optional natural warm replacement (NO brackets like [Name], NO $ figures on FIRST_TIME_ASK) or empty"}'
                     )
                     critic = await llm.generate_json(
@@ -646,6 +681,8 @@ Return JSON: {{"recommended_response": string}}
                             if not cand or len(cand.split()) < 6:
                                 return False
                             if any(c in cand.lower() for c in AI_CLICHE_PATTERNS):
+                                return False
+                            if re.search(r"\b555[-.\s]\d{4}\b|\(555\)", cand):
                                 return False
                             if pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED") and intent != "ASYNC_DEAL_READY" and "$" in cand:
                                 return False
@@ -686,6 +723,7 @@ Return JSON: {{"recommended_response": string}}
                     pass
             if response_draft and (
                 any(c in response_draft.lower() for c in AI_CLICHE_PATTERNS)
+                or bool(re.search(r"\b555[-.\s]\d{4}\b|\(555\)", response_draft))
                 or bool(re.search(r"\[[^\]]+\]", response_draft))
                 or (pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED") and intent != "ASYNC_DEAL_READY" and "$" in response_draft)
             ):
@@ -694,6 +732,16 @@ Return JSON: {{"recommended_response": string}}
                 is_hot = True
                 response_draft = ""
                 attachments = []
+
+        if response_draft and intent == "MEETING_READY" and cal_link.startswith("http") and "your-agency" not in cal_link.lower():
+            if cal_link.lower() not in response_draft.lower():
+                cal_sentence = f"If it's easiest to grab a 15-minute slot directly, feel free to pick a time here: {cal_link} (or just reply with a day and time that works for you)."
+                signoff_match = re.search(r"(\r?\n\s*(?:Thanks,?\s*\r?\n\s*)?(?:-\s*)?Ansh\s*)$", response_draft, re.IGNORECASE)
+                if signoff_match:
+                    prefix = response_draft[:signoff_match.start()].rstrip()
+                    response_draft = f"{prefix}\n\n{cal_sentence}{signoff_match.group(1)}"
+                else:
+                    response_draft = f"{response_draft.rstrip()}\n\n{cal_sentence}"
 
         if not response_draft and intent not in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "NEEDS_HUMAN_REVIEW"):
             intent = "NEEDS_HUMAN_REVIEW"

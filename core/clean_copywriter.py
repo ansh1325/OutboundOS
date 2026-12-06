@@ -53,6 +53,11 @@ BAD_NAME_TOKENS = {
     "page", "site", "menu", "call", "click", "read", "learn", "next", "back",
     "privacy", "policy", "terms", "copyright", "licensed", "insured", "bonded",
     "certified", "nearby",
+    "needs", "need", "began", "begin", "begins", "stays", "stay", "want", "wants",
+    "gets", "get", "uses", "use", "keeps", "keep", "makes", "make", "helps", "help",
+    "handles", "handle", "provides", "provide", "serves", "serve", "starts", "start",
+    "runs", "run", "offers", "offer", "works", "work", "looks", "look", "takes",
+    "take", "goes", "comes", "every", "someone", "anyone", "nobody", "people",
 }
 
 
@@ -101,7 +106,7 @@ def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
             "flood and", "mitigation &", "emergency plumber", "waterproofing consultant",
             "restoration in ", "plumbing in ", " office",
         )
-    ) or (low in ("macon", "peoria", "duluth", "akron", "chicago", "austin", "dallas", "atlanta"))
+    ) or (low in ("macon", "peoria", "duluth", "akron", "chicago", "austin", "dallas", "atlanta", "about", "home", "contact", "services", "dry", "needs", "began", "stays"))
     if clean and 3 <= len(clean) <= 28 and not bad_company:
         return f"Hey {clean} team,"
     return "Hi there,"
@@ -159,6 +164,7 @@ def sanitize_body(body: str, max_words: int = 100) -> str:
 
     # Strip hallucinated form/page claims (e.g. "8 fields", "3 subpages", "12 steps")
     text = re.sub(r'\b\d+\s+(fields|sub-?pages|screens)\b', 'the current intake', text, flags=re.IGNORECASE)
+    text = re.sub(r'\ban\s+(caller|call|homeowner|missed|shop|crew|team)\b', r'a \1', text, flags=re.IGNORECASE)
 
     # Strip any trailing personal sign-offs (e.g. Best,\nAnsh, Aaron, - Ansh) to prevent ESP fingerprinting & persona leaks
     text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|best|sincerely|cheers|regards)[\s,]*(-?\s*(?:ansh|aaron)|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
@@ -337,13 +343,13 @@ Return a valid JSON object with keys:
     touch1_body = (
         f"{salutation}\n\n"
         f"Quick honest note — I built a simple tool that sits behind a {ind_key} shop's main phone number. "
-        f"When an urgent call goes unanswered after hours or while crews are on a job, it texts the homeowner in seconds for their address and a photo straight to your cell.\n\n"
+        f"When a late or busy-hour call goes unanswered, it texts the homeowner in seconds for their address and a photo straight to your cell.\n\n"
         f"Open to a 20-second clip of how it looks, or already covered cleanly?"
     )
 
     fallbacks = {
         1: touch1_body,
-        2: f"{salutation}\n\nQuick follow-up — instead of urgent callers hanging up on voicemail or waiting on hold, your existing number texts them back immediately to grab their address and a damage photo.\n\nWorth sending a 20-second clip to see firsthand?",
+        2: f"{salutation}\n\nQuick follow-up — instead of emergency callers hanging up on voicemail or waiting on hold, your existing number texts them back immediately to grab their address and a damage photo.\n\nWorth sending a 20-second clip to see firsthand?",
         3: f"{salutation}\n\nSet up takes ~48 hours behind your current call forwarding—zero new phone numbers for customers and zero apps for your techs.\n\nOpen to taking a quick look, or already set cleanly?",
         4: f"{salutation}\n\nHappy to break down in two lines over email how crews wire missed-call texts behind their main number so after-hours jobs don't walk. Worth sending, or all set at {company_name}?",
         5: f"Closing the loop here for {company_name}. If catching missed after-hours calls ever moves up the list, feel free to reply anytime."
@@ -415,15 +421,15 @@ async def generate_dynamic_touch1(
 
     if is_water:
         named_hypotheses = [
-            ("direct_clip_offer", f"direct, friendly 2-sentence note explaining clearly that you built a lightweight text-back tool that sits behind {prompt_company}'s main phone line—so if an emergency call goes unanswered, the homeowner gets a fast text for their address & damage photo straight to your cell—and asking 'Open to a 20-second clip of how it looks, or already covered cleanly?'"),
-            ("voicemail_overflow_direct", f"honest peer note asking if after-hours or busy-hour water calls at {prompt_company} ever hit voicemail, plainly explaining your tool texts the caller in seconds off their existing number for address + photo before they call someone else, and asking 'Worth a quick 2-line look?'"),
-            ("live_answer_backup", f"respectful note acknowledging {prompt_company} likely answers live during the day, noting that when lines overlap at night a quick automated text from your existing number grabs address + photo in seconds while crews extract, and asking 'Worth seeing a quick example, or all set?'"),
-            ("zero_app_setup_angle", f"concise founder note for {prompt_company} in {city}: explain in one clear sentence how it plugs behind existing call forwarding (~48h setup, zero crew apps) to catch missed emergency calls via text, and ask 'Curious to see how it works, or happy with your setup?'"),
+            ("live_phone_test", f"plain-spoken note to {prompt_company}: explain concisely that you built a missed-call text helper behind a shop's existing line so emergency callers immediately get a text asking for their address and a damage photo straight to the contractor's own on-call phone, and end with ONE question offering a quick working sample sent to them so they can test it—zero call needed"),
+            ("overflow_gap_direct", f"direct founder note to {prompt_company} in {city}: note plainly that when late or busy-hour water calls miss live pickup, your tool texts callers back off their existing number for address + photo straight to their dispatch phone before they call another shop, and end with ONE single question asking 'Worth seeing a quick preview, or do your lines answer every ring live?'"),
+            ("zero_app_backup_net", f"respectful peer note positioning it purely as an overflow safety net (not replacing dispatchers or answering services): wires behind existing call forwarding (~48h setup, keeps their current number, zero crew apps), and ask ONE question: 'Open to a 2-line breakdown for {prompt_company}, or already covered cleanly?'"),
+            ("beta_builder_open", f"honest early-builder note for {prompt_company}: you built an automated missed-call photo + address texting layer behind a shop's main line and are opening early test spots for independent shops—offer to spin up a custom preview using {prompt_company}'s info so they can judge it in 20 seconds (NEVER claim existing live users or crews in a state!), and ask ONE question: 'Open to seeing one, or happy with how intake runs right now?'"),
         ]
     else:
         named_hypotheses = [
-            ("generic_overflow_check", f"direct, honest 2-sentence founder note to {prompt_company} explaining {offer or 'missed-call text intake'} behind their existing line and asking if worth a 20-second look or already covered cleanly"),
-            ("generic_booking_helper", f"concise 2-sentence note asking if after-hours inquiries at {prompt_company} in {city} ever hit voicemail and offering a quick 2-line overview"),
+            ("generic_overflow_check", f"direct, honest note to {prompt_company} explaining {offer or 'missed-call text intake'} behind their existing phone line and asking if they'd like a quick working preview or are already covered cleanly"),
+            ("generic_booking_helper", f"concise founder note asking if late or busy-hour inquiries at {prompt_company} in {city} ever hit voicemail and offering a quick 2-line look"),
         ]
 
     # Multi-Armed Bandit Exploitation (75%) / Exploration (25%) when a winning angle emerges
@@ -471,10 +477,10 @@ PROSPECT:
 {f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
 CRITICAL RULES FOR HIGH REPLY RATE & TRUST:
-1. Stay at or under 100 words MAX (natural 50-95 words gives you room to explain clearly without cramping). Sound like a plain-spoken founder—NEVER tricky, NEVER asking vague survey trivia so CSRs confuse you for a customer. Start the body sentence with a capital letter.
-2. BE CLEAR WHY YOU ARE EMAILING: Explain in one simple everyday sentence what you built (sits behind their main line and texts missed emergency callers back in seconds for their address + photo straight to your phone) and end with a low-friction yes/no question ("Open to a 20-second clip?" / "Worth a quick 2-line look, or already covered cleanly?").
+1. Stay at or under 100 words MAX (natural 45-90 words is ideal — clear, direct, and easy to skim on a phone). Sound like a practical software builder speaking 1-on-1—NEVER templated, NEVER survey trivia. Start the body sentence with a capital letter.
+2. WRITE FRESH & END WITH ONE SINGLE QUESTION: Follow the selected Angle above with your own natural wording—NEVER clone canned templates across emails, and NEVER stack two questions in one email (end with ONE clear, low-friction yes/no question so replying takes 2 seconds). Always say details go straight to "your phone" / "your on-call team's phone" (NEVER say "on my phone" or "to my phone"!).
 3. STRICT ZERO-LIE RULE: NEVER invent recent storms, recent city floods, River Road, downtown emergencies, social media posts, awards, or claim they "handled a flood last week"! Only state verified facts from Real Site Detail above if present (and never copy promotional history like "since 1830"). Avoid awkward possessives like "Props's".
-4. STRICTLY FORBIDDEN CLICHES & JARGON: NEVER use "YourShop", "YourTeam", "when your techs are tied up on a job", "dial the next shop on Google", "automatic check-in text", "intake log", "capture flow", "dispatch ticket", "photo text-back", "smooth process", "Ask because", "I'm the founder at", or "Aaron". Do not start the body with a placeholder company header like "YourShop, City.".
+4. STRICTLY FORBIDDEN CLICHES & JARGON: NEVER use "YourShop", "YourTeam", "slips through the cracks", "when a call comes in after hours while a crew is already on site", "when your techs are tied up on a job", "dial the next shop on Google", "automatic check-in text", "intake log", "capture flow", "dispatch ticket", "photo text-back", "smooth process", "Ask because", "I'm the founder at", or "Aaron". Do not start the body with a placeholder company header like "YourShop, City.".
 5. Zero URLs/links, zero dollar amounts, zero calendar/meeting push, zero personal sign-offs ("Best,", "Ansh").
 6. Return ONLY JSON with keys: "subject", "body".
 """
@@ -497,15 +503,21 @@ CRITICAL RULES FOR HIGH REPLY RATE & TRUST:
             raw_body = f"{greeting}\n\n{raw_body}"
         body = sanitize_body(raw_body, max_words=100)
         b_low = body.lower()
-        has_bad = any(tok in b_low for tok in (
-            "riverside st", "maple st", "main st", "you posted", "posted last week", "instagram post",
-            "aurora award", "$497", "$99/mo", "i've helped companies", "i’ve helped companies",
-            "walking out the door", "walking right out", "no strings attached", "pain right now",
-            "i'm the founder at", "i’m the founder at", "i am the founder at", "aaron shepherd",
-            "tied up on a job", "dial the next shop", "dialing the next shop", "smooth process for this",
-            "automatic check-in text", "recent flood", "flood response", "river road", "storm that flooded",
-            "since 18", "your 24/7 missed",
-        ))
+        has_bad = (
+            body.count("?") > 1
+            or any(tok in b_low for tok in (
+                "riverside st", "maple st", "main st", "you posted", "posted last week", "instagram post",
+                "aurora award", "$497", "$99/mo", "i've helped companies", "i’ve helped companies",
+                "walking out the door", "walking right out", "no strings attached", "pain right now",
+                "i'm the founder at", "i’m the founder at", "i am the founder at", "aaron shepherd",
+                "tied up on a job", "dial the next shop", "dialing the next shop", "smooth process for this",
+                "automatic check-in text", "recent flood", "flood response", "river road", "storm that flooded",
+                "since 18", "your 24/7 missed", "slips through the cracks", "slip through the cracks",
+                "while a crew is already on site",
+                "on my phone", "to my phone", "my cell",
+                "currently live for", "live for a few", "helping crews in",
+            ))
+        )
         has_fake_event = bool(FAKE_EVENT_REGEX.search(body))
         has_jargon = any(j in b_low for j in JARGON_PHRASES)
         if subj and body and len(body.split()) >= 22 and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
@@ -524,16 +536,20 @@ CRITICAL RULES FOR HIGH REPLY RATE & TRUST:
     else:
         fallbacks = [
             (
-                f"{co_short} after hours",
-                f"{greeting}\n\nI built a simple tool that sits behind a restoration shop's main line—if a late or overflow call goes unanswered, it texts the homeowner in seconds for their address and a damage photo straight to your cell.\n\nOpen to a 20-second clip of how it looks, or already covered?"
+                f"{co_short} dispatch",
+                f"{greeting}\n\nI built a simple missed-call text helper that sits behind a restoration line—if an emergency call goes unanswered, the homeowner immediately gets a text from your existing number asking for their address and a damage photo.\n\nHappy to send a quick working sample for {prompt_company} so you can see how it feels on a phone—open to a look?"
             ),
             (
                 f"quick q - {co_short}",
-                f"{greeting}\n\nQuick note—do late or busy-hour emergency calls at {prompt_company} ever hit voicemail when crews are on a job? Built a lightweight text-back off your existing number so callers send their address and a photo right away.\n\nWorth a quick look, or already handled live?"
+                f"{greeting}\n\nWhen late or busy-hour emergency calls at {prompt_company} roll to voicemail, my tool triggers an automatic text off your own number so callers reply with their address and a photo right away.\n\nWorth checking a short preview, or do your staff answer every call live?"
             ),
             (
-                f"{city_short} calls - {co_short[:10]}",
-                f"{greeting}\n\nI’m a software builder working with local crews—built a small missed-call helper that texts emergency callers in seconds from your current number so you get their address and damage photos instead of a hang-up.\n\nOpen to seeing a quick example, or all set right now?"
+                f"{city_short} after hours",
+                f"{greeting}\n\nQuick note—I’m opening a few early setups to wire missed-call photo + address texting behind an independent restoration team's existing forwarding (~48 hours, zero crew apps).\n\nWant me to share a 2-line breakdown for {prompt_company}, or already set cleanly?"
+            ),
+            (
+                f"question for {co_short}",
+                f"{greeting}\n\nI build software for emergency crews—made a small overflow backup where missed callers get a fast text off your current business number to send their street address and a water photo straight to your on-call cell.\n\nOpen to seeing a custom example for {prompt_company}, or covered there right now?"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

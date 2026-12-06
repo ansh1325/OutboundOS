@@ -104,7 +104,7 @@ def _run_foreground_server() -> int:
         sys.stderr = log_handle
         try:
             faulthandler.enable(file=log_handle, all_threads=True)
-            faulthandler.dump_traceback_later(30, repeat=False, file=log_handle)
+            faulthandler.dump_traceback_later(90, repeat=False, file=log_handle)
         except Exception:
             pass
 

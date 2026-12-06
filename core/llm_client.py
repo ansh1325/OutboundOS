@@ -1,7 +1,10 @@
 import json
+import time
 import httpx
 from typing import Dict, Any, Optional
 from config import settings
+
+_GROQ_TPD_EXHAUSTED_UNTIL: Dict[str, float] = {}
 
 class LLMClient:
     def __init__(self):
@@ -47,50 +50,33 @@ class LLMClient:
             return {"raw_response": text_resp}
 
     async def generate_text(self, prompt: str, system_prompt: str = "") -> str:
-        # Priority order:
-        # 1. Zhipu GLM (GLM-4-Flash is permanently free & Claude-level reasoning)
-        if self.zhipu_key and (self.provider in ("auto", "glm")):
-            try:
-                return await self._call_zhipu_glm(prompt, system_prompt)
-            except Exception as e:
-                print(f"[LLM] GLM call failed: {e}, falling back...")
+        prov = (self.provider or "auto").lower().strip()
+        # Try explicit preferred provider first, then fall back across any configured real providers cleanly
+        providers_ordered = []
+        preferred_map = {
+            "glm": ("glm", self.zhipu_key, self._call_zhipu_glm),
+            "groq": ("groq", self.groq_key, self._call_groq),
+            "openrouter": ("openrouter", self.openrouter_key, self._call_openrouter),
+            "gemini": ("gemini", self.gemini_key, self._call_gemini),
+            "openai": ("openai", self.openai_key, self._call_openai),
+            "anthropic": ("anthropic", self.anthropic_key, self._call_anthropic),
+        }
+        default_chain = ("glm", "groq", "openrouter", "gemini", "openai", "anthropic")
+        if prov in preferred_map:
+            providers_ordered.append(preferred_map[prov])
+        for name in default_chain:
+            if name != prov:
+                providers_ordered.append(preferred_map[name])
 
-        # 2. Groq (Ultra fast Llama-3.3-70B)
-        if self.groq_key and (self.provider in ("auto", "groq")):
+        for name, key, caller in providers_ordered:
+            if not key:
+                continue
             try:
-                return await self._call_groq(prompt, system_prompt)
+                return await caller(prompt, system_prompt)
             except Exception as e:
-                print(f"[LLM] Groq call failed: {e}, falling back...")
+                print(f"[LLM] {name} call failed: {e}, falling back...")
 
-        # 3. OpenRouter (Free DeepSeek-R1 / Qwen-2.5)
-        if self.openrouter_key and (self.provider in ("auto", "openrouter")):
-            try:
-                return await self._call_openrouter(prompt, system_prompt)
-            except Exception as e:
-                print(f"[LLM] OpenRouter call failed: {e}, falling back...")
-
-        # 4. Gemini Free Tier
-        if self.gemini_key and (self.provider in ("auto", "gemini")):
-            try:
-                return await self._call_gemini(prompt, system_prompt)
-            except Exception as e:
-                print(f"[LLM] Gemini call failed: {e}, falling back...")
-
-        # 5. OpenAI (ChatGPT)
-        if self.openai_key and (self.provider in ("auto", "openai")):
-            try:
-                return await self._call_openai(prompt, system_prompt)
-            except Exception as e:
-                print(f"[LLM] OpenAI call failed: {e}, falling back...")
-
-        # 6. Anthropic (Claude)
-        if self.anthropic_key and (self.provider in ("auto", "anthropic")):
-            try:
-                return await self._call_anthropic(prompt, system_prompt)
-            except Exception as e:
-                print(f"[LLM] Anthropic call failed: {e}, falling back...")
-
-        # 5. Local Ollama (Completely unlimited, 100% offline)
+        # Local Ollama (Completely unlimited, 100% offline)
         try:
             async with httpx.AsyncClient(timeout=3.0) as client:
                 resp = await client.get(f"{self.ollama_url}/api/tags")
@@ -99,7 +85,7 @@ class LLMClient:
         except Exception:
             pass
 
-        # 6. Built-in Offline Simulation Engine (Zero rate limits, $0, always works)
+        # Built-in Fail-Closed Offline Mock
         return await self._call_heuristic_mock(prompt, system_prompt)
 
     async def _call_zhipu_glm(self, prompt: str, system_prompt: str) -> str:
@@ -138,10 +124,17 @@ class LLMClient:
                 candidate_models.append(m)
 
         last_err = None
+        now_mono = time.monotonic()
+        active_models = [m for m in candidate_models if _GROQ_TPD_EXHAUSTED_UNTIL.get(m, 0.0) <= now_mono]
+        if not active_models:
+            active_models = candidate_models
+
         async with httpx.AsyncClient(timeout=30.0) as client:
             for round_idx in range(2):
-                saw_rate_limit = False
-                for model_name in candidate_models:
+                saw_rpm_limit = False
+                for model_name in active_models:
+                    if _GROQ_TPD_EXHAUSTED_UNTIL.get(model_name, 0.0) > time.monotonic():
+                        continue
                     payload = {
                         "model": model_name,
                         "messages": [
@@ -155,7 +148,11 @@ class LLMClient:
                         return resp.json()["choices"][0]["message"]["content"]
                     last_err = f"Groq API error {resp.status_code} ({model_name}): {resp.text[:220]}"
                     if resp.status_code == 429:
-                        saw_rate_limit = True
+                        body_low = resp.text.lower()
+                        if "tokens per day" in body_low or "tpd" in body_low:
+                            _GROQ_TPD_EXHAUSTED_UNTIL[model_name] = time.monotonic() + 1800.0
+                            continue
+                        saw_rpm_limit = True
                         try:
                             ra = float(resp.headers.get("retry-after", "1.5") or 1.5)
                         except ValueError:
@@ -164,7 +161,7 @@ class LLMClient:
                         continue
                     if resp.status_code not in (404, 503):
                         break
-                if not saw_rate_limit or round_idx == 1:
+                if not saw_rpm_limit or round_idx == 1:
                     break
         raise Exception(last_err or "Groq API failed across all models")
 

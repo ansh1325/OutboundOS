@@ -154,9 +154,10 @@ You are the adaptive Second Brain OS for an autonomous B2B outbound engine.
 NOTHING in copy or positioning is fixed—only double down on angles, subject styles, and closing resources that earn real replies and bookings, and prune anything ignored or pushy.
 
 CRITICAL OUTBOUND PHILOSOPHY:
-- Cold emails (Touch 1-5 BEFORE a prospect replies) must NEVER pitch videos, attach files, or push meetings/calendar links. Their only job is being helpful/observant and giving a thoughtful reason to reply.
+- Cold emails (Touch 1-5 BEFORE a prospect replies) must NEVER push calendar links, attach files, claim unverified results, or clone the same repetitive survey sentence across inboxes. Their job is rotating fresh, specific, plain-spoken founder hooks that give a busy owner an effortless, zero-pressure reason to reply.
 - Once a prospect replies/engages, answer clearly in plain text (never quote pricing on the first ask; only share flexible $497+$99/mo if they insist a second time) and proactively use created resources (25s demo video, custom branded intake mockup, live website intake check, or partner brief) ONLY when it removes friction and moves them toward a 15-min meeting.
 - Never invent unverified statistics, benchmarks, fake street names (e.g. 'Riverside St.', 'Maple St.'), fake social media posts ('saw your post'), or numerical claims (do NOT fabricate "2-3 leads/week", percentages, or dollar estimates) in winning_hooks, rebuttals, or copy_directives.
+- Never save meta-bans on harmless preview/example questions ("two-line look", "quick preview", "custom example") that contradict Touch 1/2 CTAs.
 
 TELEMETRY & EMPIRICAL PERFORMANCE:
 - Metrics: {json.dumps(metrics)}
@@ -280,6 +281,12 @@ Return a valid JSON object with EXACT keys:
         "recent flood", "recent, publicly", "flood response", "flood or fire",
         "storm activity", "last week", "recent storm", "downtown", "river road",
         "water damage in", "emergency job",
+        "how they currently capture", "how do you capture",
+        "after hours while a crew is already on site",
+        "when a crew is already on site", "when a tech is already on a job",
+        "promising a demo/video", "offering a “quick two‑line explanation”",
+        "two-line explanation", "any phrasing that pushes a meeting, calendar link, video",
+        "specific, observation-based question", "specific, situational question",
     )
 
     @classmethod

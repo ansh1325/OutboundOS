@@ -31,7 +31,8 @@ BLOCKED_DOMAINS = [
     'google.com', 'googleadservices.com', 'facebook.com', 'linkedin.com',
     'mapquest.com', 'expertise.com', 'porch.com', 'nextdoor.com', 'indeed.com',
     'restorenearme', 'restorationlocal', 'restopros', 'waterdamagelocal', 'directcolors', 'bark.com', 'houzz.com',
-    'chamber.', 'chamberofcommerce', '.gov', '.edu', 'association', 'directory'
+    'chamber.', 'chamberofcommerce', '.gov', '.edu', 'association', 'directory',
+    'restoreradar', 'birdeye', 'upcity', 'clutch.co', 'superpages', 'manta.com', 'kompass', 'hubbiz',
 ]
 
 GENERIC_ROLE_PREFIXES = ('info@', 'contact@', 'office@', 'support@', 'admin@', 'service@', 'sales@', 'hello@')
@@ -173,6 +174,10 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
         return False
     if any(email_domain.endswith(tld) for tld in NON_US_TLDS):
         return False
+    if email_domain.endswith(('.org', '.gov', '.edu', '.mil')):
+        return False
+    if any(b in email_domain for b in ('211info', 'conservice')):
+        return False
     if any(bad in email_domain for bad in (
         'domain.com', 'example.com', 'email.com', 'test.com', 'website.com', 'mailservice.com',
         'gmial.com', 'gmal.com', 'gmai.com', 'yaho.com', 'hotmal.com', 'outlok.com',
@@ -188,12 +193,18 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
         'billing@', 'postmaster@', 'careers@', 'jobs@', 'hr@', 'marketing@', 'press@',
         'media@', 'feedback@', 'sales@', 'purchaseorder@', 'accounting@', 'invoices@',
         'payroll@', 'legal@', 'dmca@', 'compliance@', 'security@',
+        'welcome@', 'help@', 'subscriptions@', 'customersupport@',
         'adminstration@', 'suport@', 'contac@', 'managment@', 'recption@', 'servcie@',
     )):
         return False
     local_part = el.split("@", 1)[0]
     if local_part in ('po', 'ap', 'ar', 'hr'):
         return False
+    if email_domain in FREE_EMAIL_DOMAINS:
+        if local_part in ('info', 'contact', 'support', 'admin', 'sales', 'office', 'test', 'mail', 'hello', 'user', 'name', 'email', 'inquiry'):
+            return False
+        if len(local_part) >= 28:
+            return False
     # Exact-match rank-and-rent SEO farm domains frequently bounce on dead info@ mailboxes
     dom_slug = email_domain.split(".", 1)[0]
     kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service") if kw in dom_slug)
@@ -220,15 +231,34 @@ GENERIC_BRAND_TOKENS = (
 
 
 def _is_generic_brand(name: str) -> bool:
-    """Returns True if a scraped or LLM-suggested company title is a generic SEO/directory/page heading."""
+    """Returns True if a scraped or LLM-suggested company title is a generic SEO/directory/page heading or phone string."""
     low = (name or "").strip().lower()
     if not low or len(low) < 3:
         return True
+    if re.match(r"^\d+\s+", low) or sum(1 for c in low if c.isdigit()) >= 4 or re.search(r"\(\d{3}\)|\d{3}[-.\s]\d{3}", low):
+        return True
     if low in ("about us", "home", "contact", "contact us", "services", "iicrc", "same", "storm damage", "orlando office"):
         return True
-    if re.search(r"\b(?:restoration|plumbing|water damage|waterproofing)\s+(?:in|of|near)\s+[a-z]", low):
+    if re.search(r"\b(?:restoration|plumbing|water damage|water mitigation|waterproofing|mold remediation)\s+(?:services\s+|companies\s+)?(?:in|of|near|for)\s+[a-z]", low):
         return True
-    return low.startswith(GENERIC_BRAND_TOKENS) or any(tok in low for tok in ("iicrc", "global locator", "about us", "free local quote"))
+    return low.startswith(GENERIC_BRAND_TOKENS) or any(
+        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies")
+    )
+
+
+WATER_TRADE_KEYWORDS = (
+    "water damage", "restoration", "mitigation", "remediation", "flood",
+    "mold", "plumb", "waterproof", "basement", "crawl space", "sewage",
+    "fire damage", "dry out", "dry-out", "extraction", "structural drying",
+)
+
+
+def _is_relevant_trade_site(site_text: str, domain: str = "", title: str = "") -> bool:
+    """Deterministic fast check verifying scraped text actually belongs to restoration/water/plumbing trades."""
+    blob = f"{title} {domain} {site_text}".lower()
+    if len((site_text or "").strip()) < 100 and not domain:
+        return True
+    return any(kw in blob for kw in WATER_TRADE_KEYWORDS)
 
 
 def _clean_brand(raw_title: str, dom_slug: str) -> str:
@@ -280,7 +310,12 @@ def verify_mx(email: str) -> bool:
             return False
         # Strip trailing dot, lowercase, and filter out Null MX ('.') or empty
         mx_hosts = [str(r.exchange).rstrip('.').strip().lower() for r in sorted(answers, key=lambda r: getattr(r, 'preference', 10))]
-        valid_mx = [h for h in mx_hosts if h and h not in ('.', 'localhost', '127.0.0.1', '0.0.0.0')]
+        bad_mx_tokens = ("park", "sedoparking", "bodis", "above.com", "expired", "nullmx")
+        valid_mx = [
+            h for h in mx_hosts
+            if h and h not in (".", "localhost", "127.0.0.1", "0.0.0.0")
+            and not any(tok in h for tok in bad_mx_tokens)
+        ]
         if not valid_mx:
             return False
         mx_hosts = valid_mx
@@ -347,13 +382,12 @@ async def _extract_site_intelligence_with_llm(site_text: str, url: str, candidat
     return {}
 
 
-async def fetch_site_details(url: str) -> Dict[str, str]:
+async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[str, Any]:
     """
-    Crawls company site (homepage, about, team, contact) to extract email, phone, and decision maker.
-    If email is missing or generic (info@/contact@), extracts owner name via LLM and runs
-    catch-all-safe Nominative Email Enrichment (+ optional Anymail Finder fallback).
+    Crawls company site (homepage + focused contact/about/team subpages) to extract email, phone, and decision maker.
+    Rejects non-trade sites deterministically before expensive LLM calls.
     """
-    details = {'email': '', 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': ''}
+    details: Dict[str, Any] = {'email': '', 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': '', 'reachable': False, 'rejected_icp': False}
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
     parsed = urlparse(url)
     root_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else url.rstrip('/')
@@ -406,18 +440,18 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
         return chosen, phone, dm
 
     candidate_urls = [url]
-    for path in ("/contact", "/contact-us", "/team", "/our-team", "/about", "/about-us", "/staff", "/privacy-policy"):
+    for path in ("/contact", "/contact-us", "/about", "/team"):
         u = f"{root_url}{path}"
         if u.rstrip('/') != url.rstrip('/') and u not in candidate_urls:
             candidate_urls.append(u)
 
     try:
         async with httpx.AsyncClient(timeout=2.8, follow_redirects=True, headers=headers) as client:
-            # Fetch primary page first; crawl contact/team/about subpages concurrently if personal email/DM missing
             async def _get_and_extract(target_url: str) -> bool:
                 try:
                     resp = await client.get(target_url)
                     if resp.status_code == 200 and resp.text:
+                        details['reachable'] = True
                         chosen, phone, dm = extract_from_html(resp.text)
                         if chosen:
                             is_curr_generic = (not details['email']) or any(
@@ -430,7 +464,7 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
                             details['phone'] = phone
                         if dm and not details['decision_maker']:
                             details['decision_maker'] = dm
-                        if len(collected_text_chunks) < 4:
+                        if len(collected_text_chunks) < 3:
                             txt = BeautifulSoup(resp.text, "html.parser").get_text(" ", strip=True)
                             if txt:
                                 collected_text_chunks.append(txt[:650])
@@ -440,6 +474,12 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
                 return False
 
             await _get_and_extract(candidate_urls[0])
+            joined_home = " ".join(collected_text_chunks)
+            if require_water_icp and len(joined_home) >= 140 and not _is_relevant_trade_site(joined_home, domain=site_host):
+                details['email'] = ''
+                details['rejected_icp'] = True
+                return details
+
             has_personal = bool(details['email']) and not any(
                 details['email'].startswith(p + "@") for p in ("info", "contact", "admin", "office", "service", "sales", "hello")
             )
@@ -448,19 +488,26 @@ async def fetch_site_details(url: str) -> Dict[str, str]:
     except Exception:
         pass
 
-    # Step 2 + Step 1: Run LLM Intelligence only when at least 1 clean email exists (avoids 10s wasted API waits on dead sites)
+    joined_all = " ".join(collected_text_chunks)
+    if require_water_icp and len(joined_all) >= 140 and not _is_relevant_trade_site(joined_all, domain=site_host):
+        details['email'] = ''
+        details['rejected_icp'] = True
+        return details
+
+    # Run LLM Intelligence only when multiple emails or personal owner lookup is needed (conserves daily LLM TPD quota)
     is_generic_email = (not details['email']) or any(
         details['email'].startswith(p + "@") for p in ("info", "contact", "admin", "office", "service", "sales", "hello")
     )
-    if all_clean_candidates and (is_generic_email or not details['decision_maker'] or len(all_clean_candidates) > 1) and collected_text_chunks:
+    need_llm_intel = (len(all_clean_candidates) > 1) or (not details['decision_maker'] and len(all_clean_candidates) == 1 and not is_generic_email)
+    if all_clean_candidates and need_llm_intel and collected_text_chunks:
         try:
             intel = await asyncio.wait_for(
                 _extract_site_intelligence_with_llm(
-                    " ".join(collected_text_chunks),
+                    joined_all,
                     root_url,
                     candidate_emails=all_clean_candidates,
                 ),
-                timeout=8.0,
+                timeout=5.0,
             )
         except Exception:
             intel = {}
@@ -626,7 +673,7 @@ class LeadReplenisher:
         attempts = 0
         max_attempts_per_cycle = min(len(combined_metros), 15)
         start_mono = time.monotonic()
-        metro_deadline = start_mono + 50.0
+        metro_deadline = start_mono + 65.0
         while len(added_leads) < target_count and attempts < max_attempts_per_cycle:
             if time.monotonic() >= metro_deadline:
                 print(f"[LeadReplenisher] Soft metro budget reached ({int(time.monotonic() - start_mono)}s); wrapping cleanly at metro_idx={metro_idx}.")
@@ -658,36 +705,36 @@ class LeadReplenisher:
                     return [f"{term} {full_l} contact".strip() for term in base_terms]
                 qsets = [
                     [
-                        f'emergency water damage restoration {c_val} {s_val} ("@gmail.com" OR "info@" OR "contact@" OR "email")',
-                        f"licensed water mitigation company {c_val} {s_val} team contact",
+                        f'water damage restoration company {c_val} {s_val} contact',
+                        f'licensed water mitigation contractor {c_val} {s_val}',
                     ],
                     [
-                        f'flood cleanup mold remediation {c_val} {s_val} ("@gmail.com" OR "info@" OR "email")',
-                        f"24/7 water extraction restoration contractor {c_val} {s_val}",
+                        f'flood cleanup mold remediation {c_val} {s_val} contact',
+                        f'24/7 water extraction restoration contractor {c_val} {s_val}',
                     ],
                     [
-                        f'water mitigation dry out contractor {c_val} {s_val} ("@gmail.com" OR "info@" OR "contact@")',
-                        f"independent water damage restoration {c_val} {s_val} about",
+                        f'water mitigation dry out contractor {c_val} {s_val} email',
+                        f'independent water damage restoration {c_val} {s_val}',
                     ],
                     [
-                        f"residential water damage repair contractor {c_val} {s_val} email",
-                        f'emergency flood restoration company {c_val} {s_val} ("info@" OR "@gmail.com")',
+                        f'residential water damage repair {c_val} {s_val} contact',
+                        f'emergency flood restoration company {c_val} {s_val}',
                     ],
                     [
-                        f'water damage restoration {c_val} {s_val} ("@gmail.com" OR "info@" OR "contact@" OR "email")',
-                        f"flood damage dry out specialist {c_val} {s_val} contact",
+                        f'water damage restoration {c_val} {s_val} ("@gmail.com" OR "info@" OR "contact@")',
+                        f'flood damage dry out specialist {c_val} {s_val} contact',
                     ],
                     [
-                        f'sewage backup cleanup restoration {c_val} {s_val} ("info@" OR "@gmail.com" OR "email")',
-                        f"storm flood restoration company {c_val} {s_val}",
+                        f'sewage backup cleanup restoration {c_val} {s_val} contact',
+                        f'storm flood restoration company {c_val} {s_val}',
                     ],
                     [
-                        f'crawl space mold remediation {c_val} {s_val} ("info@" OR "@gmail.com" OR "contact@")',
-                        f"basement waterproofing contractor {c_val} {s_val} contact",
+                        f'crawl space mold remediation {c_val} {s_val} contact',
+                        f'basement waterproofing contractor {c_val} {s_val}',
                     ],
                     [
-                        f'fire and water damage restoration {c_val} {s_val} ("info@" OR "@gmail.com" OR "email")',
-                        f"independent emergency restoration company {c_val} {s_val}",
+                        f'fire and water damage restoration {c_val} {s_val} contact',
+                        f'independent emergency restoration company {c_val} {s_val}',
                     ],
                 ]
                 return qsets[p_val % len(qsets)]
@@ -735,9 +782,11 @@ class LeadReplenisher:
                         continue
                     if url_path.count('/') > 4:
                         continue
+                    if '?' in href_lower and any(tok in href_lower for tok in ('city=', 'state=', 'zip=')):
+                        continue
 
                     domain = href.replace('https://', '').replace('http://', '').replace('www.', '').split('/')[0].lower()
-                    if not domain or domain in existing_domains or domain in seen_batch_domains:
+                    if not domain or domain.endswith(('.org', '.gov', '.edu', '.mil')) or domain in existing_domains or domain in seen_batch_domains:
                         continue
 
                     clean_dom_no_tld = domain.split('.')[0]
@@ -769,12 +818,12 @@ class LeadReplenisher:
                 href, domain, clean_name, c_m, s_m, fl_m, snip_em = item
                 async with crawl_sem:
                     try:
-                        info = await fetch_site_details(href)
-                        if not info.get('email') and snip_em:
+                        info = await fetch_site_details(href, require_water_icp=is_water_damage)
+                        if not info.get('email') and snip_em and not info.get('rejected_icp') and info.get('reachable'):
                             info['email'] = snip_em
                         return href, domain, clean_name, c_m, s_m, fl_m, info
                     except Exception:
-                        return href, domain, clean_name, c_m, s_m, fl_m, {'email': snip_em} if snip_em else {}
+                        return href, domain, clean_name, c_m, s_m, fl_m, {}
 
             crawled_batch = []
             if candidate_sites:
@@ -790,7 +839,9 @@ class LeadReplenisher:
                 if len(added_leads) >= target_count:
                     break
                 email = (site_info.get('email') or '').strip().lower()
-                if not email or '@' not in email:
+                if not email or '@' not in email or site_info.get('rejected_icp'):
+                    continue
+                if not is_clean_lead_email(email, website_domain=domain):
                     continue
                 if email in existing_emails or is_email_suppressed(email):
                     continue
@@ -942,7 +993,7 @@ class LeadReplenisher:
                     cand, dom, site_url = entry
                     async with extra_sem:
                         try:
-                            return cand, dom, await fetch_site_details(site_url)
+                            return cand, dom, await fetch_site_details(site_url, require_water_icp=is_water_damage)
                         except Exception:
                             return cand, dom, {}
                 try:
@@ -959,22 +1010,32 @@ class LeadReplenisher:
             for cand, dom, s_info in ready_extra:
                 if len(added_leads) >= target_count or time.monotonic() >= start_mono + 112.0:
                     break
+                if s_info.get("rejected_icp"):
+                    continue
                 site_url = (cand.get("website") or "").strip()
-                direct_email = (cand.get("email") or s_info.get("email") or "").strip().lower()
+                direct_email = (s_info.get("email") or cand.get("email") or "").strip().lower()
                 dm_name = s_info.get("decision_maker") or "Owner"
                 phone_val = s_info.get("phone") or ""
+                pitch_val = (cand.get("intent_signal") or cand.get("bio_snippet") or s_info.get("pitch_angle") or "")[:280]
 
                 if not direct_email or "@" not in direct_email:
                     continue
+                if not is_clean_lead_email(direct_email, website_domain=dom):
+                    continue
                 if direct_email in existing_emails or is_email_suppressed(direct_email):
+                    continue
+                email_dom = direct_email.split("@", 1)[1].strip().lower()
+                if email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains:
                     continue
                 if not await loop.run_in_executor(None, verify_mx, direct_email):
                     continue
 
-                cname = (cand.get("company_name") or "").strip()[:45]
+                cname = (s_info.get("company_name") or cand.get("company_name") or "").strip()[:45]
                 if _is_generic_brand(cname):
-                    slug = (dom.split(".")[0] if dom else "partner").replace("-", " ").title()
-                    cname = slug if not _is_generic_brand(slug) else "Local Partner"
+                    slug = (dom.split(".")[0] if dom else "").replace("-", " ").title()
+                    cname = slug if slug and not _is_generic_brand(slug) else ""
+                if len(cname) < 3 or _is_generic_brand(cname):
+                    continue
                 lead_rec = {
                     "company_name": cname,
                     "location": fallback_loc,
@@ -984,12 +1045,14 @@ class LeadReplenisher:
                     "email": direct_email,
                     "phone": phone_val,
                     "decision_maker": dm_name,
-                    "site_signal": (cand.get("intent_signal") or cand.get("bio_snippet") or s_info.get("pitch_angle") or "")[:280],
-                    "lead_score": 88.0,
+                    "site_signal": pitch_val,
+                    "lead_score": _score_lead_priority(direct_email, dm_name, pitch_val, source=cand.get("source") or "web_serp"),
                 }
                 lid = save_lead(campaign_id, lead_rec)
                 if dom:
                     existing_domains.add(dom)
+                if email_dom not in FREE_EMAIL_DOMAINS:
+                    existing_domains.add(email_dom)
                 existing_emails.add(direct_email)
 
                 from core.clean_copywriter import generate_dynamic_touch1
@@ -1000,8 +1063,9 @@ class LeadReplenisher:
                     lead_idx=len(added_leads),
                     offer=camp_offer or None,
                     icp=camp_icp or None,
+                    pitch_angle=pitch_val or None,
                 )
-                if save_outreach(lid, channel="email", subject=t1["subject"], body=t1["body"], step=1):
+                if save_outreach(lid, channel="email", subject=t1["subject"], body=t1["body"], step=1, angle_tag=t1.get("angle_tag")):
                     added_leads.append(lead_rec)
                     print(f"[LeadReplenisher] Multi-channel ({cand.get('source')}) verified & drafted: {cname} ({direct_email})")
 

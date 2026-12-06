@@ -41,6 +41,8 @@ HALLUCINATION_PHRASES = (
     "i'm the founder at",
     "i’m the founder at",
     "i am the founder at",
+    "currently live for",
+    "live for a few",
 )
 
 JARGON_PHRASES = (
@@ -282,7 +284,7 @@ class SalesQAGate:
                 f"Original Body:\n{txt}\n\n"
                 f"Rules:\n"
                 f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks.\n"
-                f"- Keep it clear and natural (up to 100 words max — no artificial cramping): plainly mention what we built (missed emergency calls get a fast automated text from their own number asking for address & damage photo straight to their on-call phone) and ask a low-friction yes/no question like 'Open to a 20-second clip of how it looks, or already covered cleanly?'.\n"
+                f"- Keep it clear and natural (up to 100 words max — no artificial cramping): plainly state what we built (missed calls trigger a fast text off their own number for address & damage photo straight to their cell) and ask ONE simple yes/no question (never two stacked questions, never 'slips through the cracks').\n"
                 f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly').\n"
                 f"- STRICT ZERO-LIE RULE: NEVER invent floods, storms, cleanups, dates, streets, or awards.\n"
                 f'Return ONLY JSON: {{"subject": "...", "body": "..."}}'

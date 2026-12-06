@@ -356,9 +356,9 @@ class SequenceManager:
         site_signal = (lead.get("site_signal") or "").strip()
 
         step_goals = {
-            2: "Touch 2 (Day 3): Clear 45-90 word follow-up (up to 100 words max) explaining plainly how it protects missed calls (your own number texts the caller immediately so they reply with their address & photo straight to your on-call cell) and asking 'Worth sending a 20-sec clip to see firsthand?'",
-            3: "Touch 3 (Day 7): Helpful 45-90 word peer note (up to 100 words max) highlighting zero crew hassle (~48h setup behind existing forwarding, no new apps or phone numbers)—ask casually if worth a quick look or if overflow calls are covered cleanly.",
-            4: "Touch 4 (Day 11): Humble 35-75 word check-in offering to write back clearly over email how it sits behind their main number, or leave it if covered.",
+            2: "Touch 2 (Day 3): Clear 45-85 word follow-up (up to 100 words max) without repeating Touch 1's wording—contrast why emergency callers hang up on voicemail vs instantly texting back their street address & photo off your existing number, and end with ONE easy question: 'Want me to build a quick working preview with your shop's info?'",
+            3: "Touch 3 (Day 7): Practical 45-85 word note (up to 100 words max) removing crew/tech friction—connects behind existing call forwarding (~48h setup), keeps their same office number & answering service intact as pure overflow backup, zero new apps for field techs. Ask ONE question cleanly: 'Useful safety net for busy nights, or already airtight?'",
+            4: "Touch 4 (Day 11): Humble 35-70 word check-in offering to run a quick live test preview or explain setup cleanly in 2 lines over email—no phone pressure.",
             5: "Touch 5 (Day 15): Brief 25-45 word polite closing note releasing any pressure."
         }
         goal = step_goals.get(step, step_goals[5])
@@ -382,7 +382,9 @@ ANTI-SLOP & ZERO-LIE RULES:
 - Sound like an ordinary software builder texting/emailing a shop owner — NEVER like a template or survey!
 - STRICT ZERO-LIE RULE: NEVER invent recent local storms, recent floods, river road cleanups, or social media posts!
 - FORBIDDEN CLICHES: NEVER write "Just a quick thought from my end", "when a line goes unanswered", "dial the next shop on Google", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "i'd love to", "pain right now", "$4,000-$8,000", "how our line works", or any jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
-- Prospect has NOT replied yet: DO NOT push calls, meetings, or calendar links. (Only Touch 2 may ask cleanly "Worth sending a 20-sec clip?" if natural.)
+- Keep to ONE single clear question at the end (never stack 2 separate questions).
+- Prospect has NOT replied yet: DO NOT push calls, meetings, or calendar links.
+- FORBIDDEN CLONES: NEVER write "slips through the cracks", "while a crew is already on site", "How do you capture a homeowner's address", or "dial the next".
 - Stay at or under 100 words MAX (use natural 45-90 words when clarity helps reply rate).
 - NEVER sign with any personal name ("Ansh", "Aaron", "Best,").
 - Return ONLY JSON with key "body".
@@ -391,12 +393,13 @@ ANTI-SLOP & ZERO-LIE RULES:
             llm_res = await llm.generate_json(prompt, "You write clear, natural B2B follow-ups (up to 100 words max) that sound completely human with zero invented emergencies.")
             raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
             b_low = raw_body.lower()
-            has_bad = any(tok in b_low for tok in (
+            has_bad = raw_body.count("?") > 1 or any(tok in b_low for tok in (
                 "riverside st", "maple st", "main st", "aurora award", "water regs", "you posted",
                 "posted last week", "walking out the door", "no strings attached", "pain right now",
                 "$4,000-$8,000", "$4,000‑$8,000", "thought from my end", "before dialing the next",
                 "dial the next shop", "tied up on a job", "smooth process", "aaron",
                 "recent flood", "flood response", "river road", "storm that flooded", "how our line works",
+                "slips through the cracks", "slip through the cracks", "while a crew is already on site",
             ))
             has_fake_event = bool(FAKE_EVENT_REGEX.search(raw_body))
             has_jargon = any(j in b_low for j in JARGON_PHRASES)
@@ -419,19 +422,19 @@ ANTI-SLOP & ZERO-LIE RULES:
             elif step == 2:
                 body = (
                     f"{greeting}\n\n"
-                    f"Quick follow-up — if nobody catches an emergency call on your line, your existing number texts the caller immediately so they reply with their address and a damage photo straight to your cell.\n\n"
-                    f"Worth sending a 20-second clip?"
+                    f"Quick follow-up — most emergency callers hang up instead of waiting on hold or leaving a voicemail. When that happens, your current business number texts them back immediately to collect their street address and a damage photo before they move on.\n\n"
+                    f"Want me to send a quick working sample for {safe_company}?"
                 )
             elif step == 3:
                 body = (
                     f"{greeting}\n\n"
-                    f"Connects behind your existing call forwarding in about 48 hours—no new phone numbers for homeowners and zero apps for your crew.\n\n"
-                    f"Worth a quick look, or already covered cleanly?"
+                    f"Worth noting it doesn’t touch your website or swap out your answering team—it wires quietly behind existing call forwarding (~48h setup) strictly as an overflow net, with zero new apps for your crew.\n\n"
+                    f"Helpful as backup on busy nights, or already airtight?"
                 )
             elif step == 4:
                 body = (
                     f"{greeting}\n\n"
-                    f"Happy to share in two lines over email how crews wire missed-call texts behind their main number, or all set on after-hours call handling?"
+                    f"Happy to wire a quick test preview with {safe_company}'s info so you can see the homeowner text firsthand over email—no phone call needed. Fair to send that over?"
                 )
             else:
                 body = (

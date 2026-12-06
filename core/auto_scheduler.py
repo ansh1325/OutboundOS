@@ -285,6 +285,10 @@ class AutoScheduler:
                 # Later US timezones still opening today; check again in 10 mins
                 self._held_retry_until = now_local + timedelta(minutes=10)
                 print(f"[AutoScheduler] {held_outside} prospect(s) held outside US business hours (Remaining capacity: {remaining_after}). Retrying automatically in 10 mins.")
+            elif remaining_after > 0:
+                # Capacity remains today (e.g. replenisher reservoir ran thin); check again when replenish cooldown expires
+                self._held_retry_until = now_local + timedelta(minutes=12)
+                print(f"[AutoScheduler] Capacity remains today ({remaining_after}); retrying lead replenishment & dispatch in 12 mins.")
             else:
                 self._held_retry_until = None
                 print(f"[AutoScheduler] Daily cycle completed. Next run scheduled after Pacific midnight / 24h.")
