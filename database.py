@@ -254,6 +254,30 @@ def init_db():
     if "action_taken" not in existing_outreach_cols:
         cursor.execute("ALTER TABLE outreach ADD COLUMN action_taken TEXT")
 
+    # CRM / Hunter / Pipedrive / Close Workspace Migrations
+    cursor.execute("PRAGMA table_info(leads)")
+    existing_lead_cols = [r["name"] for r in cursor.fetchall()]
+    for col_name, col_def in (
+        ("email_confidence", "INTEGER DEFAULT 0"),
+        ("email_verification_status", "TEXT DEFAULT ''"),
+        ("domain_pattern", "TEXT DEFAULT ''"),
+        ("next_action", "TEXT DEFAULT ''"),
+        ("next_action_at", "TIMESTAMP"),
+        ("custom_demo_url", "TEXT DEFAULT ''"),
+    ):
+        if col_name not in existing_lead_cols:
+            cursor.execute(f"ALTER TABLE leads ADD COLUMN {col_name} {col_def}")
+
+    cursor.execute("PRAGMA table_info(dossiers)")
+    existing_dossier_cols = [r["name"] for r in cursor.fetchall()]
+    for col_name, col_def in (
+        ("activity_log", "TEXT DEFAULT '[]'"),
+        ("pipeline_stage", "TEXT DEFAULT ''"),
+        ("probability", "INTEGER DEFAULT 25"),
+    ):
+        if col_name not in existing_dossier_cols:
+            cursor.execute(f"ALTER TABLE dossiers ADD COLUMN {col_name} {col_def}")
+
     # Permanent Suppression List table (Zero tolerance for sending to unsubscribed / bounced leads)
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS suppression_list (
@@ -528,8 +552,12 @@ def save_lead(campaign_id: int, lead_data: dict) -> int:
         lead_id = existing_id
     else:
         cursor.execute("""
-        INSERT INTO leads (campaign_id, company_name, website, email, phone, location, rating, review_count, social_profiles, lead_score, decision_maker, mx_valid, site_signal)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO leads (
+            campaign_id, company_name, website, email, phone, location, rating, review_count,
+            social_profiles, lead_score, decision_maker, mx_valid, site_signal,
+            email_confidence, email_verification_status, domain_pattern
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             campaign_id,
             lead_data.get("company_name", "Unknown"),
@@ -543,7 +571,10 @@ def save_lead(campaign_id: int, lead_data: dict) -> int:
             lead_data.get("lead_score", 0),
             lead_data.get("decision_maker", ""),
             1 if lead_data.get("mx_valid", True) else 0,
-            (lead_data.get("site_signal") or lead_data.get("pitch_angle") or "")[:300]
+            (lead_data.get("site_signal") or lead_data.get("pitch_angle") or "")[:300],
+            int(lead_data.get("email_confidence") or 0),
+            str(lead_data.get("email_verification_status") or ""),
+            str(lead_data.get("domain_pattern") or ""),
         ))
         lead_id = cursor.lastrowid
 

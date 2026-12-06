@@ -453,7 +453,7 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
     Crawls company site (homepage + focused contact/about/team subpages) to extract email, phone, and decision maker.
     Rejects non-trade sites deterministically before expensive LLM calls.
     """
-    details: Dict[str, Any] = {'email': '', 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': '', 'reachable': False, 'rejected_icp': False}
+    details: Dict[str, Any] = {'email': '', 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': '', 'domain_pattern': '', 'reachable': False, 'rejected_icp': False}
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
     parsed = urlparse(url)
     root_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else url.rstrip('/')
@@ -620,6 +620,10 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
                     details['email'] = nom["email"]
             except Exception:
                 pass
+
+    if all_clean_candidates and site_host:
+        from core.hunter_engine import infer_domain_pattern
+        details['domain_pattern'] = infer_domain_pattern(all_clean_candidates, site_host)
 
     return details
 
@@ -935,8 +939,23 @@ class LeadReplenisher:
                 if llm_co and 3 <= len(llm_co) <= 38 and not _is_generic_brand(llm_co):
                     clean_name = llm_co
 
-                if not await loop.run_in_executor(None, verify_mx, email):
+                from core.hunter_engine import verify_email_sync
+                h_ver = await loop.run_in_executor(
+                    None,
+                    verify_email_sync,
+                    email,
+                    None,
+                    bool(site_info.get('reachable')),
+                    False,
+                )
+                if not h_ver.get("mx_valid") or h_ver.get("status") == "invalid" or h_ver.get("confidence", 0) <= 0:
                     continue
+
+                base_score = _score_lead_priority(email, dm, pitch_angle, source="web_serp")
+                if h_ver["confidence"] >= 85:
+                    base_score = min(100.0, base_score + 4.0)
+                elif h_ver["status"] == "risky_catch_all":
+                    base_score = max(10.0, base_score - 8.0)
 
                 lead_data = {
                     'company_name': clean_name,
@@ -948,7 +967,10 @@ class LeadReplenisher:
                     'phone': phone,
                     'decision_maker': dm,
                     'site_signal': pitch_angle,
-                    'lead_score': _score_lead_priority(email, dm, pitch_angle, source="web_serp")
+                    'email_confidence': h_ver.get("confidence", 0),
+                    'email_verification_status': h_ver.get("status", ""),
+                    'domain_pattern': site_info.get("domain_pattern", ""),
+                    'lead_score': round(base_score, 1),
                 }
 
                 # Save lead & outreach into DB
@@ -1105,7 +1127,16 @@ class LeadReplenisher:
                 email_dom = direct_email.split("@", 1)[1].strip().lower()
                 if email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains:
                     continue
-                if not await loop.run_in_executor(None, verify_mx, direct_email):
+                from core.hunter_engine import verify_email_sync
+                h_ver = await loop.run_in_executor(
+                    None,
+                    verify_email_sync,
+                    direct_email,
+                    None,
+                    bool(s_info.get("reachable")),
+                    False,
+                )
+                if not h_ver.get("mx_valid") or h_ver.get("status") == "invalid" or h_ver.get("confidence", 0) <= 0:
                     continue
 
                 cname = (s_info.get("company_name") or cand.get("company_name") or "").strip()[:45]
@@ -1114,6 +1145,13 @@ class LeadReplenisher:
                     cname = slug if slug and not _is_generic_brand(slug) else ""
                 if len(cname) < 3 or _is_generic_brand(cname):
                     continue
+
+                base_score = _score_lead_priority(direct_email, dm_name, pitch_val, source=cand.get("source") or "web_serp")
+                if h_ver["confidence"] >= 85:
+                    base_score = min(100.0, base_score + 4.0)
+                elif h_ver["status"] == "risky_catch_all":
+                    base_score = max(10.0, base_score - 8.0)
+
                 lead_rec = {
                     "company_name": cname,
                     "location": fallback_loc,
@@ -1124,7 +1162,10 @@ class LeadReplenisher:
                     "phone": phone_val,
                     "decision_maker": dm_name,
                     "site_signal": pitch_val,
-                    "lead_score": _score_lead_priority(direct_email, dm_name, pitch_val, source=cand.get("source") or "web_serp"),
+                    "email_confidence": h_ver.get("confidence", 0),
+                    "email_verification_status": h_ver.get("status", ""),
+                    "domain_pattern": s_info.get("domain_pattern", ""),
+                    "lead_score": round(base_score, 1),
                 }
                 lid = save_lead(campaign_id, lead_rec)
                 if dom:

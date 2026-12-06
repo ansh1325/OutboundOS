@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RevenueOS CRM — Apollo • Hunter • Close • Pipedrive</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Plus Jakarta Sans', sans-serif; }
+        .mono { font-family: 'JetBrains Mono', monospace; }
+        .glass { background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.08); }
+        .tab-active { background: rgba(37, 99, 235, 0.22); color: #93c5fd; border-color: rgba(59, 130, 246, 0.55); }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased flex flex-col">
+
+    <!-- Header -->
+    <header class="border-b border-slate-800 bg-slate-900/70 sticky top-0 z-50 backdrop-blur-md">
+        <div class="max-w-[1440px] mx-auto px-5 h-16 flex items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+                <a href="/" class="h-9 w-9 rounded-xl bg-gradient-to-tr from-blue-600 to-amber-500 flex items-center justify-center font-black text-lg text-white shadow-lg">⚡</a>
+                <div>
+                    <div class="font-extrabold text-base tracking-tight text-white flex items-center gap-2">
+                        RevenueOS <span class="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">Apollo • Hunter • Close • Pipedrive</span>
+                    </div>
+                    <div class="text-[11px] text-slate-400 -mt-0.5">Lead Finder &amp; Verifier • Smart Views &amp; Inbox • Visual Deal Kanban • Analytics</div>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-2 text-xs">
+                <button onclick="switchTab('close')" id="tab-close" class="tab-btn tab-active px-3 py-1.5 rounded-xl border border-slate-700 font-semibold transition">💬 Close Hub</button>
+                <button onclick="switchTab('pipedrive')" id="tab-pipedrive" class="tab-btn px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold transition">📊 Pipedrive Board</button>
+                <button onclick="switchTab('hunter')" id="tab-hunter" class="tab-btn px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold transition">🦊 Hunter Finder</button>
+                <button onclick="switchTab('apollo')" id="tab-apollo" class="tab-btn px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold transition">🚀 Apollo Analytics</button>
+                <span class="mx-1 text-slate-700">|</span>
+                <a href="/" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Dashboard</a>
+                <a href="/followups" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Cadence</a>
+            </div>
+        </div>
+    </header>
+
+    <!-- Goal Progress Bar -->
+    <div class="border-b border-slate-800/80 bg-slate-900/40">
+        <div class="max-w-[1440px] mx-auto px-5 py-2.5 flex flex-wrap items-center justify-between gap-4 text-xs">
+            <div class="flex items-center gap-4">
+                <span class="text-slate-400">YC Goal: <strong class="text-white">$1,000+/mo</strong> (2 clients @ $497 + $99/mo = $1,192 M1)</span>
+                <span class="text-slate-400">Won: <strong id="hdrWonUsd" class="text-emerald-400">$0</strong></span>
+                <span class="text-slate-400">Weighted Active Pipeline: <strong id="hdrWeightedUsd" class="text-blue-400">$0</strong></span>
+            </div>
+            <div class="flex items-center gap-3">
+                <div class="w-40 h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div id="hdrGoalBar" class="h-full bg-gradient-to-r from-emerald-500 to-blue-500" style="width: 0%"></div>
+                </div>
+                <span id="hdrGoalPct" class="mono font-bold text-emerald-400">0%</span>
+            </div>
+        </div>
+    </div>
+
+    <main class="flex-1 max-w-[1440px] w-full mx-auto px-5 py-6">
+
+        <!-- TAB 1: CLOSE.COM SMART VIEWS & UNIFIED INBOX/DRAWER -->
+        <section id="view-close" class="space-y-4">
+            <div class="glass rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2" id="smartViewPills">
+                    <button onclick="setSmartView('hot_attention')" data-sv="hot_attention" class="sv-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-700 bg-slate-900 text-slate-300">🔥 Hot &amp; Replied (<span id="cnt-hot">0</span>)</button>
+                    <button onclick="setSmartView('demo_ready')" data-sv="demo_ready" class="sv-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-700 bg-slate-900 text-slate-300">🎬 Custom Demo Ready (<span id="cnt-demo">0</span>)</button>
+                    <button onclick="setSmartView('verified_queue')" data-sv="verified_queue" class="sv-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-700 bg-slate-900 text-slate-300">✅ Verified Queue (<span id="cnt-queue">0</span>)</button>
+                    <button onclick="setSmartView('in_sequence')" data-sv="in_sequence" class="sv-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-700 bg-slate-900 text-slate-300">⏳ In Sequence (<span id="cnt-seq">0</span>)</button>
+                    <button onclick="setSmartView('bounced_rescue')" data-sv="bounced_rescue" class="sv-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-700 bg-slate-900 text-slate-300">🚑 Bounce Rescue (<span id="cnt-bounce">0</span>)</button>
+                    <button onclick="setSmartView('all')" data-sv="all" class="sv-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-blue-500/50 bg-blue-600/20 text-blue-300">All (<span id="cnt-all">0</span>)</button>
+                </div>
+                <div class="flex items-center gap-2">
+                    <input id="searchQ" type="text" placeholder="Search company, email, city, owner..." onkeydown="if(event.key==='Enter') loadProspects()" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white w-60 focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    <select id="tierFilter" onchange="loadProspects()" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-slate-200">
+                        <option value="">All Tiers</option>
+                        <option value="A">Tier A (DM)</option>
+                        <option value="B">Tier B</option>
+                        <option value="C">Tier C</option>
+                    </select>
+                    <button onclick="loadProspects()" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white">Filter</button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <!-- Left List -->
+                <div class="lg:col-span-5 glass rounded-2xl p-3 max-h-[72vh] overflow-y-auto space-y-2" id="prospectsList">
+                    <div class="text-xs text-slate-400 p-4 text-center">Loading prospects...</div>
+                </div>
+
+                <!-- Right Close-Style Unified Workspace -->
+                <div class="lg:col-span-7 glass rounded-2xl p-5 min-h-[72vh] flex flex-col justify-between" id="leadDrawer">
+                    <div class="text-sm text-slate-400 text-center my-auto">Select any prospect on the left to inspect thread history, record a tailored demo video, verify via Hunter DNS/SMTP, log notes, or advance pipeline stage.</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 2: PIPEDRIVE VISUAL KANBAN BOARD -->
+        <section id="view-pipedrive" class="hidden space-y-4">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h2 class="text-lg font-extrabold text-white">Visual Deal Pipeline</h2>
+                    <p class="text-xs text-slate-400">Move prospects through stages cleanly. Baseline deal value anchored at $596 Month 1 ($497 setup + $99/mo) with 30-day money-back guarantee.</p>
+                </div>
+                <button onclick="loadPipeline()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold border border-slate-700">↻ Refresh Board</button>
+            </div>
+            <div id="kanbanColumns" class="grid grid-cols-1 md:grid-cols-4 xl:grid-cols-7 gap-3 items-start"></div>
+        </section>
+
+        <!-- TAB 3: HUNTER.IO DOMAIN SEARCH & EMAIL VERIFIER -->
+        <section id="view-hunter" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div class="lg:col-span-7 glass rounded-2xl p-6 space-y-4">
+                <div>
+                    <h2 class="text-lg font-extrabold text-white flex items-center gap-2">🦊 Hunter Domain Search &amp; Pattern Finder</h2>
+                    <p class="text-xs text-slate-400">Live crawl across homepage, contact, about &amp; team pages + Cloudflare XOR decoding + MX/SPF/DMARC/SMTP verification.</p>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input id="hunterDomainInput" type="text" placeholder="e.g. bestwaterrestorations.com" class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
+                    <input id="hunterNameInput" type="text" placeholder="Owner name (optional)" class="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
+                </div>
+                <div class="flex items-center gap-3">
+                    <button onclick="runHunterDomainSearch()" id="hunterSearchBtn" class="px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-xs font-bold text-white">Find Emails &amp; Verify</button>
+                    <span id="hunterMeta" class="text-xs text-slate-400"></span>
+                </div>
+                <div id="hunterDomainResults" class="space-y-2 text-xs"></div>
+            </div>
+
+            <div class="lg:col-span-5 glass rounded-2xl p-6 space-y-4">
+                <div>
+                    <h2 class="text-lg font-extrabold text-white flex items-center gap-2">🛡️ Live Single Email Verifier</h2>
+                    <p class="text-xs text-slate-400">Checks Null MX, SPF, DMARC, role filters, and live SMTP RCPT handshake when port 25 is reachable.</p>
+                </div>
+                <div class="flex gap-2">
+                    <input id="verifyEmailInput" type="email" placeholder="owner@company.com" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
+                    <button onclick="runSingleVerify()" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">Verify</button>
+                </div>
+                <div id="verifyEmailResult" class="text-xs space-y-2"></div>
+            </div>
+        </section>
+
+        <!-- TAB 4: APOLLO ATTRIBUTION & OUTBOUND INTELLIGENCE -->
+        <section id="view-apollo" class="hidden space-y-6">
+            <div class="grid grid-cols-1 md:grid-cols-4 gap-4" id="apolloKpis"></div>
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div class="glass rounded-2xl p-5 space-y-3">
+                    <h3 class="text-sm font-extrabold uppercase tracking-wider text-slate-300">Touch 1-5 Sequence Attribution</h3>
+                    <div id="stepAttributionTbl" class="text-xs"></div>
+                </div>
+                <div class="glass rounded-2xl p-5 space-y-3">
+                    <h3 class="text-sm font-extrabold uppercase tracking-wider text-slate-300">Multi-Armed Bandit Angle Winners</h3>
+                    <div id="angleAttributionTbl" class="text-xs"></div>
+                </div>
+            </div>
+            <div class="glass rounded-2xl p-5 space-y-3">
+                <h3 class="text-sm font-extrabold uppercase tracking-wider text-slate-300">Top Touch-1 Subject Lines</h3>
+                <div id="subjectAttributionTbl" class="text-xs"></div>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        let currentSmartView = 'all';
+        let selectedLeadId = null;
+
+        function esc(str) {
+            return String(str ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        function confBadge(conf, status) {
+            const c = Number(conf || 0);
+            if (!status && c === 0) return '<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 text-[10px]">Unscanned</span>';
+            if (status === 'verified' || c >= 85) return `<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">${c}% Verified</span>`;
+            if (status === 'likely_valid' || c >= 70) return `<span class="px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[10px] font-bold">${c}% Likely Valid</span>`;
+            if (status === 'risky_catch_all') return `<span class="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">${c}% Catch-All</span>`;
+            if (status === 'invalid') return `<span class="px-2 py-0.5 rounded bg-red-500/15 text-red-300 border border-red-500/30 text-[10px] font-bold">${c}% Invalid</span>`;
+            return `<span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 text-[10px]">${c}% MX Only</span>`;
+        }
+
+        function switchTab(tab) {
+            ['close', 'pipedrive', 'hunter', 'apollo'].forEach(t => {
+                document.getElementById('view-' + t).classList.toggle('hidden', t !== tab);
+                const btn = document.getElementById('tab-' + t);
+                btn.classList.toggle('tab-active', t === tab);
+            });
+            if (tab === 'pipedrive' || tab === 'apollo') loadPipeline();
+        }
+
+        function setSmartView(sv) {
+            currentSmartView = sv;
+            document.querySelectorAll('.sv-btn').forEach(b => {
+                const active = b.dataset.sv === sv;
+                b.className = active
+                    ? 'sv-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-blue-500/50 bg-blue-600/20 text-blue-300'
+                    : 'sv-btn px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-700 bg-slate-900 text-slate-300';
+            });
+            loadProspects();
+        }
+
+        async function loadProspects() {
+            const q = document.getElementById('searchQ').value;
+            const tier = document.getElementById('tierFilter').value;
+            const res = await fetch(`/api/crm/prospects?smart_view=${encodeURIComponent(currentSmartView)}&q=${encodeURIComponent(q)}&tier=${encodeURIComponent(tier)}&limit=80`);
+            const data = await res.json();
+            const c = data.counts || {};
+            document.getElementById('cnt-hot').textContent = c.hot_attention || 0;
+            document.getElementById('cnt-demo').textContent = c.demo_ready || 0;
+            document.getElementById('cnt-queue').textContent = c.verified_queue || 0;
+            document.getElementById('cnt-seq').textContent = c.in_sequence || 0;
+            document.getElementById('cnt-bounce').textContent = c.bounced_rescue || 0;
+            document.getElementById('cnt-all').textContent = c.total_all || 0;
+
+            const listEl = document.getElementById('prospectsList');
+            const rows = data.prospects || [];
+            if (!rows.length) {
+                listEl.innerHTML = '<div class="text-xs text-slate-500 p-6 text-center">No matching prospects in this Smart View.</div>';
+                return;
+            }
+            listEl.innerHTML = rows.map(r => `
+                <div onclick="openLeadDrawer(${r.id})" class="cursor-pointer p-3 rounded-xl border transition ${selectedLeadId === r.id ? 'bg-blue-950/40 border-blue-500/60' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'}">
+                    <div class="flex items-start justify-between gap-2">
+                        <div>
+                            <div class="font-bold text-sm text-white">${esc(r.company_name)} <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 ml-1">Tier ${esc(r.tier)}</span></div>
+                            <div class="text-xs text-slate-400 mono">${esc(r.email || 'No email')}</div>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">${esc(r.stage_label)}</span>
+                    </div>
+                    <div class="mt-2 flex flex-wrap items-center gap-2">
+                        ${confBadge(r.email_confidence, r.email_verification_status)}
+                        <span class="text-[10px] text-slate-400">${esc(r.decision_maker || 'Owner')} • ${esc(r.location || 'USA')}</span>
+                        ${r.reply_count > 0 ? `<span class="text-[10px] text-emerald-400 font-bold">💬 ${r.reply_count} reply</span>` : ''}
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function openLeadDrawer(leadId) {
+            selectedLeadId = leadId;
+            loadProspects();
+            const res = await fetch(`/api/crm/lead/${leadId}`);
+            const data = await res.json();
+            if (!data.success) return;
+            const l = data.lead;
+            const drawer = document.getElementById('leadDrawer');
+
+            const timelineHtml = (data.timeline || []).map(o => `
+                <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+                    <div class="flex items-center justify-between text-[11px]">
+                        <span class="font-bold ${o.status === 'replied' ? 'text-emerald-400' : 'text-blue-400'}">
+                            ${o.sequence_step === 99 ? '💬 Thread / Reply' : `Touch ${o.sequence_step}`} • ${esc(o.status)}
+                        </span>
+                        <span class="text-slate-500 mono">${esc(o.sent_at || o.created_at || '')}</span>
+                    </div>
+                    ${o.subject ? `<div class="text-xs font-semibold text-white">Subj: ${esc(o.subject)}</div>` : ''}
+                    ${o.reply_snippet ? `<div class="p-2 rounded bg-emerald-950/40 border border-emerald-500/20 text-xs text-emerald-200"><strong>Prospect Said:</strong> ${esc(o.reply_snippet)}</div>` : ''}
+                    <div class="text-xs text-slate-300 whitespace-pre-wrap">${esc(o.body)}</div>
+                    ${o.action_taken && o.action_taken !== 'NONE' ? `<div class="text-[10px] text-amber-300">Actions: ${esc(o.action_taken)}</div>` : ''}
+                </div>
+            `).join('') || '<div class="text-xs text-slate-500">No outreach logged yet.</div>';
+
+            const actHtml = (data.activity_log || []).slice().reverse().map(a => `
+                <div class="text-[11px] text-slate-300 border-l-2 border-blue-500/50 pl-2.5 py-0.5">
+                    <span class="text-slate-500 mono">${esc((a.ts || '').slice(0, 16))}</span> [${esc(a.type)}] ${esc(a.text)}
+                </div>
+            `).join('') || '<div class="text-[11px] text-slate-500">No manual notes or Hunter scans logged yet.</div>';
+
+            drawer.innerHTML = `
+                <div class="space-y-4">
+                    <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                        <div>
+                            <h3 class="text-lg font-extrabold text-white">${esc(l.company_name)}</h3>
+                            <div class="text-xs text-slate-400">${esc(l.decision_maker || 'Owner')} • <span class="mono text-slate-200">${esc(l.email)}</span> • ${esc(l.location || '')}</div>
+                            <div class="mt-1 flex flex-wrap items-center gap-2">
+                                ${confBadge(l.email_confidence, l.email_verification_status)}
+                                ${l.website ? `<a href="${esc(l.website)}" target="_blank" class="text-[11px] text-blue-400 underline">${esc(l.website)}</a>` : ''}
+                                ${l.site_signal ? `<span class="text-[11px] text-amber-300">Signal: ${esc(l.site_signal)}</span>` : ''}
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <select onchange="moveStage(${l.id}, this.value)" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white">
+                                ${['ready_queue','in_sequence','engaged','demo_sent','demo_booked','proposal','won','lost'].map(s => `<option value="${s}" ${data.stage_id===s?'selected':''}>Stage: ${s}</option>`).join('')}
+                            </select>
+                        </div>
+                    </div>
+
+                    <!-- Close + Hunter + Custom Demo Quick Actions -->
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button onclick="runCustomDemo(${l.id})" id="demoBtn-${l.id}" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white">🎬 Generate Custom Demo Video</button>
+                        <a href="${esc(data.custom_demo_screen_url)}" target="_blank" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-blue-300 border border-slate-700">🖥️ Open Tailored Loom Screen</a>
+                        ${data.custom_demo_video_url ? `<a href="${esc(data.custom_demo_video_url)}" target="_blank" class="px-3 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 text-xs font-bold">▶ Play .webm</a>` : ''}
+                        <button onclick="enrichViaHunter(${l.id})" id="enrichBtn-${l.id}" class="px-3 py-1.5 rounded-xl bg-orange-600/20 hover:bg-orange-600/30 text-orange-300 border border-orange-500/40 text-xs font-bold">🦊 Hunter Enrich Domain</button>
+                    </div>
+
+                    <div id="demoResult-${l.id}" class="text-xs text-emerald-300"></div>
+
+                    <!-- 20s Loom Video Script Cue -->
+                    <div class="p-3 rounded-xl bg-slate-900/90 border border-amber-500/25 text-xs space-y-1">
+                        <div class="font-bold text-amber-300">🎥 20-Second Custom Video Loom Script (30-Day Money-Back Guarantee):</div>
+                        <div class="text-slate-300 italic">"${esc(data.video_script)}"</div>
+                    </div>
+
+                    <!-- Thread Timeline -->
+                    <div class="space-y-2 max-h-60 overflow-y-auto pr-1">${timelineHtml}</div>
+
+                    <!-- Manual Note / Next Action -->
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800">
+                        <input id="noteTxt-${l.id}" type="text" placeholder="Log call/note or next action..." class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white">
+                        <button onclick="addLeadNote(${l.id})" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold border border-slate-700">+ Save Note</button>
+                    </div>
+                    <div class="space-y-1 max-h-28 overflow-y-auto">${actHtml}</div>
+
+                    <!-- Quick Thread Reply Composer -->
+                    <div class="space-y-2 pt-2 border-t border-slate-800">
+                        <div class="flex items-center justify-between">
+                            <span class="text-xs font-bold text-slate-300">✉️ Send Direct Email in Thread</span>
+                            <button onclick="insertPitchStarter(${l.id}, '${esc(l.company_name)}')" class="text-[11px] text-blue-400 hover:underline">Insert Custom Demo + 30-Day Guarantee Starter</button>
+                        </div>
+                        <textarea id="replyBox-${l.id}" rows="3" placeholder="Write personal reply..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white"></textarea>
+                        <div class="flex items-center justify-between">
+                            <label class="flex items-center gap-2 text-xs text-slate-300">
+                                <input type="checkbox" id="attachDemo-${l.id}" checked> Attach Custom Company Demo Video (.webm)
+                            </label>
+                            <button onclick="sendManualReply(${l.id})" class="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">Send Email</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function insertPitchStarter(id, co) {
+            document.getElementById('replyBox-' + id).value = `Hi there,\n\nI attached a short custom demo walkthrough made specifically for ${co} showing how unanswered emergency calls turn into address + damage photo leads straight to your dispatch phone.\n\nEverything starts month-to-month backed by a full 30-day money-back guarantee. Open to grabbing 15 minutes this week to get it live?\n\n- Ansh`;
+        }
+
+        async function moveStage(leadId, stageId) {
+            await fetch('/api/crm/move-stage', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({lead_id: leadId, stage_id: stageId})
+            });
+            loadProspects();
+            loadPipeline();
+            if (selectedLeadId === leadId) openLeadDrawer(leadId);
+        }
+
+        async function addLeadNote(leadId) {
+            const inp = document.getElementById('noteTxt-' + leadId);
+            if (!inp || !inp.value.trim()) return;
+            await fetch(`/api/crm/lead/${leadId}/note`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({note: inp.value.trim(), note_type: 'note', next_action: inp.value.trim()})
+            });
+            openLeadDrawer(leadId);
+        }
+
+        async function runCustomDemo(leadId) {
+            const btn = document.getElementById('demoBtn-' + leadId);
+            const resEl = document.getElementById('demoResult-' + leadId);
+            btn.disabled = true;
+            btn.textContent = 'Recording custom .webm (~15s)...';
+            const r = await fetch(`/api/crm/lead/${leadId}/custom-demo`, {method: 'POST'});
+            const d = await r.json();
+            btn.disabled = false;
+            btn.textContent = '🎬 Generate Custom Demo Video';
+            if (d.success) {
+                resEl.innerHTML = `✅ Ready: <a href="${esc(d.video_url)}" target="_blank" class="underline font-bold">Open Custom Video (.webm)</a>`;
+                openLeadDrawer(leadId);
+            } else {
+                resEl.textContent = '⚠️ Could not render video offline — use Loom screen link.';
+            }
+        }
+
+        async function enrichViaHunter(leadId) {
+            const btn = document.getElementById('enrichBtn-' + leadId);
+            btn.disabled = true;
+            btn.textContent = 'Scanning domain & DNS...';
+            const r = await fetch(`/api/crm/lead/${leadId}/enrich`, {method: 'POST'});
+            const d = await r.json();
+            btn.disabled = false;
+            btn.textContent = '🦊 Hunter Enrich Domain';
+            if (d.success) {
+                openLeadDrawer(leadId);
+                loadProspects();
+            }
+        }
+
+        async function sendManualReply(leadId) {
+            const body = document.getElementById('replyBox-' + leadId).value;
+            const attach = document.getElementById('attachDemo-' + leadId).checked;
+            if (!body.trim()) return;
+            const r = await fetch(`/api/crm/lead/${leadId}/reply-manual`, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({body, attach_custom_demo: attach})
+            });
+            const d = await r.json();
+            if (d.success) openLeadDrawer(leadId);
+            else alert(d.detail || 'Reply error');
+        }
+
+        async function loadPipeline() {
+            const res = await fetch('/api/crm/pipeline');
+            const data = await res.json();
+            if (!data.success) return;
+
+            const fc = data.forecast || {};
+            document.getElementById('hdrWonUsd').textContent = `$${(fc.won_usd || 0).toLocaleString()}`;
+            document.getElementById('hdrWeightedUsd').textContent = `$${(fc.weighted_active_pipeline_usd || 0).toLocaleString()}`;
+            document.getElementById('hdrGoalBar').style.width = `${fc.goal_progress_pct || 0}%`;
+            document.getElementById('hdrGoalPct').textContent = `${fc.goal_progress_pct || 0}%`;
+
+            // Render Kanban
+            const colWrap = document.getElementById('kanbanColumns');
+            colWrap.innerHTML = (data.stages || []).map(st => `
+                <div class="glass rounded-2xl p-3 space-y-2.5">
+                    <div class="border-b border-slate-800 pb-2">
+                        <div class="flex items-center justify-between text-xs font-extrabold text-white">
+                            <span>${esc(st.label)}</span>
+                            <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">${st.count}</span>
+                        </div>
+                        <div class="text-[10px] text-slate-400 mt-0.5">${st.probability}% win • $${Math.round(st.total_value).toLocaleString()}</div>
+                    </div>
+                    <div class="space-y-2 max-h-[58vh] overflow-y-auto">
+                        ${(st.deals || []).map(dl => `
+                            <div class="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 hover:border-blue-500/40 space-y-1.5">
+                                <div onclick="switchTab('close'); openLeadDrawer(${dl.id});" class="cursor-pointer font-bold text-xs text-white hover:text-blue-300">${esc(dl.company_name)}</div>
+                                <div class="text-[10px] text-slate-400 mono truncate">${esc(dl.email || '')}</div>
+                                <div class="flex items-center justify-between text-[10px]">
+                                    <span class="text-emerald-400 font-bold">$${Math.round(dl.deal_value_display || 596)}</span>
+                                    ${confBadge(dl.email_confidence, dl.email_verification_status)}
+                                </div>
+                                <div class="flex gap-1 pt-1">
+                                    ${st.id !== 'demo_booked' && st.id !== 'won' ? `<button onclick="moveStage(${dl.id}, 'demo_booked')" class="flex-1 py-1 rounded bg-blue-600/20 hover:bg-blue-600/35 text-blue-300 text-[10px] font-semibold">Book Demo</button>` : ''}
+                                    ${st.id !== 'won' ? `<button onclick="moveStage(${dl.id}, 'won')" class="flex-1 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 text-[10px] font-semibold">Won $596</button>` : ''}
+                                </div>
+                            </div>
+                        `).join('') || '<div class="text-[11px] text-slate-500 text-center py-4">Empty</div>'}
+                    </div>
+                </div>
+            `).join('');
+
+            // Render Apollo Analytics
+            const rev = data.revops || {};
+            const fn = rev.funnel || {};
+            const rt = rev.rates || {};
+            document.getElementById('apolloKpis').innerHTML = [
+                ['Total Contacted', fn.total_contacted || 0, `Reply Rate: ${rt.reply_rate_pct || 0}%`],
+                ['Clean Ready Queue', fn.ready_queue || 0, `Tier A DMs: ${(rev.lead_tiers || {}).tier_a_decision_maker || 0}`],
+                ['Meetings Booked', fn.meetings_booked || 0, `Target: 10 demos -> 2 clients`],
+                ['Historical Bounces', `${rt.bounce_rate_pct || 0}%`, 'Lower via Hunter scan'],
+            ].map(([k, v, sub]) => `
+                <div class="glass rounded-2xl p-4">
+                    <div class="text-[11px] uppercase font-bold text-slate-400">${esc(k)}</div>
+                    <div class="text-2xl font-extrabold text-white mt-1">${esc(v)}</div>
+                    <div class="text-[11px] text-slate-400 mt-0.5">${esc(sub)}</div>
+                </div>
+            `).join('');
+
+            document.getElementById('stepAttributionTbl').innerHTML = `
+                <table class="w-full text-left">
+                    <thead><tr class="border-b border-slate-800 text-slate-400"><th>Step</th><th>Sent</th><th>Replies</th><th>Bounces</th></tr></thead>
+                    <tbody>${(rev.step_attribution || []).map(s => `<tr class="border-b border-slate-800/50"><td class="py-1.5 font-bold">Touch ${s.step}</td><td>${s.sent}</td><td class="text-emerald-400">${s.replied_leads}</td><td class="text-red-400">${s.bounces}</td></tr>`).join('')}</tbody>
+                </table>`;
+
+            document.getElementById('angleAttributionTbl').innerHTML = `
+                <table class="w-full text-left">
+                    <thead><tr class="border-b border-slate-800 text-slate-400"><th>Angle Tag</th><th>Sends</th><th>Replies</th><th>Rate</th></tr></thead>
+                    <tbody>${(rev.angle_attribution || []).map(a => `<tr class="border-b border-slate-800/50"><td class="py-1.5 mono">${esc(a.angle_tag)}</td><td>${a.sends}</td><td class="text-emerald-400">${a.replies}</td><td>${a.reply_rate_pct}%</td></tr>`).join('') || '<tr><td colspan="4" class="py-3 text-slate-500">Collecting tagged sends...</td></tr>'}</tbody>
+                </table>`;
+
+            document.getElementById('subjectAttributionTbl').innerHTML = `
+                <table class="w-full text-left">
+                    <thead><tr class="border-b border-slate-800 text-slate-400"><th>Subject</th><th>Sends</th><th>Replies</th></tr></thead>
+                    <tbody>${(rev.top_subjects || []).map(s => `<tr class="border-b border-slate-800/50"><td class="py-1.5">${esc(s.subject)}</td><td>${s.sends}</td><td class="text-emerald-400">${s.replies}</td></tr>`).join('')}</tbody>
+                </table>`;
+        }
+
+        async function runHunterDomainSearch() {
+            const dom = document.getElementById('hunterDomainInput').value.trim();
+            const fullName = document.getElementById('hunterNameInput').value.trim();
+            if (!dom) return;
+            const btn = document.getElementById('hunterSearchBtn');
+            btn.disabled = true;
+            btn.textContent = 'Crawling & Verifying...';
+            const r = await fetch('/api/hunter/domain-search', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({domain: dom, full_name: fullName})
+            });
+            const d = await r.json();
+            btn.disabled = false;
+            btn.textContent = 'Find Emails & Verify';
+            document.getElementById('hunterMeta').textContent = `MX: ${d.provider} | Pattern: ${d.pattern || 'N/A'} | SPF: ${d.has_spf} | DMARC: ${d.has_dmarc}`;
+            const out = document.getElementById('hunterDomainResults');
+            if (!(d.emails || []).length) {
+                out.innerHTML = '<div class="p-4 rounded-xl bg-slate-900 border border-slate-800 text-slate-400">No deliverable emails detected on this domain.</div>';
+                return;
+            }
+            out.innerHTML = d.emails.map(e => `
+                <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <div class="font-bold text-white mono">${esc(e.email)}</div>
+                        <div class="text-[11px] text-slate-400">${esc(e.type)} • ${esc(e.source)} • ${esc((e.signals || []).join(' | '))}</div>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        ${confBadge(e.confidence, e.status)}
+                        <button onclick="saveHunterLead('${esc(d.domain)}', '${esc(e.email)}', '${esc(d.owner_detected || fullName)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]">+ Save to Queue</button>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function saveHunterLead(domain, email, dm) {
+            const co = domain.split('.')[0].replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+            const r = await fetch('/api/hunter/save-lead', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({company_name: co, email, website: 'https://' + domain, decision_maker: dm || 'Owner'})
+            });
+            const d = await r.json();
+            if (d.success) {
+                alert(`Saved ${email} (lead #${d.lead_id}) & drafted custom Touch 1!`);
+                loadProspects();
+            } else {
+                alert(d.detail || 'Could not save lead');
+            }
+        }
+
+        async function runSingleVerify() {
+            const em = document.getElementById('verifyEmailInput').value.trim();
+            if (!em) return;
+            const r = await fetch('/api/hunter/verify-email', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({email: em})
+            });
+            const d = await r.json();
+            document.getElementById('verifyEmailResult').innerHTML = `
+                <div class="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <span class="mono font-bold text-white">${esc(d.email)}</span>
+                        ${confBadge(d.confidence, d.status)}
+                    </div>
+                    <div class="text-slate-300">Provider: <strong>${esc(d.provider)}</strong> • SPF: ${d.has_spf} • DMARC: ${d.has_dmarc}</div>
+                    <div class="text-slate-400">${(d.signals || []).map(s => `• ${esc(s)}`).join('<br>')}</div>
+                </div>
+            `;
+        }
+
+        loadProspects();
+        loadPipeline();
+    </script>
+</body>
+</html>

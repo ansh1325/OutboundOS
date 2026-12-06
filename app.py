@@ -94,6 +94,38 @@ class BulkTextImportRequest(BaseModel):
     max_daily_limit: int = 35
     display_name: str = "Growth Team"
 
+class MoveStageRequest(BaseModel):
+    lead_id: int
+    stage_id: str
+    deal_value: Optional[float] = None
+    note: Optional[str] = ""
+
+class LeadNoteRequest(BaseModel):
+    note: str
+    note_type: Optional[str] = "note"
+    next_action: Optional[str] = ""
+    next_action_at: Optional[str] = ""
+
+class ManualReplyRequest(BaseModel):
+    body: str
+    attach_custom_demo: Optional[bool] = False
+
+class HunterDomainRequest(BaseModel):
+    domain: str
+    full_name: Optional[str] = ""
+
+class HunterVerifyRequest(BaseModel):
+    email: str
+    website_domain: Optional[str] = ""
+
+class HunterSaveLeadRequest(BaseModel):
+    company_name: str
+    email: str
+    website: Optional[str] = ""
+    location: Optional[str] = "United States"
+    decision_maker: Optional[str] = ""
+    campaign_id: Optional[int] = 7
+
 from core.auto_scheduler import auto_scheduler
 from core.notifier import notifier
 
@@ -970,6 +1002,189 @@ async def serve_custom_demo_video(slug: str):
         media_type="video/webm",
         filename=f"{clean_slug}_custom_demo.webm",
     )
+
+
+# =========================================================================
+# UNIFIED APOLLO + HUNTER + CLOSE + PIPEDRIVE WORKSPACE ROUTES
+# =========================================================================
+@app.get("/crm", response_class=HTMLResponse)
+async def serve_crm_workspace():
+    crm_file = TEMPLATES_DIR / "crm.html"
+    if crm_file.exists():
+        return crm_file.read_text(encoding="utf-8")
+    return "CRM template not found."
+
+
+@app.get("/api/crm/prospects")
+async def crm_query_prospects(
+    smart_view: str = "all",
+    q: str = "",
+    tier: str = "",
+    min_confidence: int = 0,
+    limit: int = 80,
+):
+    from core.crm_engine import crm_engine
+    return {"success": True, **crm_engine.query_prospects(smart_view=smart_view, q=q, tier=tier, min_confidence=min_confidence, limit=limit)}
+
+
+@app.get("/api/crm/pipeline")
+async def crm_pipeline_board():
+    from core.crm_engine import crm_engine
+    return {"success": True, **crm_engine.get_pipeline_board()}
+
+
+@app.get("/api/crm/lead/{lead_id}")
+async def crm_lead_workspace(lead_id: int):
+    from core.crm_engine import crm_engine
+    ws = crm_engine.get_lead_workspace(lead_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    return {"success": True, **ws}
+
+
+@app.post("/api/crm/move-stage")
+async def crm_move_stage(req: MoveStageRequest):
+    from core.crm_engine import crm_engine
+    try:
+        res = crm_engine.move_deal_stage(req.lead_id, req.stage_id, deal_value=req.deal_value, note=req.note or "")
+        return {"success": True, **res}
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+
+
+@app.post("/api/crm/lead/{lead_id}/note")
+async def crm_add_note(lead_id: int, req: LeadNoteRequest):
+    from core.crm_engine import crm_engine
+    try:
+        res = crm_engine.log_lead_activity(
+            lead_id,
+            note=req.note,
+            note_type=req.note_type or "note",
+            next_action=req.next_action or "",
+            next_action_at=req.next_action_at or "",
+        )
+        return {"success": True, **res}
+    except ValueError as err:
+        raise HTTPException(status_code=404, detail=str(err))
+
+
+@app.post("/api/crm/lead/{lead_id}/enrich")
+async def crm_enrich_lead(lead_id: int):
+    from core.crm_engine import crm_engine
+    try:
+        res = await crm_engine.enrich_lead_via_hunter(lead_id)
+        return {"success": True, **res}
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+
+
+@app.post("/api/crm/lead/{lead_id}/custom-demo")
+async def crm_generate_custom_demo(lead_id: int):
+    from core.crm_engine import crm_engine, _slug
+    from core.prospect_actions import prospect_actions
+    ws = crm_engine.get_lead_workspace(lead_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    lead = ws["lead"]
+    vid_res = await prospect_actions.prepare_demo_video(lead=lead)
+    slug = _slug(lead.get("company_name") or "", lead_id)
+    screen_url = ws["custom_demo_screen_url"]
+    crm_engine.log_lead_activity(
+        lead_id,
+        f"Prepared custom demo for {lead.get('company_name')} ({vid_res.get('attachment', {}).get('filename') if vid_res.get('attachment') else screen_url})",
+        note_type="custom_demo",
+    )
+    conn = get_connection()
+    conn.execute("UPDATE leads SET custom_demo_url = ? WHERE id = ?", (screen_url, lead_id))
+    conn.commit()
+    conn.close()
+    return {
+        "success": bool(vid_res.get("success")),
+        "screen_url": screen_url,
+        "video_url": f"/custom-demo-video/{slug}" if vid_res.get("attachment") and "custom_demo.webm" in str(vid_res["attachment"].get("filename")) else "/demo-video",
+        "attachment": vid_res.get("attachment"),
+        "note": vid_res.get("note"),
+    }
+
+
+@app.post("/api/crm/lead/{lead_id}/reply-manual")
+async def crm_send_manual_reply(lead_id: int, req: ManualReplyRequest):
+    from core.crm_engine import crm_engine
+    from core.reply_agent import reply_agent
+    from core.safe_mailer import safe_mailer
+    from core.prospect_actions import prospect_actions
+    ws = crm_engine.get_lead_workspace(lead_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Lead not found")
+    lead = ws["lead"]
+    to_email = (lead.get("email") or "").strip()
+    if not to_email:
+        raise HTTPException(status_code=400, detail="Lead has no email address")
+    body = (req.body or "").strip()
+    if not body:
+        raise HTTPException(status_code=400, detail="Reply body is required")
+
+    attachments = []
+    if req.attach_custom_demo:
+        vid = await prospect_actions.prepare_demo_video(lead=lead)
+        if vid.get("attachment"):
+            attachments.append(vid["attachment"])
+
+    subj, msg_id, acc_id = reply_agent._resolve_reply_thread_context(lead)
+    send_res = await safe_mailer.send_plain_email(
+        to_email=to_email,
+        subject=subj,
+        body=body,
+        in_reply_to=msg_id,
+        preferred_account_id=acc_id,
+        attachments=attachments or None,
+        is_reply=True,
+    )
+    if not send_res.get("success"):
+        raise HTTPException(status_code=500, detail=send_res.get("error") or "SMTP send failed")
+
+    act_tag = "MANUAL_CUSTOM_DEMO" if attachments else "MANUAL_REPLY"
+    conn = get_connection()
+    conn.execute(
+        """
+        INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at, message_id, action_taken)
+        VALUES (?, ?, 'email', ?, ?, 99, 'sent', CURRENT_TIMESTAMP, ?, ?)
+        """,
+        (lead_id, send_res.get("account_id") or acc_id, subj, body, send_res.get("message_id"), act_tag),
+    )
+    conn.commit()
+    conn.close()
+    crm_engine.log_lead_activity(lead_id, f"Sent manual email ({act_tag}): {body[:140]}", note_type="email_sent")
+    return {"success": True, "send_result": send_res}
+
+
+@app.post("/api/hunter/domain-search")
+async def hunter_domain_search(req: HunterDomainRequest):
+    from core.hunter_engine import search_domain
+    return {"success": True, **(await search_domain(req.domain, full_name=req.full_name or ""))}
+
+
+@app.post("/api/hunter/verify-email")
+async def hunter_verify_email(req: HunterVerifyRequest):
+    from core.hunter_engine import verify_email
+    return {"success": True, **(await verify_email(req.email, website_domain=req.website_domain or ""))}
+
+
+@app.post("/api/hunter/save-lead")
+async def hunter_save_lead(req: HunterSaveLeadRequest):
+    from core.crm_engine import crm_engine
+    try:
+        res = await crm_engine.save_hunter_lead_to_queue(
+            company_name=req.company_name,
+            email=req.email,
+            website=req.website or "",
+            location=req.location or "United States",
+            decision_maker=req.decision_maker or "",
+            campaign_id=req.campaign_id or 7,
+        )
+        return {"success": True, **res}
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
 
 if __name__ == "__main__":
     import uvicorn
