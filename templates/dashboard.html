@@ -386,8 +386,10 @@
                 if (!res.ok) return;
                 const d = await res.json();
                 const badge = document.getElementById('headerBrainBadge');
-                if (badge && d.active_label) {
-                    badge.textContent = d.active_label;
+                if (badge && d.active_provider) {
+                    const prov = String(d.active_provider);
+                    const mdl = d.providers && d.providers[prov] ? (d.providers[prov].model || '') : '';
+                    badge.textContent = mdl ? `${prov.toUpperCase()} (${mdl})` : prov.toUpperCase();
                 }
             } catch (e) {}
         }

@@ -1074,6 +1074,21 @@ async def serve_custom_demo_video(slug: str):
     )
 
 
+@app.get("/api/demo-video/check")
+async def check_demo_video_availability(slug: str = ""):
+    import re
+    clean_slug = re.sub(r"[^a-z0-9-]", "", (slug or "").lower())
+    if clean_slug:
+        assets_dir = Path(settings.DATABASE_PATH).resolve().parent / "generated_assets"
+        custom_path = assets_dir / f"{clean_slug}_custom_demo.webm"
+        if custom_path.exists():
+            return {"exists": True, "url": f"/custom-demo-video/{clean_slug}", "custom": True}
+    generic_path = BASE_DIR / "demo_video" / "25s_revenue_rescue_demo.webm"
+    if generic_path.exists():
+        return {"exists": True, "url": "/demo-video", "custom": False}
+    return {"exists": False, "url": "", "custom": False}
+
+
 # =========================================================================
 # UNIFIED APOLLO + HUNTER + CLOSE + PIPEDRIVE WORKSPACE ROUTES
 # =========================================================================

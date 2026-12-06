@@ -54,7 +54,7 @@ def get_primary_mx_host(domain: str) -> Optional[str]:
     if not dom or "." not in dom:
         return None
     try:
-        answers = dns.resolver.resolve(dom, "MX", lifetime=3.5)
+        answers = dns.resolver.resolve(dom, "MX", lifetime=2.5)
         valid = []
         for rdata in answers:
             host = str(rdata.exchange).strip().rstrip(".").lower()
@@ -74,6 +74,19 @@ def _probe_smtp_candidates(mx_host: str, domain: str, candidates: List[str]) -> 
     via SMTP RCPT TO (without sending DATA). Aborts immediately if port 25 is cached as blocked.
     """
     if is_port_25_blocked():
+        return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
+
+    # Fast single-IP port-25 reachability check so dual-stack/multi-MX hosts never stall 6 x 2.5s = 15s+
+    try:
+        addr_list = socket.getaddrinfo(mx_host, 25, socket.AF_INET, socket.SOCK_STREAM) or socket.getaddrinfo(mx_host, 25, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        if not addr_list:
+            return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
+        af, socktype, proto, _, sa = addr_list[0]
+        with socket.socket(af, socktype, proto) as probe_sock:
+            probe_sock.settimeout(2.0)
+            probe_sock.connect(sa)
+    except (socket.timeout, TimeoutError, OSError):
+        mark_port_25_blocked()
         return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
 
     fake_probe = f"zz9x8q7m4p2v@{domain}"

@@ -261,26 +261,16 @@
 
         if (!isRecord) {
             const dlBtn = document.getElementById('downloadVideoBtn');
-            const customVideoUrl = `/custom-demo-video/${encodeURIComponent(cleanSlug)}`;
-            const checkGeneric = () => fetch('/demo-video', { method: 'HEAD' }).then(r => {
-                if (r.ok && dlBtn) {
-                    dlBtn.href = '/demo-video';
-                    dlBtn.classList.remove('hidden');
-                }
-            }).catch(() => {});
-
-            if (customCompany) {
-                fetch(customVideoUrl, { method: 'HEAD' }).then(r => {
-                    if (r.ok && dlBtn) {
-                        dlBtn.href = customVideoUrl;
+            const q = customCompany ? `?slug=${encodeURIComponent(cleanSlug)}` : '';
+            fetch(`/api/demo-video/check${q}`)
+                .then(r => (r.ok ? r.json() : null))
+                .then(info => {
+                    if (info && info.exists && info.url && dlBtn) {
+                        dlBtn.href = info.url;
                         dlBtn.classList.remove('hidden');
-                    } else {
-                        checkGeneric();
                     }
-                }).catch(checkGeneric);
-            } else {
-                checkGeneric();
-            }
+                })
+                .catch(() => {});
         }
 
         function setStep(activeStep) {

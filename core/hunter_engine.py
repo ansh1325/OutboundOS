@@ -124,7 +124,7 @@ def inspect_domain_dns(domain_or_url: str) -> Dict[str, Any]:
     res["provider"] = _classify_mx_provider(mx_host)
 
     try:
-        txt_answers = dns.resolver.resolve(domain, "TXT", lifetime=3.0)
+        txt_answers = dns.resolver.resolve(domain, "TXT", lifetime=2.0)
         for rdata in txt_answers:
             txt_val = str(rdata).lower()
             if "v=spf1" in txt_val:
@@ -134,7 +134,7 @@ def inspect_domain_dns(domain_or_url: str) -> Dict[str, Any]:
         pass
 
     try:
-        dmarc_answers = dns.resolver.resolve(f"_dmarc.{domain}", "TXT", lifetime=2.5)
+        dmarc_answers = dns.resolver.resolve(f"_dmarc.{domain}", "TXT", lifetime=2.0)
         for rdata in dmarc_answers:
             if "v=dmarc1" in str(rdata).lower():
                 res["has_dmarc"] = True
