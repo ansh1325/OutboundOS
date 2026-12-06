@@ -84,7 +84,10 @@ class LLMClient:
                 async with httpx.AsyncClient(timeout=0.8) as client:
                     resp = await client.get(f"{self.ollama_url}/api/tags")
                     if resp.status_code == 200:
-                        return await self._call_ollama(prompt, system_prompt)
+                        models = [m.get("name") for m in (resp.json().get("models") or []) if m.get("name")]
+                        if models:
+                            chosen = self.ollama_model if self.ollama_model in models else models[0]
+                            return await self._call_ollama(prompt, system_prompt, model_override=chosen)
                 _OLLAMA_UNAVAILABLE_UNTIL = time.monotonic() + 300.0
             except Exception:
                 _OLLAMA_UNAVAILABLE_UNTIL = time.monotonic() + 300.0
@@ -239,10 +242,10 @@ class LLMClient:
                 return resp.json()["content"][0]["text"]
             raise Exception(f"Anthropic API error {resp.status_code}: {resp.text}")
 
-    async def _call_ollama(self, prompt: str, system_prompt: str) -> str:
+    async def _call_ollama(self, prompt: str, system_prompt: str, model_override: Optional[str] = None) -> str:
         url = f"{self.ollama_url}/api/chat"
         payload = {
-            "model": self.ollama_model,
+            "model": model_override or self.ollama_model,
             "messages": [
                 {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
                 {"role": "user", "content": prompt}
