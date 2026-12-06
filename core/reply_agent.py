@@ -365,6 +365,7 @@ EXACT SERVICE FACTS (never invent stats or features):
 - Done-for-you missed-call recovery & emergency job intake around your existing business number (zero number changes, nothing extra for field crews).
 - When a call goes unanswered, the homeowner receives an immediate text for their address and a damage photo, sent directly to your dispatch team ready to book.
 - Live deployment takes ~48 hours once confirmed (mention onboarding timing ONLY if they ask how fast/how setup works—do NOT dump backend setup details unasked).
+- Every account runs month-to-month (zero annual lock-in) backed by a full 30-day money-back guarantee, and we can record/send a custom demo video tailored specifically for {lead.get('company_name') or 'their team'} anytime they want to see it firsthand.
 
 {pricing_guidance}
 {timing_block}
@@ -386,8 +387,8 @@ INCOMING PROSPECT MESSAGE (READ CAREFULLY—RESPOND TO WHAT THEY ACTUALLY SAID):
 
 AUTONOMOUS RESOURCES & SMALL TASKS YOU CAN EXECUTE BEFORE REPLYING:
 Choose up to 2 from this exact list ONLY when genuinely helpful and welcome (NEVER on declines, wrong company, simple polite answers, OOO, or UNSUBSCRIBE):
-- "ATTACH_DEMO_VIDEO": Shares our short 25-second walkthrough clip ONLY if they explicitly asked to "see how it works" or asked for a video/demo.
-- "BUILD_CUSTOM_INTAKE_MOCKUP": Generates an interactive mobile preview ONLY when they explicitly asked for an example or demo for their shop.
+- "ATTACH_DEMO_VIDEO": Generates and attaches a custom video walkthrough tailored specifically for {lead.get('company_name') or 'their business'} whenever they ask to "see how it works", ask for a video/demo/example/preview, express interest, or ask to try/see it before paying.
+- "BUILD_CUSTOM_INTAKE_MOCKUP": Generates an interactive mobile preview tailored specifically for their company whenever they ask for an example/demo/mockup for their shop.
 - "RUN_SITE_INTAKE_AUDIT": Inspects their site ONLY when they asked you to check their website/form.
 - "CREATE_ONEPAGER_WORKFLOW_BRIEF": Generates a 1-page written overview ONLY when they explicitly asked for written info/details to review or share.
 - "NONE": Pure human conversation (Best 90% of the time!).
@@ -396,9 +397,9 @@ HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 1. "UNSUBSCRIBE": They asked to stop, remove them, said "no thanks" / "not interested", sounded irritated, called it spam/automated AI, or already told us no before -> chosen_actions=["NONE"], recommended_response="". Never argue or send a last word.
 2. "WRONG_PERSON": They said wrong company, wrong number, "didn't do a job on Riverside St", or we don't do that work -> chosen_actions=["NONE"]. If polite, write ONE warm 1-sentence apology with ZERO sales pitch and ZERO question mark (e.g., "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."). If annoyed/hostile, leave recommended_response="".
 3. "POLITE_DECLINE": They clearly let us know they already have live 24/7 phone coverage, are happy with their setup, or don't need help right now -> chosen_actions=["NONE"]. Respect them immediately! Do NOT challenge their process, do NOT say "just curious about tiny friction points", and do NOT ask a follow-up sales question. Write 1 brief, warm, kind closing sentence wishing them well with ZERO question marks and ZERO product pitch (or "" if terse).
-4. "ACKNOWLEDGEMENT": They politely explained how they handle calls or photos today ("The caller gives us cross streets and techs take photos", "We text on our iPhone") without asking to stop -> Thank them briefly in 1 natural sentence WITHOUT parroting their words back verbatim. Position clearly as a commercial service partner (never as a "developer building a tool"): confirm smoothly that we set restoration shops up with automated missed-call texting specifically for overloaded/after-hours calls when nobody can pick up, so homeowners still send their address and a damage photo automatically instead of calling someone else, and invite them warmly to take a look if they'd ever find that backup useful.
-5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, or workflow question -> Answer directly, clearly, and thoroughly like an experienced operator focused on getting things done for them. Qualify decisive early adopters cleanly (where helpful, ask 1 brief clarifying question on call volume or timing so both sides know it fits now—never drag slow leads out). Only explain technical mechanics if they specifically asked; otherwise keep the spotlight on outcomes and moving smoothly to a preview, call, or getting live. Never use canned scripts.
-6. "MEETING_READY": Asked for contact details, asked to talk, or asked for a link -> Reply warmly and decisively as Ansh. First, ONLY if it sounds like an office CSR/intake rep mistook your earlier message for a homeowner needing cleanup (e.g., asking for contact info after mentioning an earlier cleanup), clarify naturally in one polite sentence that you run a missed-call recovery service for restoration teams rather than needing cleanup yourself (never announce "I'm a developer" or "small software tool", and never echo 'Riverside St.'). Then share `{inbox_email}` and offer grabbing a quick 15-minute slot via `{cal_link}` or replying with a day/time that works best so you can help them get it running cleanly. Never promise unscheduled cold calls and never invent a phone number!
+4. "ACKNOWLEDGEMENT": They politely explained how they handle calls or photos today ("The caller gives us cross streets and techs take photos", "We text on our iPhone") without asking to stop -> Thank them briefly in 1 natural sentence WITHOUT parroting their words back verbatim. Position clearly as a commercial service partner (never as a "developer building a tool"): confirm smoothly that we set restoration shops up with automated missed-call texting specifically for overloaded/after-hours calls when nobody can pick up, offer warmly to send a quick custom demo made specifically for {lead.get('company_name') or 'their team'} (backed by our 30-day money-back guarantee once live), and invite them casually if they'd like to see how it looks for their line.
+5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, demo ask, or workflow question -> Answer directly, clearly, and thoroughly like an experienced operator focused on getting things done for them. Qualify decisive early adopters cleanly (where helpful, ask 1 brief clarifying question on call volume or timing so both sides know it fits now—never drag slow leads out). Proactively offer (or attach via "ATTACH_DEMO_VIDEO") a custom demo specifically tailored for {lead.get('company_name') or 'their shop'}, and highlight our 30-day money-back guarantee & month-to-month flexibility whenever reassuring them on risk, trials, or next steps. Only explain technical mechanics if they specifically asked; otherwise keep the spotlight on outcomes and moving smoothly to a custom demo, call, or getting live. Never use canned scripts.
+6. "MEETING_READY": Asked for contact details, asked to talk, expressed clear interest, or asked for a link -> Reply warmly and decisively as Ansh. First, ONLY if it sounds like an office CSR/intake rep mistook your earlier message for a homeowner needing cleanup (e.g., asking for contact info after mentioning an earlier cleanup), clarify naturally in one polite sentence that you run a missed-call recovery service for restoration teams rather than needing cleanup yourself (never announce "I'm a developer" or "small software tool", and never echo 'Riverside St.'). Then share `{inbox_email}`, note we're happy to send a custom demo tailored specifically for {lead.get('company_name') or 'their team'} (plus our 30-day money-back guarantee), and offer grabbing a quick 15-minute slot via `{cal_link}` or replying with a day/time that works best so you can help them get it running cleanly. Never promise unscheduled cold calls and never invent a phone number!
 7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, thorough setup details + baseline pricing/checkout link.
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
@@ -493,6 +494,19 @@ Return a JSON object with keys:
                     valid_actions.append(a_clean)
                 if len(valid_actions) >= 2:
                     break
+            # Deterministically build & attach tailored custom demo video whenever an engaged prospect asks to see a demo/example/how it works
+            wants_demo = any(
+                kw in fresh_reply.lower()
+                for kw in ("demo", "video", "example", "sample", "preview", "walkthrough", "how it works", "how does it work", "show me", "see it", "send info", "send it")
+            )
+            if (
+                wants_demo
+                and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY")
+                and "ATTACH_DEMO_VIDEO" not in prior_actions_taken
+                and "ATTACH_DEMO_VIDEO" not in valid_actions
+                and len(valid_actions) < 2
+            ):
+                valid_actions.append("ATTACH_DEMO_VIDEO")
 
         executed_actions: List[str] = []
         attachments: List[Dict[str, Any]] = []
@@ -828,6 +842,7 @@ Return JSON: {{"recommended_response": string}}
                     "prospect_reply": fresh_reply,
                     "recommended_reply": response_draft,
                     "website": lead.get("website", ""),
+                    "location": lead.get("location", ""),
                     "inbox_email": inbox_email,
                     "lead_source": lead_source,
                     "conversation_summary": conv_summary,
@@ -856,6 +871,7 @@ Return JSON: {{"recommended_response": string}}
                 prospect_reply=fresh_reply,
                 recommended_reply=response_draft,
                 website=lead.get("website", ""),
+                location=lead.get("location", ""),
                 inbox_email=inbox_email,
                 lead_source=lead_source,
                 conversation_summary=conv_summary,

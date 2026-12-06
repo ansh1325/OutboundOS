@@ -199,9 +199,10 @@ class SalesQAGate:
             issues.append("uninvited_pricing_in_cold_touch")
             score -= 40
 
-        # 3. Spam trigger words
+        # 3. Spam trigger words (allow plain factual 30-day money-back guarantee while catching hype claims)
+        low_for_spam = re.sub(r"\b(?:30-day\s+)?money[- ]back\s+guarantee\b", "", low_all)
         for sp in SPAM_TRIGGER_PHRASES:
-            if sp in low_all:
+            if sp in low_for_spam:
                 issues.append(f"spam_phrase:{sp}")
                 score -= 20
 

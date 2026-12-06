@@ -955,6 +955,22 @@ async def serve_demo_video():
         filename="25s_revenue_rescue_demo.webm"
     )
 
+
+@app.api_route("/custom-demo-video/{slug}", methods=["GET", "HEAD"])
+async def serve_custom_demo_video(slug: str):
+    import re
+    clean_slug = re.sub(r"[^a-z0-9-]", "", (slug or "").lower())
+    if not clean_slug:
+        raise HTTPException(status_code=404, detail="Invalid slug")
+    video_path = BASE_DIR / "data" / "generated_assets" / f"{clean_slug}_custom_demo.webm"
+    if not video_path.exists():
+        raise HTTPException(status_code=404, detail="Custom prospect demo video not generated yet")
+    return FileResponse(
+        path=str(video_path),
+        media_type="video/webm",
+        filename=f"{clean_slug}_custom_demo.webm",
+    )
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG)

@@ -93,14 +93,21 @@ class AEDealRoom:
             "Free Trial Ask": "No unpaid live accounts—offer free preview sample + 30-day money-back guarantee & month-to-month opt-out.",
             "Post-Close Onboarding": "Verify live call forwarding test on Day 1 immediately after close to ensure active usage.",
         })
-        pricing_rec = "Baseline: $497 setup + $99/mo per line (30-day satisfaction refund + month-to-month opt-out, zero annual contract)."
+        pricing_rec = "Baseline: $497 setup + $99/mo per line (full 30-day money-back guarantee + month-to-month opt-out, zero annual contract)."
         budget_tier = "Growth ($1k-$5k LTV)"
+        from urllib.parse import urlencode
+        demo_cue_url = f"http://127.0.0.1:8000/demo?{urlencode({'company': company, 'city': location})}"
 
         conn = get_connection()
         cursor = conn.cursor()
         try:
             cursor.execute("SELECT id FROM dossiers WHERE lead_id = ? LIMIT 1", (lead_id,))
             existing = cursor.fetchone()
+            notes_val = (
+                f"Actions completed: {actions_str}\n"
+                f"Custom Demo Screen URL (for personal Loom / preview): {demo_cue_url}\n\n"
+                f"{thread_context[:550]}"
+            )
             if existing:
                 cursor.execute("""
                 UPDATE dossiers
@@ -108,7 +115,7 @@ class AEDealRoom:
                     meeting_notes = ?,
                     pricing_recommendation = COALESCE(pricing_recommendation, ?)
                 WHERE lead_id = ?
-                """, (summary, f"Actions completed: {actions_str}\n\n{thread_context[:600]}", pricing_rec, lead_id))
+                """, (summary, notes_val, pricing_rec, lead_id))
             else:
                 cursor.execute("""
                 INSERT INTO dossiers (
@@ -118,7 +125,7 @@ class AEDealRoom:
                 """, (
                     lead_id, summary, pain_points, openers,
                     budget_tier, pricing_rec, objection_handlers,
-                    f"Actions completed: {actions_str}\n\n{thread_context[:600]}",
+                    notes_val,
                 ))
             conn.commit()
         finally:

@@ -437,10 +437,10 @@ async def generate_dynamic_touch1(
 
     if is_water:
         named_hypotheses = [
-            ("missed_job_recovery", f"crisp business-to-business note offering our done-for-you missed-call recovery service to {prompt_company}: when emergency calls hit voicemail or hold after hours, the homeowner gets an immediate text asking for their address and a damage photo so {prompt_company}'s dispatch can call back ready to book—ask ONE question: 'Open to seeing a quick example for {prompt_company}, or is every call answered live?'"),
-            ("ready_to_book_intake", f"confident commercial note to {prompt_company} in {city}: restoration shops lose emergency work whenever callers can't reach someone immediately; our service follows up automatically via text to collect the homeowner's street address and damage photo straight to your team, with zero change to your office line or crew routine—ask ONE question: 'Worth taking a brief look for {city}, or already handled end to end?'"),
-            ("live_preview_invite", f"direct executive note offering {prompt_company} our missed-call text follow-up service so overflow callers turn into photo-verified job leads instead of hang-ups, and offering to share a custom sample using {prompt_company}'s details with zero call required—ask ONE question: 'Want me to send that over so you can check it firsthand?'"),
-            ("done_for_you_overflow", f"respectful partner note framing our service strictly as done-for-you after-hours backup alongside {prompt_company}'s current answering setup (zero apps for crews, no new phone numbers, handled completely on our end)—ask ONE question: 'Helpful to have as an overflow safety net on slammed nights, or all set there?'"),
+            ("missed_job_recovery", f"crisp business-to-business note offering our done-for-you missed-call recovery service to {prompt_company}: when emergency calls hit voicemail or hold after hours, the homeowner gets an immediate text asking for their address and a damage photo so {prompt_company}'s dispatch can call back ready to book—ask ONE question offering to send a custom demo tailored specifically for {prompt_company}, e.g. 'Open to me sending a quick demo tailored specifically for {prompt_company}, or is every call answered live?'"),
+            ("ready_to_book_intake", f"confident commercial note to {prompt_company} in {city}: restoration shops lose emergency work whenever callers can't reach someone immediately; our service follows up automatically via text to collect the homeowner's street address and damage photo straight to your team, with zero change to your office line or crew routine—ask ONE question: 'Want me to send a custom demo built specifically for {prompt_company} in {city}, or is every incoming call answered live?'"),
+            ("live_preview_invite", f"direct executive note offering {prompt_company} our missed-call text follow-up service so overflow callers turn into photo-verified job leads instead of hang-ups, noting everything starts month-to-month backed by a 30-day money-back guarantee, and offering to send a custom demo video made specifically with {prompt_company}'s details—ask ONE question: 'Want me to send over a custom demo specifically for {prompt_company} so you can see it firsthand?'"),
+            ("done_for_you_overflow", f"respectful partner note framing our service strictly as done-for-you after-hours backup alongside {prompt_company}'s current answering setup (zero apps for crews, no new phone numbers, month-to-month with a 30-day money-back guarantee)—ask ONE question offering a custom tailored demo: 'Open to seeing a custom demo made specifically for {prompt_company} on busy nights, or already airtight?'"),
         ]
     else:
         named_hypotheses = [
@@ -500,7 +500,7 @@ PROSPECT:
 
 CRITICAL RULES FOR HIGH REPLY RATE & COMMERCIAL CLARITY:
 1. Stay at or under 100 words MAX (natural 50-90 words is ideal — crisp, grown-up B2B peer tone). Make it 100% obvious you run a done-for-you service they can hire to recover missed emergency jobs—never sound like a confused homeowner AND NEVER introduce yourself as a "developer", "software builder", or hobbyist offering "early test spots" for a "small tool".
-2. SELL THE OUTCOME, NOT YOUR TECHNICAL PLUMBING: Do NOT explain backend mechanics, call forwarding wiring, webhooks, or technical steps unasked. Speak plainly about what they get (unanswered calls receive an instant text capturing address + damage photo straight to dispatch) and end with ONE clean yes/no question inviting the next step. Always refer to "your team's phone" / "your dispatch cell" (never "my phone").
+2. SELL THE OUTCOME, NOT YOUR TECHNICAL PLUMBING: Do NOT explain backend mechanics, call forwarding wiring, webhooks, or technical steps unasked. Speak plainly about what they get (unanswered calls receive an instant text capturing address + damage photo straight to dispatch, backed by a 30-day money-back guarantee when relevant) and end with ONE clean yes/no question inviting them to see a custom demo tailored specifically for {prompt_company}. Always refer to "your team's phone" / "your dispatch cell" (never "my phone").
 3. STRICT ZERO-LIE RULE: NEVER invent recent storms, recent city floods, River Road, downtown emergencies, social media posts, awards, existing client counts, or fake case studies! Only state verified facts from Real Site Detail above if present. Avoid awkward possessives like "Props's".
 4. STRICTLY FORBIDDEN CLICHES & SELF-SABOTAGE: NEVER use "software builder", "developer", "small tool", "tiny layer", "early test spots", "wires behind", "48-hour setup", "YourShop", "YourTeam", "slips through the cracks", "when a call comes in after hours while a crew is already on site", "dial the next shop on Google", "intake log", "capture flow", "dispatch ticket", "Ask because", or "Aaron".
 5. Zero URLs/links, zero dollar amounts, zero calendar/meeting push, zero personal sign-offs ("Best,", "Ansh").
@@ -561,26 +561,26 @@ CRITICAL RULES FOR HIGH REPLY RATE & COMMERCIAL CLARITY:
         fallbacks = [
             (
                 default_subj_hint,
-                f"{greeting}\n\n{sig_hook}{{We help|Our team helps}} businesses turn {{missed|unanswered}} calls into booked jobs via automated SMS follow-up off your existing line. {{Worth a quick look|Open to seeing how this fits}} for {prompt_company}, or already covered?"
+                f"{greeting}\n\n{sig_hook}{{We help|Our team helps}} businesses turn {{missed|unanswered}} calls into booked jobs via automated SMS follow-up off your existing line—backed by a 30-day money-back guarantee. {{Want me to send a custom demo tailored specifically for|Open to seeing a brief demo built specifically for}} {prompt_company}, or already covered?"
             ),
         ]
     else:
         fallbacks = [
             (
                 f"{co_short} dispatch",
-                f"{greeting}\n\n{sig_hook}{{We run a|Our team provides a}} missed-call recovery service for restoration shops—{{when an emergency call|when an after-hours call}} hits voicemail or hold, the homeowner {{immediately gets a text|receives a fast text}} asking for their address and a damage photo {{straight to your dispatch phone|directly to your on-call cell}}.\n\n{{Open to seeing a quick example|Worth checking a brief preview}} for {prompt_company}, or is every call answered live?"
+                f"{greeting}\n\n{sig_hook}{{We run a|Our team provides a}} missed-call recovery service for restoration shops—{{when an emergency call|when an after-hours call}} hits voicemail or hold, the homeowner {{immediately gets a text|receives a fast text}} asking for their address and a damage photo {{straight to your dispatch phone|directly to your on-call cell}}.\n\n{{Open to me sending a custom demo specifically for|Want me to put together a quick demo tailored for}} {prompt_company}, or is every call answered live?"
             ),
             (
                 f"quick q - {co_short}",
-                f"{greeting}\n\n{sig_hook}{{When late or busy-hour water calls|When overflow calls}} {calls_at}roll past pickup, our service texts callers back {{off your existing number|from your current business line}} so they send their address and a photo {{before dialing elsewhere|before calling another crew}}.\n\n{{Worth checking a brief sample|Open to a quick walkthrough}} for {city}, or is every incoming call answered live?"
+                f"{greeting}\n\n{sig_hook}{{When late or busy-hour water calls|When overflow calls}} {calls_at}roll past pickup, our service texts callers back {{off your existing number|from your current business line}} so they send their address and a photo {{before dialing elsewhere|before calling another crew}}.\n\n{{Want to see a quick custom demo tailored for|Worth us sending a brief demo made specifically for}} {prompt_company} in {city}, or is every incoming call answered live?"
             ),
             (
                 f"{city_short} after hours",
-                f"{greeting}\n\n{sig_hook}{{Our done-for-you|Our automated}} missed-call intake {{works strictly as an overflow safety net|sits alongside your office phone and answering setup}}—zero number changes for homeowners and {{nothing extra|no new apps}} for your field crew.\n\n{{Helpful as backup on busy nights|Useful on slammed evenings}} for {prompt_company}, or already airtight?"
+                f"{greeting}\n\n{sig_hook}{{Our done-for-you|Our automated}} missed-call intake {{works strictly as an overflow safety net|sits alongside your office phone and answering setup}}—zero number changes for homeowners, {{nothing extra|no new apps}} for your field crew, and a full 30-day money-back guarantee.\n\n{{Open to seeing a custom demo specifically for|Want me to send a quick tailored demo for}} {prompt_company}, or already airtight?"
             ),
             (
                 f"question for {co_short}",
-                f"{greeting}\n\n{sig_hook}{{Instead of letting|Rather than letting}} unanswered {city} calls {{hit voicemail|hang up on hold}}, we help crews capture the homeowner's street address and damage photo automatically by text so your team starts with {{ready-to-book|photo-verified}} job details.\n\n{{Open to seeing how it looks|Want me to share a quick sample}} with {prompt_company}'s info, or all set right now?"
+                f"{greeting}\n\n{sig_hook}{{Instead of letting|Rather than letting}} unanswered {city} calls {{hit voicemail|hang up on hold}}, we help crews capture the homeowner's street address and damage photo automatically by text so your team starts with {{ready-to-book|photo-verified}} job details—backed by a 30-day money-back guarantee.\n\n{{Open to me sending a custom demo built specifically for|Want me to share a short demo tailored for}} {prompt_company}, or all set right now?"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

@@ -1,9 +1,12 @@
+import asyncio
 import html
 import json
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlencode
 import httpx
 from config import BASE_DIR, settings
 
@@ -55,23 +58,125 @@ class ProspectActionEngine:
         except Exception:
             pass
 
-    def prepare_demo_video(self) -> Dict[str, Any]:
-        """Shares hosted demo video URL if configured/public, or attaches the 25s WebM walkthrough."""
+    async def _record_custom_demo_video(self, lead: Dict[str, Any]) -> Optional[Path]:
+        """Records a short custom walkthrough video tailored specifically for the prospect's company."""
+        company = (lead.get("company_name") or "").strip()
+        city = (lead.get("location") or "Local Area").strip()
+        phone = (lead.get("phone") or "").strip() or "(On-Call Line)"
+        if not company:
+            return None
+
+        slug = _safe_slug(company, f"lead-{lead.get('id', 'demo')}")
+        out_dir = self._get_assets_dir()
+        target_path = out_dir / f"{slug}_custom_demo.webm"
+
+        # Reuse cached custom recording generated within the last 7 days
+        try:
+            if target_path.exists() and target_path.stat().st_size > 10_000:
+                if (time.time() - target_path.stat().st_mtime) < 7 * 86400:
+                    return target_path
+        except OSError:
+            pass
+
+        local_base = f"http://127.0.0.1:{getattr(settings, 'PORT', 8000)}"
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as client:
+                probe = await client.get(f"{local_base}/demo")
+                if probe.status_code >= 400:
+                    return None
+        except Exception:
+            return None
+
+        self._register_live_intake_client(slug, company, city, phone)
+        qs = urlencode({"company": company, "city": city, "slug": slug, "record": "1"})
+        demo_url = f"{local_base}/demo?{qs}"
+        rec_dir = out_dir / f"_rec_{slug}_{int(time.time())}"
+        rec_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            from playwright.async_api import async_playwright
+
+            async def _do_record() -> Optional[Path]:
+                async with async_playwright() as p:
+                    browser = await p.chromium.launch(headless=True)
+                    context = await browser.new_context(
+                        viewport={"width": 1280, "height": 760},
+                        record_video_dir=str(rec_dir),
+                        record_video_size={"width": 1280, "height": 760},
+                    )
+                    page = await context.new_page()
+                    await page.goto(demo_url, wait_until="domcontentloaded", timeout=10000)
+                    await asyncio.sleep(3.2)
+                    try:
+                        await page.click("#tapSmsLinkBtn", timeout=3000)
+                    except Exception:
+                        await page.evaluate("window.openIntakeScreen && window.openIntakeScreen()")
+                    await asyncio.sleep(3.8)
+                    await page.evaluate("window.triggerContractorDispatch && window.triggerContractorDispatch()")
+                    await asyncio.sleep(4.2)
+                    video_obj = page.video
+                    await context.close()
+                    await browser.close()
+                    if video_obj:
+                        raw_vid = Path(await video_obj.path())
+                        if raw_vid.exists() and raw_vid.stat().st_size > 5000:
+                            shutil.copyfile(raw_vid, target_path)
+                            return target_path
+                return None
+
+            return await asyncio.wait_for(_do_record(), timeout=25.0)
+        except Exception as rec_err:
+            print(f"[ProspectActions] Custom video recording notice ({company}): {rec_err}")
+            return None
+        finally:
+            try:
+                shutil.rmtree(rec_dir, ignore_errors=True)
+            except Exception:
+                pass
+
+    async def prepare_demo_video(self, lead: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Generates a tailored custom demo video for the prospect when possible, falling back cleanly."""
+        company = ((lead or {}).get("company_name") or "").strip()
+        city = ((lead or {}).get("location") or "").strip()
+        slug = _safe_slug(company, "prospect") if company else ""
+
+        if lead and company:
+            custom_video = await self._record_custom_demo_video(lead)
+            if custom_video and custom_video.exists() and custom_video.stat().st_size > 0:
+                pub_base = (settings.PUBLIC_BASE_URL or "").strip().rstrip("/")
+                url_hint = f" (or view directly: {pub_base}/custom-demo-video/{slug})" if _is_public_url(pub_base) else ""
+                area_note = f" in {city}" if city else ""
+                return {
+                    "action": "ATTACH_DEMO_VIDEO",
+                    "success": True,
+                    "note": (
+                        f"Generated and attached a custom demo video created specifically for {company}{area_note} "
+                        f"({slug}_custom_demo.webm{url_hint}) showing their branded missed-call text, photo intake, and contractor alert, "
+                        f"and remind them everything starts month-to-month backed by a 30-day money-back guarantee."
+                    ),
+                    "attachment": {
+                        "path": str(custom_video),
+                        "filename": f"{slug}_custom_demo.webm",
+                        "mime_type": "video/webm",
+                    },
+                }
+
         ext_url = (settings.DEMO_VIDEO_URL or "").strip()
         if _is_public_url(ext_url):
             return {
                 "action": "ATTACH_DEMO_VIDEO",
                 "success": True,
-                "note": f"Share this direct demo video link naturally: {ext_url} (shows the missed call -> 15-sec SMS -> homeowner photo -> instant dispatch alert flow).",
+                "note": f"Share this direct demo video link naturally: {ext_url} (shows the missed call -> 15-sec SMS -> homeowner photo -> instant dispatch alert flow), and note that we can also record a version branded specifically for {company or 'their team'}.",
                 "attachment": None,
             }
 
         pub_base = (settings.PUBLIC_BASE_URL or "").strip().rstrip("/")
         if _is_public_url(pub_base):
+            demo_qs = f"?{urlencode({'company': company, 'city': city})}" if company else ""
             return {
                 "action": "ATTACH_DEMO_VIDEO",
                 "success": True,
-                "note": f"Share these live preview links naturally: {pub_base}/demo-video and {pub_base}/demo",
+                "note": f"Share these live tailored preview links naturally: {pub_base}/demo{demo_qs} and {pub_base}/demo-video",
                 "attachment": None,
             }
 
@@ -80,7 +185,7 @@ class ProspectActionEngine:
             return {
                 "action": "ATTACH_DEMO_VIDEO",
                 "success": True,
-                "note": "Mention that you attached the short 25-second walkthrough video (revenue_rescue_25s_demo.webm) showing how a missed call triggers the 15-second SMS, photo upload, and tap-to-call tech alert.",
+                "note": f"Mention that you attached the short 25-second walkthrough video (revenue_rescue_25s_demo.webm) showing how a missed call triggers the automatic SMS, photo upload, and tap-to-call tech alert—and that you can also tailor the branding directly for {company or 'their team'} with a 30-day money-back guarantee.",
                 "attachment": {
                     "path": str(video_path),
                     "filename": "revenue_rescue_25s_demo.webm",
@@ -352,8 +457,8 @@ class ProspectActionEngine:
       </ul>
     </div>
     <div class="section">
-      <h2>Zero Effort From Crew</h2>
-      <p>No app downloads for field techs, no scripts to learn, and live testing to your cell before turning it on.</p>
+      <h2>Zero Effort From Crew &amp; 30-Day Money-Back Guarantee</h2>
+      <p>No app downloads for field techs, no scripts to learn, and live testing to your cell before turning it on. Everything runs month-to-month backed by a full 30-day money-back guarantee.</p>
     </div>{pricing_block}
   </div>
 </body>
@@ -389,7 +494,7 @@ class ProspectActionEngine:
         for action in clean_actions:
             res: Optional[Dict[str, Any]] = None
             if action == "ATTACH_DEMO_VIDEO":
-                res = self.prepare_demo_video()
+                res = await self.prepare_demo_video(lead=lead)
             elif action == "BUILD_CUSTOM_INTAKE_MOCKUP":
                 res = self.build_custom_intake_mockup(lead)
             elif action == "RUN_SITE_INTAKE_AUDIT":

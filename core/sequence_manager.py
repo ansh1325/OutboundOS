@@ -357,9 +357,9 @@ class SequenceManager:
         site_signal = (lead.get("site_signal") or "").strip()
 
         step_goals = {
-            2: "Touch 2 (Day 3): Clear 45-85 word business follow-up (up to 100 words max) without repeating Touch 1—show why missed-call text follow-up turns voicemail hang-ups into ready-to-book address + damage photo leads directly to dispatch, and end with ONE clear question: 'Want to see a quick sample built for {safe_company}?'",
-            3: "Touch 3 (Day 7): Practical 45-85 word follow-up removing friction—done-for-you around their existing office line & answering setup, zero number changes and nothing extra for crews in the field. Ask ONE question cleanly: 'Useful safety net for busy nights, or already airtight?'",
-            4: "Touch 4 (Day 11): Crisp 35-70 word offer to run a quick working preview with their info so they can evaluate the homeowner experience effortlessly—no pressure.",
+            2: f"Touch 2 (Day 3): Clear 45-85 word business follow-up (up to 100 words max) without repeating Touch 1—show why missed-call text follow-up turns voicemail hang-ups into ready-to-book address + damage photo leads directly to dispatch, and explicitly offer to send a quick demo tailored specifically for {safe_company} with ONE question: 'Want me to send over a custom demo built specifically for {safe_company}?'",
+            3: f"Touch 3 (Day 7): Practical 45-85 word follow-up removing friction—done-for-you around their existing office line & answering setup, zero number changes, nothing extra for field crews, and backed by a full 30-day money-back guarantee. Ask ONE question offering a custom demo tailored specifically for {safe_company}.",
+            4: f"Touch 4 (Day 11): Crisp 40-80 word offer to record and send a short demo video specifically tailored with {safe_company}'s branding + full 30-day money-back guarantee so they can judge the caller flow effortlessly—no pressure.",
             5: "Touch 5 (Day 15): Brief 25-45 word polite closing note releasing any pressure."
         }
         goal = step_goals.get(step, step_goals[5])
@@ -425,20 +425,21 @@ ANTI-SLOP & ZERO-LIE RULES:
                 body = sanitize_body(
                     f"{greeting}\n\n"
                     f"{{Quick follow-up|Checking back briefly}} — most emergency callers {{hang up|move on}} instead of waiting on hold or leaving a voicemail. Our missed-call text service {{responds automatically|replies within seconds}} so they send their property address and a damage photo before {{calling elsewhere|reaching another crew}}.\n\n"
-                    f"{{Want to see a quick working sample|Worth sharing a brief preview}} for {safe_company}?",
+                    f"{{Want me to send a quick custom demo tailored specifically for|Open to me recording a brief demo video built specifically for}} {safe_company}?",
                     max_words=100,
                 )
             elif step == 3:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"{{Everything runs done-for-you|Our team handles setup completely}} around your existing office line and answering setup—your customers {{call the exact same number|keep dialing your main line}} and your field crew {{doesn't need any extra apps|learns zero new tools}}.\n\n"
-                    f"{{Helpful as overflow backup|Useful on busy nights}} for {safe_company}, or already airtight?",
+                    f"{{Everything runs done-for-you|Our team handles setup completely}} around your existing office line and answering setup—your customers {{call the exact same number|keep dialing your main line}}, your crew {{learns zero new tools|keeps their normal routine}}, and we back every launch with a 30-day money-back guarantee.\n\n"
+                    f"{{Want to see a custom demo tailored for|Helpful on busy nights for}} {safe_company}, or already airtight?",
                     max_words=100,
                 )
             elif step == 4:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"{{Happy to send over a quick custom preview|Can share a brief tailored sample}} with {safe_company}'s info so you can see the {{exact homeowner experience|caller text flow}} firsthand over email. {{Fair to share that|Want me to drop that here}}?",
+                    f"{{Happy to send over a short demo video tailored specifically for|Can record a quick custom walkthrough made specifically for}} {safe_company} so you can see the {{exact homeowner experience|caller text and photo alert flow}} yourself—plus everything starts month-to-month with a 30-day money-back guarantee.\n\n"
+                    f"{{Want me to send that custom demo over|Fair to drop that custom demo here}}?",
                     max_words=100,
                 )
             else:

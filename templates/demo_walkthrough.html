@@ -87,9 +87,9 @@
 
                         <!-- Contact Header -->
                         <div class="flex items-center gap-2.5 border-b border-slate-800/80 pb-2.5">
-                            <div class="w-8 h-8 rounded-full bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-xs font-extrabold text-blue-300">R&amp;L</div>
+                            <div id="demoAvatar" class="w-8 h-8 rounded-full bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-xs font-extrabold text-blue-300">R&amp;L</div>
                             <div>
-                                <div class="text-xs font-bold text-white">R&amp;L Restoration Dispatch</div>
+                                <div id="demoSmsHeaderName" class="text-xs font-bold text-white">R&amp;L Restoration Dispatch</div>
                                 <div class="text-[10px] text-emerald-400 font-semibold">Auto-Text Triggered in 15 sec</div>
                             </div>
                         </div>
@@ -102,13 +102,13 @@
                         <!-- Instant SMS Bubble -->
                         <div class="bg-slate-800/95 border border-slate-700/80 rounded-2xl rounded-tl-sm p-3.5 text-[12px] leading-relaxed text-slate-100 shadow-lg space-y-2.5">
                             <p>
-                                Hi, this is <span class="font-bold text-white">R&amp;L Restoration Emergency Dispatch</span>. We saw you just called—are you dealing with active water damage or a pipe leak?
+                                Hi, this is <span id="demoSmsCoName" class="font-bold text-white">R&amp;L Restoration Emergency Dispatch</span>. We saw you just called—are you dealing with active water damage or a pipe leak?
                             </p>
                             <p class="text-slate-300">
                                 Tap here to snap 1 photo so our on-call tech can dispatch immediately:
                             </p>
                             <button id="tapSmsLinkBtn" type="button" onclick="openIntakeScreen()" class="w-full text-left relative group cursor-pointer rounded-xl bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 p-2.5 transition">
-                                <div class="text-[11px] font-bold text-blue-300 underline break-all">
+                                <div id="demoSmsUrlText" class="text-[11px] font-bold text-blue-300 underline break-all">
                                     dispatch.rlrestoration.com/intake
                                 </div>
                                 <div class="text-[10px] text-blue-200/80 mt-0.5 font-medium">24/7 Emergency Photo &amp; Address Form &rarr;</div>
@@ -185,11 +185,11 @@
                         <div class="rounded-2xl bg-slate-900/95 border border-slate-700/80 p-3 space-y-2 text-xs">
                             <div class="flex justify-between border-b border-slate-800 pb-1.5">
                                 <span class="text-slate-400">Company</span>
-                                <span class="font-bold text-white">R&amp;L Restoration</span>
+                                <span id="demoAlertCoName" class="font-bold text-white">R&amp;L Restoration</span>
                             </div>
                             <div class="flex justify-between border-b border-slate-800 pb-1.5">
                                 <span class="text-slate-400">Address</span>
-                                <span class="font-bold text-white text-right">1420 Oak Ridge Dr, Houston</span>
+                                <span id="demoAlertAddress" class="font-bold text-white text-right">1420 Oak Ridge Dr, Houston</span>
                             </div>
                             <div class="flex justify-between border-b border-slate-800 pb-1.5">
                                 <span class="text-slate-400">Emergency</span>
@@ -223,12 +223,37 @@
 
     <!-- Bottom Assurance Footer -->
     <footer class="max-w-5xl w-full mx-auto text-center text-xs text-slate-400">
-        Runs behind your existing dispatch number &bull; Saves emergency jobs while crews are sleeping or on-site.
+        <span id="demoFooterBrand">Runs behind your existing dispatch number</span> &bull; 30-Day Money-Back Guarantee &bull; Month-to-Month.
     </footer>
 
     <script>
         const params = new URLSearchParams(window.location.search);
         const isRecord = params.get('record') === '1';
+        const customCompany = (params.get('company') || '').trim();
+        const customCity = (params.get('city') || '').trim();
+        const customSlug = (params.get('slug') || '').trim();
+
+        if (customCompany) {
+            const cleanSlug = customSlug || customCompany.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'preview';
+            const cleanHost = customCompany.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 22) || 'yourteam';
+            const initials = customCompany.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || 'RR';
+            const areaShort = (customCity || 'Local Area').split(',')[0].trim();
+
+            document.title = `${customCompany} — Custom 24/7 Missed-Call Demo`;
+            const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+            setTxt('demoAvatar', initials);
+            setTxt('demoSmsHeaderName', `${customCompany} Dispatch`);
+            setTxt('demoSmsCoName', `${customCompany} Emergency Dispatch`);
+            setTxt('demoSmsUrlText', `dispatch.${cleanHost}.com/intake`);
+            setTxt('demoAlertCoName', customCompany);
+            setTxt('demoAlertAddress', `1420 Oak Ridge Dr, ${areaShort}`);
+            setTxt('demoFooterBrand', `Tailored demo built for ${customCompany} — runs behind your current number`);
+
+            const iframeEl = document.getElementById('liveIntakeFrame');
+            if (iframeEl) {
+                iframeEl.src = `/intake/${encodeURIComponent(cleanSlug)}?phone=${encodeURIComponent('(832) 555-0148')}&company=${encodeURIComponent(customCompany)}&city=${encodeURIComponent(customCity || areaShort)}`;
+            }
+        }
 
         if (!isRecord) {
             fetch('/demo-video', { method: 'HEAD' }).then(r => {

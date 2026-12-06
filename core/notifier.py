@@ -590,6 +590,7 @@ class RemoteNotifier:
         prospect_reply: str,
         recommended_reply: str,
         website: str = "",
+        location: str = "",
         inbox_email: str = "",
         lead_source: str = "",
         conversation_summary: str = "",
@@ -727,6 +728,26 @@ class RemoteNotifier:
             "",
             f"{reply_label_html}\n<code>{safe_rec}</code>",
         ])
+        video_cue_block = ""
+        if intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "NEEDS_HUMAN_REVIEW", "ACKNOWLEDGEMENT"):
+            from urllib.parse import urlencode as _urlencode
+            demo_link_base = (getattr(settings, "PUBLIC_BASE_URL", "") or "").strip().rstrip("/") or f"http://127.0.0.1:{getattr(settings, 'PORT', 8000)}"
+            custom_screen_url = f"{demo_link_base}/demo?{_urlencode({'company': company_name or 'Your Team', 'city': location or 'US'})}"
+            script_cue = (
+                f"Hey {company_name or 'team'} — made this quick custom demo specifically for you. "
+                f"When an emergency call hits voicemail, the homeowner gets an instant text for their address & damage photo straight to your cell—month-to-month, backed by a 30-day money-back guarantee."
+            )
+            tg_parts.extend([
+                "",
+                "🎬 <b>Custom Video Loom Cue (50% Demo-Conv Play):</b>",
+                f"• Screen: {_html.escape(custom_screen_url)}",
+                f"• Script: <i>\"{_html.escape(script_cue)}\"</i>",
+            ])
+            video_cue_block = (
+                f"\n--- CUSTOM VIDEO LOOM CUE (50% DEMO-CONV PLAY) ---\n"
+                f"Branded Demo Screen: {custom_screen_url}\n"
+                f"20s Voiceover Script: \"{script_cue}\"\n"
+            )
         if safe_summary:
             tg_parts.extend(["", f"🧾 <b>Conversation Summary:</b>\n{safe_summary}"])
 
@@ -744,6 +765,7 @@ class RemoteNotifier:
             f"\"{prospect_reply}\"\n\n"
             f"--- {reply_label_plain.upper()} ---\n"
             f"{recommended_reply}\n"
+            + video_cue_block
             + (f"\n--- FULL CONVERSATION SUMMARY ---\n{conversation_summary}\n" if conversation_summary else "")
             + f"\nSent/logged automatically in {inbox_email or 'Gmail'}."
         )
