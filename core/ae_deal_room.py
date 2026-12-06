@@ -25,6 +25,11 @@ OBJECTION_PLAYBOOKS = {
         "HUMAN GUIDANCE: Agree wholeheartedly—robotic bots hurt trust during an emergency. "
         "Never pitch or argue if they made it clear they dislike automation; respect their boundary warmly."
     ),
+    "free_trial": (
+        "CONTEXT: Prospect asks for a free account, unpaid trial, or free pilot.\n"
+        "HUMAN GUIDANCE: Do NOT offer unpaid free live setups—if a business doesn't pay, they rarely wire forwarding or validate value. "
+        "Offer a free sample preview beforehand to inspect the caller flow, then launch paid with a 30-day full-refund satisfaction guarantee and month-to-month opt-out (no annual lock-in)."
+    ),
 }
 
 
@@ -49,6 +54,8 @@ class AEDealRoom:
             matched.append(OBJECTION_PLAYBOOKS["send_info"])
         if any(k in low for k in ("robot", "bot", "automated", "personal touch")):
             matched.append(OBJECTION_PLAYBOOKS["skeptical_ai"])
+        if any(k in low for k in ("for free", "free trial", "free pilot", "free test", "is it free")):
+            matched.append(OBJECTION_PLAYBOOKS["free_trial"])
         return "\n\n".join(matched)
 
     def ensure_pre_call_deal_brief(
@@ -73,19 +80,20 @@ class AEDealRoom:
             f"Latest prospect message: {(reply_text or '').strip()[:240]}"
         )
         openers = json.dumps([
-            f"Saw you replied on {intent.lower().replace('_', ' ')}—how are after-hours overflow calls routed at {company} right now?",
-            "Walk me through what happens when a homeowner calls while your lead tech is already on a wet dry-out.",
+            f"Qualify first: how often do late or busy-hour calls hit voicemail at {company} right now, and who decides on going live?",
+            "Walk me through what happens when a homeowner calls while your on-call team is already tied up—is fixing that an active priority this month?",
         ])
         pain_points = json.dumps([
             "After-hours & busy-line missed emergency calls",
             "Slow manual address & damage photo intake",
         ])
         objection_handlers = json.dumps({
-            "Answering Service": "Sits behind existing line only on missed/overflow; captures photo + address in 15s.",
-            "Pricing": "Anchor to 1 rescued water-loss job ($3k-$8k+). Flexible baseline: $497 setup + $99/mo per line.",
-            "Setup Effort": "~48h setup on our side, zero new apps for crew.",
+            "Answering Service": "Backup strictly on missed/overflow calls; captures address + photo promptly.",
+            "Pricing": "Anchor to 1 rescued water-loss job. Flexible baseline: $497 setup + $99/mo per line.",
+            "Free Trial Ask": "No unpaid live accounts—offer free preview sample + 30-day money-back guarantee & month-to-month opt-out.",
+            "Post-Close Onboarding": "Verify live call forwarding test on Day 1 immediately after close to ensure active usage.",
         })
-        pricing_rec = "Baseline: $497 one-time setup + $99/mo per dispatch line (negotiable for multi-truck fleets)."
+        pricing_rec = "Baseline: $497 setup + $99/mo per line (30-day satisfaction refund + month-to-month opt-out, zero annual contract)."
         budget_tier = "Growth ($1k-$5k LTV)"
 
         conn = get_connection()

@@ -35,15 +35,18 @@ BLOCKED_DOMAINS = [
     'restoreradar', 'birdeye', 'upcity', 'clutch.co', 'superpages', 'manta.com', 'kompass', 'hubbiz',
 ]
 
-GENERIC_ROLE_PREFIXES = ('info@', 'contact@', 'office@', 'support@', 'admin@', 'service@', 'sales@', 'hello@')
+GENERIC_ROLE_PREFIXES = ('info@', 'contact@', 'office@', 'support@', 'admin@', 'service@', 'sales@', 'hello@', 'custservice@', 'quotes@', 'reception@')
+BUREAUCRATIC_PREFIXES = ('custservice@', 'quotes@', 'reception@', 'inquiry@', 'support@')
 
 
 def _score_lead_priority(email: str, decision_maker: str, pitch_angle: str = "", source: str = "web_serp") -> float:
-    """Scores leads 0-100 so personal decision-maker emails and hiring-intent leads are contacted FIRST."""
-    score = 84.0
+    """Scores leads 0-100 so nimble independent shops and named decision-makers (shortest close line) are contacted FIRST."""
+    score = 86.0
     em = (email or "").lower().strip()
-    if any(em.startswith(p) for p in GENERIC_ROLE_PREFIXES):
-        score = 45.0
+    if any(em.startswith(p) for p in BUREAUCRATIC_PREFIXES):
+        score = 38.0
+    elif any(em.startswith(p) for p in GENERIC_ROLE_PREFIXES):
+        score = 52.0
     else:
         score += 12.0
     if decision_maker and decision_maker.strip().lower() not in ("owner", "team", "unknown", "", "master plumber"):

@@ -412,9 +412,12 @@ async def generate_dynamic_touch1(
     try:
         from pathlib import Path as _Path
         kb_dir = _Path(__file__).resolve().parent.parent / "knowledge_base"
-        aaron_kb = kb_dir / "aaron_shepherd_demand_mining_playbook.md"
-        if aaron_kb.exists():
-            kb_principles = aaron_kb.read_text(encoding="utf-8", errors="ignore")[:900]
+        parts_kb = []
+        for fname in ("yc_startup_school_first_customers.md", "aaron_shepherd_demand_mining_playbook.md"):
+            fp = kb_dir / fname
+            if fp.exists():
+                parts_kb.append(fp.read_text(encoding="utf-8", errors="ignore")[:650])
+        kb_principles = "\n".join(parts_kb)
     except Exception:
         pass
 

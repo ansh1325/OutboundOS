@@ -155,6 +155,18 @@ class RevOpsIntelligence:
         if not recommendations:
             recommendations.append("Pipeline, deliverability, and inbox pacing are operating within target CRO thresholds.")
 
+        won_deals = f_row.get("won_deals") or 0
+        reverse_funnel_goal = {
+            "target_monthly_usd": 1000,
+            "baseline_month1_per_client_usd": 596,
+            "clients_needed_for_goal": 2,
+            "won_deals_current": won_deals,
+            "empirical_contacted": total_contacted,
+            "empirical_replies": total_replied,
+            "empirical_demos": meetings_booked,
+            "sample_maturity": "early_data_keep_outreach_running" if total_contacted < 500 or positive_pipeline < 5 else "statistically_active",
+        }
+
         return {
             "funnel": {k: (v or 0) for k, v in f_row.items()},
             "rates": rates,
@@ -163,6 +175,7 @@ class RevOpsIntelligence:
             "angle_attribution": angle_attribution,
             "top_subjects": top_subjects,
             "fleet_health": pool_summary,
+            "reverse_funnel_goal": reverse_funnel_goal,
             "recommendations": recommendations,
         }
 
