@@ -339,20 +339,19 @@ Return a valid JSON object with keys:
     raw_subj = result.get("subject", f"quick question {company_name}")
     subject = sanitize_subject(raw_subj, company_name)
 
-    # 2. Clean Direct Value-First Fallbacks (zero lies, zero jargon, 100% honest)
+    # 2. Clean Direct Commercial Outcome Fallbacks (zero developer-speak, zero lies, clear service offer)
     touch1_body = (
         f"{salutation}\n\n"
-        f"Quick honest note — I built a simple tool that sits behind a {ind_key} shop's main phone number. "
-        f"When a late or busy-hour call goes unanswered, it texts the homeowner in seconds for their address and a photo straight to your cell.\n\n"
-        f"Open to a 20-second clip of how it looks, or already covered cleanly?"
+        f"We help {ind_key} teams turn unanswered emergency calls into booked jobs—whenever a call hits voicemail or waits on hold, the caller immediately gets a text for their address and a damage photo sent straight to your dispatch phone.\n\n"
+        f"Open to seeing how this would work for {company_name}, or is every call answered live?"
     )
 
     fallbacks = {
         1: touch1_body,
-        2: f"{salutation}\n\nQuick follow-up — instead of emergency callers hanging up on voicemail or waiting on hold, your existing number texts them back immediately to grab their address and a damage photo.\n\nWorth sending a 20-second clip to see firsthand?",
-        3: f"{salutation}\n\nSet up takes ~48 hours behind your current call forwarding—zero new phone numbers for customers and zero apps for your techs.\n\nOpen to taking a quick look, or already set cleanly?",
-        4: f"{salutation}\n\nHappy to break down in two lines over email how crews wire missed-call texts behind their main number so after-hours jobs don't walk. Worth sending, or all set at {company_name}?",
-        5: f"Closing the loop here for {company_name}. If catching missed after-hours calls ever moves up the list, feel free to reply anytime."
+        2: f"{salutation}\n\nQuick follow-up — instead of emergency callers hanging up on voicemail or dialing another company, our missed-call text service automatically gathers their address and damage photo straight to your dispatch cell.\n\nWorth sending over a quick preview for {company_name}?",
+        3: f"{salutation}\n\nWe set this up completely done-for-you around your existing business phone line—no number changes for callers and nothing extra for your crew in the field.\n\nOpen to exploring an overflow net for busy nights, or already covered cleanly?",
+        4: f"{salutation}\n\nHappy to put together a quick example with {company_name}'s details so you can see the homeowner text firsthand before jumping on any call. Fair to send that over?",
+        5: f"Closing the loop here for {company_name}. If capturing missed after-hours calls ever becomes a priority, feel free to reply anytime."
     }
 
     steps = {"subject": subject}
@@ -421,15 +420,15 @@ async def generate_dynamic_touch1(
 
     if is_water:
         named_hypotheses = [
-            ("live_phone_test", f"plain-spoken note to {prompt_company}: explain concisely that you built a missed-call text helper behind a shop's existing line so emergency callers immediately get a text asking for their address and a damage photo straight to the contractor's own on-call phone, and end with ONE question offering a quick working sample sent to them so they can test it—zero call needed"),
-            ("overflow_gap_direct", f"direct founder note to {prompt_company} in {city}: note plainly that when late or busy-hour water calls miss live pickup, your tool texts callers back off their existing number for address + photo straight to their dispatch phone before they call another shop, and end with ONE single question asking 'Worth seeing a quick preview, or do your lines answer every ring live?'"),
-            ("zero_app_backup_net", f"respectful peer note positioning it purely as an overflow safety net (not replacing dispatchers or answering services): wires behind existing call forwarding (~48h setup, keeps their current number, zero crew apps), and ask ONE question: 'Open to a 2-line breakdown for {prompt_company}, or already covered cleanly?'"),
-            ("beta_builder_open", f"honest early-builder note for {prompt_company}: you built an automated missed-call photo + address texting layer behind a shop's main line and are opening early test spots for independent shops—offer to spin up a custom preview using {prompt_company}'s info so they can judge it in 20 seconds (NEVER claim existing live users or crews in a state!), and ask ONE question: 'Open to seeing one, or happy with how intake runs right now?'"),
+            ("missed_job_recovery", f"crisp business-to-business note offering our done-for-you missed-call recovery service to {prompt_company}: when emergency calls hit voicemail or hold after hours, the homeowner gets an immediate text asking for their address and a damage photo so {prompt_company}'s dispatch can call back ready to book—ask ONE question: 'Open to seeing a quick example for {prompt_company}, or is every call answered live?'"),
+            ("ready_to_book_intake", f"confident commercial note to {prompt_company} in {city}: restoration shops lose emergency work whenever callers can't reach someone immediately; our service follows up automatically via text to collect the homeowner's street address and damage photo straight to your team, with zero change to your office line or crew routine—ask ONE question: 'Worth taking a brief look for {city}, or already handled end to end?'"),
+            ("live_preview_invite", f"direct executive note offering {prompt_company} our missed-call text follow-up service so overflow callers turn into photo-verified job leads instead of hang-ups, and offering to share a custom sample using {prompt_company}'s details with zero call required—ask ONE question: 'Want me to send that over so you can check it firsthand?'"),
+            ("done_for_you_overflow", f"respectful partner note framing our service strictly as done-for-you after-hours backup alongside {prompt_company}'s current answering setup (zero apps for crews, no new phone numbers, handled completely on our end)—ask ONE question: 'Helpful to have as an overflow safety net on slammed nights, or all set there?'"),
         ]
     else:
         named_hypotheses = [
-            ("generic_overflow_check", f"direct, honest note to {prompt_company} explaining {offer or 'missed-call text intake'} behind their existing phone line and asking if they'd like a quick working preview or are already covered cleanly"),
-            ("generic_booking_helper", f"concise founder note asking if late or busy-hour inquiries at {prompt_company} in {city} ever hit voicemail and offering a quick 2-line look"),
+            ("generic_overflow_check", f"direct business note to {prompt_company} offering our {offer or 'missed-call follow-up service'} so unanswered callers send back their details by text automatically, ending with ONE clean question asking if worth exploring for {prompt_company}"),
+            ("generic_booking_helper", f"concise service-provider note asking if late or busy-hour inquiries at {prompt_company} in {city} ever go to voicemail and offering to show how our done-for-you text follow-up turns them into booked jobs"),
         ]
 
     # Multi-Armed Bandit Exploitation (75%) / Exploration (25%) when a winning angle emerges
@@ -465,22 +464,22 @@ async def generate_dynamic_touch1(
     offer_hint = f"- Context (background only, DO NOT pitch features yet): {safe_offer}\n" if safe_offer else ""
     signal_hint = f"- Real Site Detail (mention naturally if relevant): {pitch_angle}\n" if pitch_angle else ""
     prompt = f"""
-Write a clear, natural, honest first-touch cold email (up to 100 words max — no need to cramp, aim naturally around 55 to 95 words if helpful) from a practical software builder to a {target_role}.
+Write a clear, confident, natural first-touch B2B email (up to 100 words max — aim naturally around 55 to 90 words) from a restoration missed-call recovery service provider to a {target_role}.
 
 PROSPECT:
 - Exact greeting line to start with: "{greeting}"
-{f"- Brand: {prompt_company}" if has_real_brand else "- Write directly in 1st person ('I built...') addressing 'your team'—NEVER say 'This team in [City] built...' or invent a shop name."}
+{f"- Brand: {prompt_company}" if has_real_brand else "- Address 'your team' naturally without inventing a company name."}
 - City: {city}
 {offer_hint}{signal_hint}- Angle: {focus_angle}
 - Subject style example (make unique to this company/city, 2-4 lowercase words, NO 'flood' lies, no punctuation): "{default_subj_hint}"
 
 {f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
-CRITICAL RULES FOR HIGH REPLY RATE & TRUST:
-1. Stay at or under 100 words MAX (natural 45-90 words is ideal — clear, direct, and easy to skim on a phone). Sound like a practical software builder speaking 1-on-1—NEVER templated, NEVER survey trivia. Start the body sentence with a capital letter.
-2. WRITE FRESH & END WITH ONE SINGLE QUESTION: Follow the selected Angle above with your own natural wording—NEVER clone canned templates across emails, and NEVER stack two questions in one email (end with ONE clear, low-friction yes/no question so replying takes 2 seconds). Always say details go straight to "your phone" / "your on-call team's phone" (NEVER say "on my phone" or "to my phone"!).
-3. STRICT ZERO-LIE RULE: NEVER invent recent storms, recent city floods, River Road, downtown emergencies, social media posts, awards, or claim they "handled a flood last week"! Only state verified facts from Real Site Detail above if present (and never copy promotional history like "since 1830"). Avoid awkward possessives like "Props's".
-4. STRICTLY FORBIDDEN CLICHES & JARGON: NEVER use "YourShop", "YourTeam", "slips through the cracks", "when a call comes in after hours while a crew is already on site", "when your techs are tied up on a job", "dial the next shop on Google", "automatic check-in text", "intake log", "capture flow", "dispatch ticket", "photo text-back", "smooth process", "Ask because", "I'm the founder at", or "Aaron". Do not start the body with a placeholder company header like "YourShop, City.".
+CRITICAL RULES FOR HIGH REPLY RATE & COMMERCIAL CLARITY:
+1. Stay at or under 100 words MAX (natural 50-90 words is ideal — crisp, grown-up B2B peer tone). Make it 100% obvious you run a done-for-you service they can hire to recover missed emergency jobs—never sound like a confused homeowner AND NEVER introduce yourself as a "developer", "software builder", or hobbyist offering "early test spots" for a "small tool".
+2. SELL THE OUTCOME, NOT YOUR TECHNICAL PLUMBING: Do NOT explain backend mechanics, call forwarding wiring, webhooks, or technical steps unasked. Speak plainly about what they get (unanswered calls receive an instant text capturing address + damage photo straight to dispatch) and end with ONE clean yes/no question inviting the next step. Always refer to "your team's phone" / "your dispatch cell" (never "my phone").
+3. STRICT ZERO-LIE RULE: NEVER invent recent storms, recent city floods, River Road, downtown emergencies, social media posts, awards, existing client counts, or fake case studies! Only state verified facts from Real Site Detail above if present. Avoid awkward possessives like "Props's".
+4. STRICTLY FORBIDDEN CLICHES & SELF-SABOTAGE: NEVER use "software builder", "developer", "small tool", "tiny layer", "early test spots", "wires behind", "48-hour setup", "YourShop", "YourTeam", "slips through the cracks", "when a call comes in after hours while a crew is already on site", "dial the next shop on Google", "intake log", "capture flow", "dispatch ticket", "Ask because", or "Aaron".
 5. Zero URLs/links, zero dollar amounts, zero calendar/meeting push, zero personal sign-offs ("Best,", "Ansh").
 6. Return ONLY JSON with keys: "subject", "body".
 """
@@ -516,6 +515,7 @@ CRITICAL RULES FOR HIGH REPLY RATE & TRUST:
                 "while a crew is already on site",
                 "on my phone", "to my phone", "my cell",
                 "currently live for", "live for a few", "helping crews in",
+                "software builder", "i am a developer", "i'm a developer", "early test spots", "small tool", "tiny tool",
             ))
         )
         has_fake_event = bool(FAKE_EVENT_REGEX.search(body))
@@ -530,26 +530,26 @@ CRITICAL RULES FOR HIGH REPLY RATE & TRUST:
         fallbacks = [
             (
                 default_subj_hint,
-                f"{greeting}\n\nQuick note — I built a simple tool that texts missed callers back in seconds so you catch their info instead of losing leads to voicemail. Worth a quick 2-line look for {prompt_company}, or already covered?"
+                f"{greeting}\n\nWe help teams turn missed inquiries into booked jobs through automated SMS follow-up right from your current business line. Worth seeing how this works for {prompt_company}, or already covered cleanly?"
             ),
         ]
     else:
         fallbacks = [
             (
                 f"{co_short} dispatch",
-                f"{greeting}\n\nI built a simple missed-call text helper that sits behind a restoration line—if an emergency call goes unanswered, the homeowner immediately gets a text from your existing number asking for their address and a damage photo.\n\nHappy to send a quick working sample for {prompt_company} so you can see how it feels on a phone—open to a look?"
+                f"{greeting}\n\nWe run a missed-call recovery service for restoration teams—when an emergency call hits voicemail or hold, the homeowner immediately gets a text asking for their address and a damage photo straight to your dispatch phone.\n\nOpen to seeing a quick example for {prompt_company}, or is every call answered live?"
             ),
             (
                 f"quick q - {co_short}",
-                f"{greeting}\n\nWhen late or busy-hour emergency calls at {prompt_company} roll to voicemail, my tool triggers an automatic text off your own number so callers reply with their address and a photo right away.\n\nWorth checking a short preview, or do your staff answer every call live?"
+                f"{greeting}\n\nWhen late or busy-hour water calls at {prompt_company} roll past pickup, our service texts callers back right away off your existing number so they send their address and a photo before moving on.\n\nWorth checking a brief sample for {city}, or is every incoming call answered live?"
             ),
             (
                 f"{city_short} after hours",
-                f"{greeting}\n\nQuick note—I’m opening a few early setups to wire missed-call photo + address texting behind an independent restoration team's existing forwarding (~48 hours, zero crew apps).\n\nWant me to share a 2-line breakdown for {prompt_company}, or already set cleanly?"
+                f"{greeting}\n\nOur done-for-you missed-call intake acts strictly as an overflow backup alongside your existing office line and answering setup—zero new numbers for homeowners and nothing extra for your field crew.\n\nHelpful as backup on busy nights for {prompt_company}, or already airtight?"
             ),
             (
                 f"question for {co_short}",
-                f"{greeting}\n\nI build software for emergency crews—made a small overflow backup where missed callers get a fast text off your current business number to send their street address and a water photo straight to your on-call cell.\n\nOpen to seeing a custom example for {prompt_company}, or covered there right now?"
+                f"{greeting}\n\nRather than losing after-hours water callers to voicemail, we help crews capture the homeowner's street address and damage photo automatically by text so your team starts with ready-to-book job details.\n\nOpen to seeing how it looks with {prompt_company}'s info, or all set right now?"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

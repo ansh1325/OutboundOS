@@ -110,6 +110,14 @@ class SequenceManager:
 
             # Ensure both calendar spacing AND elapsed hours (min wait minus 6h tolerance for jitter)
             if days_passed >= required_wait and hours_elapsed >= (required_wait * 24 - 6):
+                # Prospect Timezone & Industry Peak Window Check FIRST (saves 100k+ daily LLM tokens when held)
+                ind_hint = f"{latest.get('icp_description') or ''} {latest.get('campaign_name') or ''} {latest.get('company_name') or ''}"
+                in_window, tz_desc = is_within_prospect_business_hours(latest.get("location", ""), industry=ind_hint)
+                if not in_window:
+                    held_outside_hours += 1
+                    print(f"[Cadence] Holding Touch {next_step} for {latest['company_name']}: {tz_desc}")
+                    continue
+
                 cursor.execute("""
                 SELECT * FROM outreach 
                 WHERE lead_id = ? AND sequence_step = ? AND status = 'drafted'
@@ -117,18 +125,11 @@ class SequenceManager:
                 draft_row = cursor.fetchone()
                 draft = dict(draft_row) if draft_row else None
 
-                # Just-In-Time Dynamic Generation: Only write the followup the exact day it is due
+                # Just-In-Time Dynamic Generation: Only write the followup when ready to dispatch
                 if not draft:
                     draft = await self.generate_just_in_time_followup(latest, next_step, cursor, conn)
 
                 if draft:
-                    # Prospect Timezone & Industry Peak Window Check
-                    ind_hint = f"{latest.get('icp_description') or ''} {latest.get('campaign_name') or ''} {latest.get('company_name') or ''}"
-                    in_window, tz_desc = is_within_prospect_business_hours(latest.get("location", ""), industry=ind_hint)
-                    if not in_window:
-                        held_outside_hours += 1
-                        print(f"[Cadence] Holding Touch {next_step} for {latest['company_name']}: {tz_desc}")
-                        continue
 
                     in_reply_to_id = latest.get("message_id")
                     if not in_reply_to_id:
@@ -356,9 +357,9 @@ class SequenceManager:
         site_signal = (lead.get("site_signal") or "").strip()
 
         step_goals = {
-            2: "Touch 2 (Day 3): Clear 45-85 word follow-up (up to 100 words max) without repeating Touch 1's wording—contrast why emergency callers hang up on voicemail vs instantly texting back their street address & photo off your existing number, and end with ONE easy question: 'Want me to build a quick working preview with your shop's info?'",
-            3: "Touch 3 (Day 7): Practical 45-85 word note (up to 100 words max) removing crew/tech friction—connects behind existing call forwarding (~48h setup), keeps their same office number & answering service intact as pure overflow backup, zero new apps for field techs. Ask ONE question cleanly: 'Useful safety net for busy nights, or already airtight?'",
-            4: "Touch 4 (Day 11): Humble 35-70 word check-in offering to run a quick live test preview or explain setup cleanly in 2 lines over email—no phone pressure.",
+            2: "Touch 2 (Day 3): Clear 45-85 word business follow-up (up to 100 words max) without repeating Touch 1—show why missed-call text follow-up turns voicemail hang-ups into ready-to-book address + damage photo leads directly to dispatch, and end with ONE clear question: 'Want to see a quick sample built for {safe_company}?'",
+            3: "Touch 3 (Day 7): Practical 45-85 word follow-up removing friction—done-for-you around their existing office line & answering setup, zero number changes and nothing extra for crews in the field. Ask ONE question cleanly: 'Useful safety net for busy nights, or already airtight?'",
+            4: "Touch 4 (Day 11): Crisp 35-70 word offer to run a quick working preview with their info so they can evaluate the homeowner experience effortlessly—no pressure.",
             5: "Touch 5 (Day 15): Brief 25-45 word polite closing note releasing any pressure."
         }
         goal = step_goals.get(step, step_goals[5])
@@ -379,7 +380,7 @@ STEP GOAL:
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY WINNERS, AVOID PRUNED):\n{heuristics}" if heuristics else ""}
 
 ANTI-SLOP & ZERO-LIE RULES:
-- Sound like an ordinary software builder texting/emailing a shop owner — NEVER like a template or survey!
+- Sound like an experienced commercial partner texting/emailing a shop owner — NEVER call yourself a developer or software builder, and NEVER lecture them on forwarding wiring or backend mechanics unasked!
 - STRICT ZERO-LIE RULE: NEVER invent recent local storms, recent floods, river road cleanups, or social media posts!
 - FORBIDDEN CLICHES: NEVER write "Just a quick thought from my end", "when a line goes unanswered", "dial the next shop on Google", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "i'd love to", "pain right now", "$4,000-$8,000", "how our line works", or any jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
 - Keep to ONE single clear question at the end (never stack 2 separate questions).
@@ -400,6 +401,7 @@ ANTI-SLOP & ZERO-LIE RULES:
                 "dial the next shop", "tied up on a job", "smooth process", "aaron",
                 "recent flood", "flood response", "river road", "storm that flooded", "how our line works",
                 "slips through the cracks", "slip through the cracks", "while a crew is already on site",
+                "software builder", "i am a developer", "i'm a developer", "early test spots", "small tool",
             ))
             has_fake_event = bool(FAKE_EVENT_REGEX.search(raw_body))
             has_jargon = any(j in b_low for j in JARGON_PHRASES)
@@ -422,19 +424,19 @@ ANTI-SLOP & ZERO-LIE RULES:
             elif step == 2:
                 body = (
                     f"{greeting}\n\n"
-                    f"Quick follow-up — most emergency callers hang up instead of waiting on hold or leaving a voicemail. When that happens, your current business number texts them back immediately to collect their street address and a damage photo before they move on.\n\n"
-                    f"Want me to send a quick working sample for {safe_company}?"
+                    f"Quick follow-up — most emergency callers hang up instead of waiting on hold or leaving a voicemail. Our missed-call text service responds right away so they send their property address and a damage photo before calling elsewhere.\n\n"
+                    f"Want to see a quick working sample for {safe_company}?"
                 )
             elif step == 3:
                 body = (
                     f"{greeting}\n\n"
-                    f"Worth noting it doesn’t touch your website or swap out your answering team—it wires quietly behind existing call forwarding (~48h setup) strictly as an overflow net, with zero new apps for your crew.\n\n"
-                    f"Helpful as backup on busy nights, or already airtight?"
+                    f"Everything runs done-for-you around your existing office line and answering setup—your customers call the same number and your field crew doesn't need any extra apps.\n\n"
+                    f"Helpful as overflow backup on busy nights, or already airtight?"
                 )
             elif step == 4:
                 body = (
                     f"{greeting}\n\n"
-                    f"Happy to wire a quick test preview with {safe_company}'s info so you can see the homeowner text firsthand over email—no phone call needed. Fair to send that over?"
+                    f"Happy to send over a quick custom preview with {safe_company}'s info so you can see the exact homeowner experience firsthand over email. Fair to share that?"
                 )
             else:
                 body = (

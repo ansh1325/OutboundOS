@@ -287,6 +287,7 @@ Return a valid JSON object with EXACT keys:
         "promising a demo/video", "offering a “quick two‑line explanation”",
         "two-line explanation", "any phrasing that pushes a meeting, calendar link, video",
         "specific, observation-based question", "specific, situational question",
+        "software builder", "small software", "developer", "early test spots", "small tool",
     )
 
     @classmethod

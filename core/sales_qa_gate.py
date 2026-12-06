@@ -284,7 +284,7 @@ class SalesQAGate:
                 f"Original Body:\n{txt}\n\n"
                 f"Rules:\n"
                 f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks.\n"
-                f"- Keep it clear and natural (up to 100 words max — no artificial cramping): plainly state what we built (missed calls trigger a fast text off their own number for address & damage photo straight to their cell) and ask ONE simple yes/no question (never two stacked questions, never 'slips through the cracks').\n"
+                f"- Keep it clear and natural (up to 100 words max — no artificial cramping): speak as a done-for-you B2B missed-call recovery service provider helping restoration teams capture unanswered callers' addresses & damage photos straight to dispatch. Never say 'developer'/'software builder'/'small tool', never explain forwarding wiring, and end with ONE simple yes/no question.\n"
                 f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly').\n"
                 f"- STRICT ZERO-LIE RULE: NEVER invent floods, storms, cleanups, dates, streets, or awards.\n"
                 f'Return ONLY JSON: {{"subject": "...", "body": "..."}}'
