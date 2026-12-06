@@ -360,138 +360,151 @@ class PeerWarmupEngine:
         import email as _email
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT id, email, smtp_user, smtp_password, smtp_host, smtp_port, display_name FROM email_accounts WHERE status IN ('active', 'warmup_only')")
-        accounts = [dict(r) for r in cursor.fetchall()]
-        all_peer_emails = set(a["email"].lower() for a in accounts)
+        try:
+            cursor.execute("SELECT id, email, smtp_user, smtp_password, smtp_host, smtp_port, display_name FROM email_accounts WHERE status IN ('active', 'warmup_only')")
+            accounts = [dict(r) for r in cursor.fetchall()]
+            all_peer_emails = set(a["email"].lower() for a in accounts)
 
-        if len(accounts) < 2:
-            conn.close()
-            return {"status": "insufficient_accounts", "starred_fixed": 0, "replies_sent": 0}
+            if len(accounts) < 2:
+                return {"status": "insufficient_accounts", "starred_fixed": 0, "replies_sent": 0}
 
-        starred_fixed = 0
-        replies_sent = 0
-        unreplied_items = []
+            starred_fixed = 0
+            replies_sent = 0
+            raw_candidates = []
 
-        for acc in accounts:
-            email_addr = acc["email"]
-            user = acc.get("smtp_user")
-            pwd = acc.get("smtp_password")
-            if not user or not pwd:
-                continue
+            from core.imap_poller import imap_poller
 
-            def _inspect_inbox():
-                nonlocal starred_fixed
-                mail = None
-                items_to_reply = []
-                try:
-                    imap_host = "imap.gmail.com" if "gmail" in acc.get("smtp_host", "").lower() else acc.get("smtp_host", "").replace("smtp.", "imap.")
-                    mail = imaplib.IMAP4_SSL(imap_host, 993, timeout=12)
-                    mail.login(user, pwd)
+            for acc in accounts:
+                email_addr = acc["email"]
+                user = acc.get("smtp_user")
+                pwd = acc.get("smtp_password")
+                if not user or not pwd:
+                    continue
 
-                    # 1. Spam Rescue
+                def _inspect_inbox():
+                    local_starred = 0
+                    found_threads = []
+                    mail = None
                     try:
-                        res_spam = mail.select('"[Gmail]/Spam"')
-                        if res_spam[0] == "OK":
-                            st_s, s_msgs = mail.uid("search", None, "ALL")
-                            if st_s == "OK" and s_msgs[0]:
-                                for s_uid in s_msgs[0].split()[-10:]:
-                                    res_f, f_data = mail.uid("fetch", s_uid, "(BODY.PEEK[HEADER])")
-                                    if res_f == "OK" and f_data and isinstance(f_data[0], tuple):
-                                        s_msg = _email.message_from_bytes(f_data[0][1])
-                                        s_from = _email.utils.parseaddr(s_msg.get("From", ""))[1].lower()
-                                        if s_from in all_peer_emails:
-                                            mail.uid("COPY", s_uid, "INBOX")
-                                            mail.uid("STORE", s_uid, "+FLAGS", "(\\Deleted)")
-                                            print(f"[WarmupSweeper] 🚨 Rescued peer email {s_from} -> {email_addr} from Spam into INBOX")
-                                mail.expunge()
-                    except Exception:
-                        pass
+                        imap_host = imap_poller._get_imap_host(acc.get("smtp_host", "smtp.gmail.com"))
+                        mail = imaplib.IMAP4_SSL(imap_host, 993, timeout=12)
+                        mail.login(user, pwd)
 
-                    # 2. INBOX Star & Reply Verification
-                    res_inbox = mail.select("INBOX")
-                    if res_inbox[0] != "OK":
-                        return items_to_reply
+                        # 1. Spam Rescue
+                        try:
+                            res_spam = mail.select('"[Gmail]/Spam"')
+                            if res_spam[0] == "OK":
+                                st_s, s_msgs = mail.uid("search", None, "ALL")
+                                if st_s == "OK" and s_msgs[0]:
+                                    for s_uid in s_msgs[0].split()[-10:]:
+                                        res_f, f_data = mail.uid("fetch", s_uid, "(BODY.PEEK[HEADER])")
+                                        if res_f == "OK" and f_data and isinstance(f_data[0], tuple):
+                                            s_msg = _email.message_from_bytes(f_data[0][1])
+                                            s_from = _email.utils.parseaddr(s_msg.get("From", ""))[1].lower()
+                                            if s_from in all_peer_emails:
+                                                mail.uid("COPY", s_uid, "INBOX")
+                                                mail.uid("STORE", s_uid, "+FLAGS", "(\\Deleted)")
+                                                print(f"[WarmupSweeper] 🚨 Rescued peer email {s_from} -> {email_addr} from Spam into INBOX")
+                                    mail.expunge()
+                        except Exception:
+                            pass
 
-                    for peer in all_peer_emails:
-                        if peer == email_addr.lower():
-                            continue
-                        st, msgs = mail.uid("search", None, f'(FROM "{peer}")')
-                        if st != "OK" or not msgs[0]:
-                            continue
+                        # 2. INBOX Star & Reply Verification (no SQLite calls on worker thread!)
+                        res_inbox = mail.select("INBOX")
+                        if res_inbox[0] != "OK":
+                            return local_starred, found_threads
 
-                        for u in msgs[0].split()[-15:]:
-                            rf, fdata = mail.uid("fetch", u, "(FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT MESSAGE-ID IN-REPLY-TO FROM)])")
-                            if rf != "OK" or not fdata or not isinstance(fdata[0], tuple):
+                        for peer in all_peer_emails:
+                            if peer == email_addr.lower():
+                                continue
+                            st, msgs = mail.uid("search", None, f'(FROM "{peer}")')
+                            if st != "OK" or not msgs[0]:
                                 continue
 
-                            raw_flags = str(fdata[0][0])
-                            raw_header = fdata[0][1]
-                            msg = _email.message_from_bytes(raw_header)
-                            subj = (msg.get("Subject") or "").strip()
-                            msg_id = (msg.get("Message-ID") or "").strip()
-                            in_reply_to = (msg.get("In-Reply-To") or "").strip()
+                            for u in msgs[0].split()[-15:]:
+                                rf, fdata = mail.uid("fetch", u, "(FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT MESSAGE-ID IN-REPLY-TO FROM)])")
+                                if rf != "OK" or not fdata or not isinstance(fdata[0], tuple):
+                                    continue
 
-                            if "\\Flagged" not in raw_flags or "\\Seen" not in raw_flags:
-                                try:
-                                    mail.uid("store", u, "+FLAGS", "(\\Seen \\Flagged)")
-                                    starred_fixed += 1
-                                except Exception:
-                                    pass
+                                raw_flags = str(fdata[0][0])
+                                raw_header = fdata[0][1]
+                                msg = _email.message_from_bytes(raw_header)
+                                subj = (msg.get("Subject") or "").strip()
+                                msg_id = (msg.get("Message-ID") or "").strip()
+                                in_reply_to = (msg.get("In-Reply-To") or "").strip()
 
-                            if subj and not subj.lower().startswith("re:") and not in_reply_to:
-                                clean_s = subj.strip()
-                                cursor.execute(
-                                    "SELECT id FROM outreach WHERE account_id = ? AND is_warmup = 1 AND lower(subject) = ?",
-                                    (acc["id"], f"re: {clean_s}".lower())
-                                )
-                                if not cursor.fetchone():
-                                    items_to_reply.append({
+                                if "\\Flagged" not in raw_flags or "\\Seen" not in raw_flags:
+                                    try:
+                                        mail.uid("store", u, "+FLAGS", "(\\Seen \\Flagged)")
+                                        local_starred += 1
+                                    except Exception:
+                                        pass
+
+                                if subj and not subj.lower().startswith("re:") and not in_reply_to:
+                                    found_threads.append({
                                         "receiver_acc": acc,
                                         "sender_email": peer,
-                                        "subject": clean_s,
-                                        "message_id": msg_id
+                                        "subject": subj.strip(),
+                                        "message_id": msg_id,
                                     })
-                except Exception as e:
-                    pass
-                finally:
-                    if mail:
-                        try:
-                            mail.logout()
-                        except Exception:
+                    except Exception:
+                        pass
+                    finally:
+                        if mail:
                             try:
-                                mail.close()
+                                mail.logout()
                             except Exception:
-                                pass
-                return items_to_reply
+                                try:
+                                    mail.close()
+                                except Exception:
+                                    pass
+                    return local_starred, found_threads
 
-            loop = asyncio.get_running_loop()
-            discovered = await loop.run_in_executor(None, _inspect_inbox)
-            if discovered:
-                unreplied_items.extend(discovered)
+                loop = asyncio.get_running_loop()
+                local_starred, discovered = await loop.run_in_executor(None, _inspect_inbox)
+                starred_fixed += local_starred
+                if discovered:
+                    raw_candidates.extend(discovered)
 
-        # Dispatch replies to any unreplied threads
-        for item in unreplied_items:
-            try:
-                topic = random.choice(WARMUP_TOPICS)
-                reply_body = spin_text(topic["reply"]).strip()
-                reply_subject = f"Re: {item['subject']}"
-                ok = await self._send_warmup_email(
-                    sender_acc=item["receiver_acc"],
-                    receiver_email=item["sender_email"],
-                    subject=reply_subject,
-                    body=reply_body,
-                    in_reply_to=item.get("message_id")
+            # Check DB strictly on event-loop thread to avoid sqlite3 cross-thread errors
+            unreplied_items = []
+            seen_keys = set()
+            for item in raw_candidates:
+                key = (item["receiver_acc"]["id"], item["subject"].lower())
+                if key in seen_keys:
+                    continue
+                cursor.execute(
+                    "SELECT id FROM outreach WHERE account_id = ? AND is_warmup = 1 AND lower(subject) = ? LIMIT 1",
+                    (item["receiver_acc"]["id"], f"re: {item['subject']}".lower()),
                 )
-                if ok:
-                    replies_sent += 1
-                    print(f"[WarmupSweeper] 🤝 Auto-completed unreplied warmup: {item['receiver_acc']['email']} -> {item['sender_email']} ('{reply_subject}')")
-                    await asyncio.sleep(random.randint(4, 8))
-            except Exception as e:
-                print(f"[WarmupSweeper] Error dispatching auto-reply: {e}")
+                if not cursor.fetchone():
+                    seen_keys.add(key)
+                    unreplied_items.append(item)
 
-        conn.close()
-        if starred_fixed > 0 or replies_sent > 0:
-            print(f"[WarmupSweeper] ✅ Deliverability sweep complete: {starred_fixed} emails starred/seen, {replies_sent} replies dispatched.")
-        return {"status": "success", "starred_fixed": starred_fixed, "replies_sent": replies_sent}
+            # Dispatch replies to any unreplied threads
+            for item in unreplied_items:
+                try:
+                    topic = random.choice(WARMUP_TOPICS)
+                    reply_body = spin_text(topic["reply"]).strip()
+                    reply_subject = f"Re: {item['subject']}"
+                    ok = await self._send_warmup_email(
+                        sender_acc=item["receiver_acc"],
+                        receiver_email=item["sender_email"],
+                        subject=reply_subject,
+                        body=reply_body,
+                        in_reply_to=item.get("message_id")
+                    )
+                    if ok:
+                        replies_sent += 1
+                        print(f"[WarmupSweeper] 🤝 Auto-completed unreplied warmup: {item['receiver_acc']['email']} -> {item['sender_email']} ('{reply_subject}')")
+                        await asyncio.sleep(random.randint(4, 8))
+                except Exception as e:
+                    print(f"[WarmupSweeper] Error dispatching auto-reply: {e}")
+
+            if starred_fixed > 0 or replies_sent > 0:
+                print(f"[WarmupSweeper] ✅ Deliverability sweep complete: {starred_fixed} emails starred/seen, {replies_sent} replies dispatched.")
+            return {"status": "success", "starred_fixed": starred_fixed, "replies_sent": replies_sent}
+        finally:
+            conn.close()
 
 peer_warmup_engine = PeerWarmupEngine()

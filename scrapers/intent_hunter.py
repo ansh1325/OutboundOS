@@ -62,7 +62,7 @@ async def hunt_hiring_intent_leads(
                     continue
 
                 parsed = urlparse(href)
-                host = (parsed.netloc or "").lower().lstrip("www.")
+                host = (parsed.netloc or "").lower().removeprefix("www.")
                 if not host or any(agg in host for agg in AGGREGATOR_HOSTS):
                     continue
 

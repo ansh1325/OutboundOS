@@ -178,11 +178,13 @@ class AutoScheduler:
 
     def _get_primary_active_campaign_id(self) -> Optional[int]:
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT id FROM campaigns WHERE status = 'active' ORDER BY id ASC LIMIT 1")
-        row = cursor.fetchone()
-        conn.close()
-        return row["id"] if row else None
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM campaigns WHERE status = 'active' ORDER BY id ASC LIMIT 1")
+            row = cursor.fetchone()
+            return row["id"] if row else None
+        finally:
+            conn.close()
 
     async def trigger_cycle_now(self, trigger_source: str = "auto") -> Dict[str, Any]:
         """Executes warmup (1x/day), lead replenishment (buffer-aware), and cold sequence dispatch."""
@@ -389,8 +391,9 @@ class AutoScheduler:
                 if self._hours_since_state("last_warmup_sweep_run", min_hours=2.0):
                     try:
                         from core.peer_warmup_engine import peer_warmup_engine
-                        loop.create_task(peer_warmup_engine.sweep_and_heal_warmup_threads())
-                        set_system_state("last_warmup_sweep_run", datetime.now().isoformat())
+                        if not getattr(self, "_warmup_sweep_task", None) or self._warmup_sweep_task.done():
+                            self._warmup_sweep_task = loop.create_task(peer_warmup_engine.sweep_and_heal_warmup_threads())
+                            set_system_state("last_warmup_sweep_run", datetime.now().isoformat())
                     except Exception as e:
                         print(f"[AutoScheduler] Warmup deliverability sweep notice: {e}")
 

@@ -28,7 +28,8 @@ class RemoteNotifier:
             res = await safe_mailer.send_plain_email(
                 to_email=settings.ALERT_EMAIL,
                 subject=f"🔥 [GTM ALERT] {subject}",
-                body=body
+                body=body,
+                is_reply=True,
             )
             return res.get("success", False)
         except Exception as e:
@@ -533,6 +534,7 @@ class RemoteNotifier:
                 "won_deals": won_deals,
                 "discovered_ready": discovered_ready,
                 "active_accounts": active_accounts,
+                "total_capacity_today": account_pool.get_pool_summary().get("total_capacity_today", 0),
                 "auth_retrying_inboxes": auth_retrying_inboxes,
                 "auto_rehab_accounts": auto_rehab_accounts,
                 "degraded_accounts": degraded_accounts,

@@ -157,32 +157,55 @@ class GTMOrchestrator:
                 )
                 save_dossier(lead_id, dossier_data)
 
-                # 6. Auto-send Step 1 if requested and daily cap allows
+                # 6. Auto-send Step 1 if requested and daily cap allows + prospect is inside business hours + QA clean
                 if auto_send_first_email and lead_info["email"]:
-                    if safe_mailer.can_send_today():
-                        await notify("outbound", f"Safely dispatching Day 1 email to {lead_info['email']}...")
-                        res = await safe_mailer.send_plain_email(
-                            to_email=lead_info["email"],
-                            subject=seq["subject"],
-                            body=seq["day_1"]
+                    in_window, _tz_desc = safe_mailer.is_within_business_hours(loc)
+                    if in_window and safe_mailer.can_send_today():
+                        from core.sales_qa_gate import sales_qa_gate
+                        qa_subj, qa_body, qa_rep = await sales_qa_gate.ensure_send_ready(
+                            seq["subject"],
+                            seq.get("day_1") or seq.get("step_1", ""),
+                            step=1,
+                            company_name=company_name,
                         )
-                        if res.get("success"):
-                            acc_id = res.get("account_id")
-                            update_lead_status(lead_id, status="contacted")
+                        if qa_rep.get("passed"):
+                            await notify("outbound", f"Safely dispatching Day 1 email to {lead_info['email']}...")
+                            res = await safe_mailer.send_plain_email(
+                                to_email=lead_info["email"],
+                                subject=qa_subj,
+                                body=qa_body,
+                            )
                             from database import get_connection
+                            acc_id = res.get("account_id")
+                            msg_id = res.get("message_id")
                             conn = get_connection()
-                            cursor = conn.cursor()
-                            cursor.execute("UPDATE leads SET assigned_account_id = ? WHERE id = ?", (acc_id, lead_id))
-                            cursor.execute("""
-                            UPDATE outreach SET status = 'sent', account_id = ?, sent_at = CURRENT_TIMESTAMP 
-                            WHERE lead_id = ? AND sequence_step = 1
-                            """, (acc_id, lead_id))
-                            conn.commit()
-                            conn.close()
-                            await safe_mailer.wait_human_delay()
+                            try:
+                                cursor = conn.cursor()
+                                if res.get("success"):
+                                    update_lead_status(lead_id, status="contacted")
+                                    cursor.execute("UPDATE leads SET assigned_account_id = ? WHERE id = ?", (acc_id, lead_id))
+                                    cursor.execute("""
+                                    UPDATE outreach SET status = 'sent', account_id = ?, message_id = ?, sent_at = CURRENT_TIMESTAMP
+                                    WHERE lead_id = ? AND sequence_step = 1
+                                    """, (acc_id, msg_id, lead_id))
+                                elif res.get("bounced"):
+                                    update_lead_status(lead_id, status="bounced")
+                                    cursor.execute("""
+                                    UPDATE outreach SET status = 'bounced', account_id = ?, error_message = ?, sent_at = CURRENT_TIMESTAMP
+                                    WHERE lead_id = ? AND sequence_step = 1
+                                    """, (acc_id, res.get("error", ""), lead_id))
+                                else:
+                                    update_lead_status(lead_id, status="ready_for_outreach")
+                                conn.commit()
+                            finally:
+                                conn.close()
+                            if res.get("success"):
+                                await safe_mailer.wait_human_delay()
+                        else:
+                            update_lead_status(lead_id, status="ready_for_outreach")
                     else:
-                        await notify("outbound", f"Daily volume cap reached. Queued for tomorrow.")
-                        update_lead_status(lead_id, status="queued")
+                        await notify("outbound", f"Outside hours or daily volume cap reached. Queued cleanly for automated schedule.")
+                        update_lead_status(lead_id, status="ready_for_outreach")
                 else:
                     update_lead_status(lead_id, status="ready_for_outreach")
 

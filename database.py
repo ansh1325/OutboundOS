@@ -303,201 +303,160 @@ def init_db():
     """)
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_cat ON second_brain_memory(category)")
 
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS system_notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        status TEXT DEFAULT 'unread',
+        dedup_key TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    cursor.execute("PRAGMA table_info(system_notifications)")
+    notif_cols = [r["name"] for r in cursor.fetchall()]
+    if "dedup_key" not in notif_cols:
+        cursor.execute("ALTER TABLE system_notifications ADD COLUMN dedup_key TEXT")
+
     conn.commit()
     conn.close()
 
+
+def _safe_json_loads(raw: Any, default: Any):
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, (dict, list)):
+        return raw
+    try:
+        return json.loads(raw)
+    except Exception:
+        if isinstance(default, dict) and isinstance(raw, str):
+            return {"standard": raw}
+        return default
+
+
+def resolve_campaign_id(campaign_id: Optional[int] = None) -> int:
+    """Returns requested campaign_id if valid, else active campaign or auto-created default campaign (never FK-fails)."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        if campaign_id is not None:
+            row = cursor.execute("SELECT id FROM campaigns WHERE id = ? LIMIT 1", (campaign_id,)).fetchone()
+            if row:
+                return int(row["id"])
+        row = cursor.execute("SELECT id FROM campaigns WHERE status = 'active' ORDER BY id DESC LIMIT 1").fetchone()
+        if row:
+            return int(row["id"])
+        row = cursor.execute("SELECT id FROM campaigns ORDER BY id DESC LIMIT 1").fetchone()
+        if row:
+            return int(row["id"])
+        cursor.execute("""
+        INSERT INTO campaigns (name, offer_description, icp_description, target_location, strategy_json)
+        VALUES ('Water Rescue Automation', '24/7 Missed-Call Recovery & Emergency Photo Intake', 'US Water Damage Restoration', 'United States', '{}')
+        """)
+        conn.commit()
+        return int(cursor.lastrowid)
+    finally:
+        conn.close()
 
 
 def get_system_state(key: str, default: str = "") -> str:
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT value FROM system_state WHERE key = ?", (key,))
-    row = cursor.fetchone()
-    conn.close()
-    return row["value"] if row else default
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT value FROM system_state WHERE key = ?", (key,))
+        row = cursor.fetchone()
+        return row["value"] if row else default
+    finally:
+        conn.close()
+
 
 def set_system_state(key: str, value: str):
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    INSERT INTO system_state (key, value, updated_at) 
-    VALUES (?, ?, CURRENT_TIMESTAMP)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
-    """, (key, value))
-    # Permanent Suppression List table (Zero tolerance for sending to unsubscribed / bounced leads)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suppression_list (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        email TEXT UNIQUE NOT NULL,
-        reason TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_suppression_email ON suppression_list(email)")
-
-    # Second Brain Knowledge Store (Continuous Reinforcement Learning & Self-Improvement)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS second_brain_memory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        category TEXT NOT NULL,
-        content TEXT NOT NULL,
-        sample_quote TEXT,
-        performance_score REAL DEFAULT 1.0,
-        times_applied INTEGER DEFAULT 0,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_cat ON second_brain_memory(category)")
-
-    conn.commit()
-    conn.close()
-
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        INSERT INTO system_state (key, value, updated_at) 
+        VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+        """, (key, value))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def update_account_warmup_settings(account_id: int, is_warmup: int, is_brand_new: bool = True):
     conn = get_connection()
-    cursor = conn.cursor()
-    if is_brand_new:
-        # Reset created_at to current timestamp so 28-day ramp begins fresh at Day 1
-        cursor.execute("""
-        UPDATE email_accounts 
-        SET is_warmup_enabled = ?, created_at = CURRENT_TIMESTAMP 
-        WHERE id = ?
-        """, (is_warmup, account_id))
-    else:
-        cursor.execute("UPDATE email_accounts SET is_warmup_enabled = ? WHERE id = ?", (is_warmup, account_id))
-    # Permanent Suppression List table (Zero tolerance for sending to unsubscribed / bounced leads)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suppression_list (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        email TEXT UNIQUE NOT NULL,
-        reason TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_suppression_email ON suppression_list(email)")
-
-    # Second Brain Knowledge Store (Continuous Reinforcement Learning & Self-Improvement)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS second_brain_memory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        category TEXT NOT NULL,
-        content TEXT NOT NULL,
-        sample_quote TEXT,
-        performance_score REAL DEFAULT 1.0,
-        times_applied INTEGER DEFAULT 0,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_cat ON second_brain_memory(category)")
-
-    conn.commit()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        if is_brand_new:
+            cursor.execute("""
+            UPDATE email_accounts 
+            SET is_warmup_enabled = ?, created_at = CURRENT_TIMESTAMP 
+            WHERE id = ?
+            """, (is_warmup, account_id))
+        else:
+            cursor.execute("UPDATE email_accounts SET is_warmup_enabled = ? WHERE id = ?", (is_warmup, account_id))
+        conn.commit()
+    finally:
+        conn.close()
 
 
-
-# DB Helpers
 def add_email_account(email: str, smtp_user: str, smtp_pass: str, smtp_host: str = "smtp.gmail.com", smtp_port: int = 587, name: str = "Growth Partner", is_warmup: int = 1, daily_limit: int = 30) -> int:
     conn = get_connection()
-    cursor = conn.cursor()
-    clean_email = email.strip().lower()
-    if smtp_host == "smtp.gmail.com" and any(prov in clean_email for prov in ("outlook", "hotmail", "live.com", "msn.com")):
-        smtp_host = "smtp-mail.outlook.com"
-    cursor.execute("""
-    INSERT INTO email_accounts (email, display_name, smtp_host, smtp_port, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, health_status, last_error_message)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 'healthy', NULL)
-    ON CONFLICT(email) DO UPDATE SET
-        display_name = excluded.display_name,
-        smtp_host = excluded.smtp_host,
-        smtp_port = excluded.smtp_port,
-        smtp_user = excluded.smtp_user,
-        smtp_password = excluded.smtp_password,
-        daily_limit = excluded.daily_limit,
-        is_warmup_enabled = excluded.is_warmup_enabled,
-        status = 'active',
-        health_status = 'healthy',
-        last_error_message = NULL
-    """, (clean_email, name, smtp_host, smtp_port, smtp_user.strip(), smtp_pass, daily_limit, is_warmup))
-    cursor.execute("SELECT id FROM email_accounts WHERE LOWER(email) = ?", (clean_email,))
-    row = cursor.fetchone()
-    acc_id = row["id"] if row else cursor.lastrowid
-    # Permanent Suppression List table (Zero tolerance for sending to unsubscribed / bounced leads)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suppression_list (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        email TEXT UNIQUE NOT NULL,
-        reason TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_suppression_email ON suppression_list(email)")
+    try:
+        cursor = conn.cursor()
+        clean_email = email.strip().lower()
+        if smtp_host == "smtp.gmail.com" and any(prov in clean_email for prov in ("outlook", "hotmail", "live.com", "msn.com")):
+            smtp_host = "smtp-mail.outlook.com"
+        cursor.execute("""
+        INSERT INTO email_accounts (email, display_name, smtp_host, smtp_port, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, health_status, last_error_message)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 'healthy', NULL)
+        ON CONFLICT(email) DO UPDATE SET
+            display_name = excluded.display_name,
+            smtp_host = excluded.smtp_host,
+            smtp_port = excluded.smtp_port,
+            smtp_user = excluded.smtp_user,
+            smtp_password = excluded.smtp_password,
+            daily_limit = excluded.daily_limit,
+            is_warmup_enabled = excluded.is_warmup_enabled,
+            status = 'active',
+            health_status = 'healthy',
+            last_error_message = NULL
+        """, (clean_email, name, smtp_host, smtp_port, smtp_user.strip(), smtp_pass, daily_limit, is_warmup))
+        cursor.execute("SELECT id FROM email_accounts WHERE LOWER(email) = ?", (clean_email,))
+        row = cursor.fetchone()
+        acc_id = row["id"] if row else cursor.lastrowid
+        conn.commit()
+        return acc_id
+    finally:
+        conn.close()
 
-    # Second Brain Knowledge Store (Continuous Reinforcement Learning & Self-Improvement)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS second_brain_memory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        category TEXT NOT NULL,
-        content TEXT NOT NULL,
-        sample_quote TEXT,
-        performance_score REAL DEFAULT 1.0,
-        times_applied INTEGER DEFAULT 0,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_cat ON second_brain_memory(category)")
-
-    conn.commit()
-    conn.close()
-
-
-    return acc_id
 
 def get_all_email_accounts() -> List[Dict[str, Any]]:
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, email, display_name, smtp_host, smtp_port, daily_limit, is_warmup_enabled, status, created_at FROM email_accounts")
-    rows = [dict(r) for r in cursor.fetchall()]
-    conn.close()
-    return rows
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, email, display_name, smtp_host, smtp_port, daily_limit, is_warmup_enabled, status, created_at FROM email_accounts")
+        return [dict(r) for r in cursor.fetchall()]
+    finally:
+        conn.close()
+
 
 def save_campaign(offer: str, icp: str, location: str, name: str = "", strategy: dict = None) -> int:
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    INSERT INTO campaigns (name, offer_description, icp_description, target_location, strategy_json)
-    VALUES (?, ?, ?, ?, ?)
-    """, (name or f"Campaign: {offer[:30]}", offer, icp, location, json.dumps(strategy or {})))
-    campaign_id = cursor.lastrowid
-    # Permanent Suppression List table (Zero tolerance for sending to unsubscribed / bounced leads)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suppression_list (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        email TEXT UNIQUE NOT NULL,
-        reason TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_suppression_email ON suppression_list(email)")
-
-    # Second Brain Knowledge Store (Continuous Reinforcement Learning & Self-Improvement)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS second_brain_memory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        category TEXT NOT NULL,
-        content TEXT NOT NULL,
-        sample_quote TEXT,
-        performance_score REAL DEFAULT 1.0,
-        times_applied INTEGER DEFAULT 0,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_cat ON second_brain_memory(category)")
-
-    conn.commit()
-    conn.close()
-
-
-    return campaign_id
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        INSERT INTO campaigns (name, offer_description, icp_description, target_location, strategy_json)
+        VALUES (?, ?, ?, ?, ?)
+        """, (name or f"Campaign: {offer[:30]}", offer, icp, location, json.dumps(strategy or {})))
+        campaign_id = cursor.lastrowid
+        conn.commit()
+        return campaign_id
+    finally:
+        conn.close()
 
 def _normalize_website_host(url: str) -> str:
     if not url:
@@ -560,7 +519,7 @@ def save_lead(campaign_id: int, lead_data: dict) -> int:
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             campaign_id,
-            lead_data.get("company_name", "Unknown"),
+            company_name or "Unknown",
             website,
             lead_email or lead_data.get("email", ""),
             lead_data.get("phone", ""),
@@ -584,267 +543,170 @@ def save_lead(campaign_id: int, lead_data: dict) -> int:
 
 def update_lead_status(lead_id: int, status: str, lead_score: Optional[int] = None, score_breakdown: Optional[dict] = None):
     conn = get_connection()
-    cursor = conn.cursor()
-    if lead_score is not None:
-        cursor.execute("""
-        UPDATE leads SET status = ?, lead_score = ?, score_breakdown = ? WHERE id = ?
-        """, (status, lead_score, json.dumps(score_breakdown or {}), lead_id))
-    else:
-        cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (status, lead_id))
-    # Permanent Suppression List table (Zero tolerance for sending to unsubscribed / bounced leads)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suppression_list (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        email TEXT UNIQUE NOT NULL,
-        reason TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_suppression_email ON suppression_list(email)")
-
-    # Second Brain Knowledge Store (Continuous Reinforcement Learning & Self-Improvement)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS second_brain_memory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        category TEXT NOT NULL,
-        content TEXT NOT NULL,
-        sample_quote TEXT,
-        performance_score REAL DEFAULT 1.0,
-        times_applied INTEGER DEFAULT 0,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_cat ON second_brain_memory(category)")
-
-    conn.commit()
-    conn.close()
-
+    try:
+        cursor = conn.cursor()
+        if lead_score is not None:
+            cursor.execute("""
+            UPDATE leads SET status = ?, lead_score = ?, score_breakdown = ? WHERE id = ?
+            """, (status, lead_score, json.dumps(score_breakdown or {}), lead_id))
+        else:
+            cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (status, lead_id))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def save_audit(lead_id: int, audit_data: dict) -> int:
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    INSERT OR REPLACE INTO audits (lead_id, raw_markdown, page_load_seconds, identified_pain_points, buying_signals, tech_stack, recommended_angle, audit_slug)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        lead_id,
-        audit_data.get("raw_markdown", ""),
-        audit_data.get("page_load_seconds", 0.0),
-        json.dumps(audit_data.get("identified_pain_points", [])),
-        json.dumps(audit_data.get("buying_signals", [])),
-        json.dumps(audit_data.get("tech_stack", [])),
-        audit_data.get("recommended_angle", ""),
-        audit_data.get("audit_slug", f"audit-lead-{lead_id}")
-    ))
-    audit_id = cursor.lastrowid
-    # Permanent Suppression List table (Zero tolerance for sending to unsubscribed / bounced leads)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suppression_list (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        email TEXT UNIQUE NOT NULL,
-        reason TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_suppression_email ON suppression_list(email)")
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        INSERT OR REPLACE INTO audits (lead_id, raw_markdown, page_load_seconds, identified_pain_points, buying_signals, tech_stack, recommended_angle, audit_slug)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            lead_id,
+            audit_data.get("raw_markdown", ""),
+            audit_data.get("page_load_seconds", 0.0),
+            json.dumps(audit_data.get("identified_pain_points", [])),
+            json.dumps(audit_data.get("buying_signals", [])),
+            json.dumps(audit_data.get("tech_stack", [])),
+            audit_data.get("recommended_angle", ""),
+            audit_data.get("audit_slug", f"audit-lead-{lead_id}")
+        ))
+        audit_id = cursor.lastrowid
+        conn.commit()
+        return audit_id
+    finally:
+        conn.close()
 
-    # Second Brain Knowledge Store (Continuous Reinforcement Learning & Self-Improvement)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS second_brain_memory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        category TEXT NOT NULL,
-        content TEXT NOT NULL,
-        sample_quote TEXT,
-        performance_score REAL DEFAULT 1.0,
-        times_applied INTEGER DEFAULT 0,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_cat ON second_brain_memory(category)")
-
-    conn.commit()
-    conn.close()
-
-
-    return audit_id
 
 def save_funnel(lead_id: int, slug: str, headline: str, subheadline: str, html_content: str):
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    INSERT OR REPLACE INTO funnels (lead_id, slug, headline, subheadline, html_content)
-    VALUES (?, ?, ?, ?, ?)
-    """, (lead_id, slug, headline, subheadline, html_content))
-    # Permanent Suppression List table (Zero tolerance for sending to unsubscribed / bounced leads)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suppression_list (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        email TEXT UNIQUE NOT NULL,
-        reason TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_suppression_email ON suppression_list(email)")
-
-    # Second Brain Knowledge Store (Continuous Reinforcement Learning & Self-Improvement)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS second_brain_memory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        category TEXT NOT NULL,
-        content TEXT NOT NULL,
-        sample_quote TEXT,
-        performance_score REAL DEFAULT 1.0,
-        times_applied INTEGER DEFAULT 0,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_cat ON second_brain_memory(category)")
-
-    conn.commit()
-    conn.close()
-
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        INSERT OR REPLACE INTO funnels (lead_id, slug, headline, subheadline, html_content)
+        VALUES (?, ?, ?, ?, ?)
+        """, (lead_id, slug, headline, subheadline, html_content))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def save_outreach(lead_id: int, channel: str, subject: str, body: str, step: int = 1, account_id: Optional[int] = None, angle_tag: Optional[str] = None):
     conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("SELECT email, status FROM leads WHERE id = ?", (lead_id,))
-    lead_row = cursor.fetchone()
-    if lead_row:
-        if lead_row["status"] in ("bounced", "unsubscribed", "replied"):
-            conn.close()
-            return None
-        lead_email = (lead_row["email"] or "").strip().lower()
-        if lead_email:
-            cursor.execute("SELECT 1 FROM suppression_list WHERE LOWER(email) = ?", (lead_email,))
-            if cursor.fetchone():
-                conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT email, status FROM leads WHERE id = ?", (lead_id,))
+        lead_row = cursor.fetchone()
+        if lead_row:
+            if lead_row["status"] in ("bounced", "unsubscribed", "replied"):
                 return None
+            lead_email = (lead_row["email"] or "").strip().lower()
+            if lead_email:
+                cursor.execute("SELECT 1 FROM suppression_list WHERE LOWER(email) = ?", (lead_email,))
+                if cursor.fetchone():
+                    return None
 
-    cursor.execute("""
-    SELECT id FROM outreach
-    WHERE lead_id = ? AND sequence_step = ? AND status IN ('sent', 'drafted')
-    LIMIT 1
-    """, (lead_id, step))
-    if cursor.fetchone():
+        cursor.execute("""
+        SELECT id FROM outreach
+        WHERE lead_id = ? AND sequence_step = ? AND status IN ('sent', 'drafted')
+        LIMIT 1
+        """, (lead_id, step))
+        if cursor.fetchone():
+            return None
+
+        cursor.execute("""
+        INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, account_id, angle_tag)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (lead_id, channel, subject, body, step, account_id, angle_tag))
+        outreach_id = cursor.lastrowid
+        conn.commit()
+        return outreach_id
+    finally:
         conn.close()
-        return None
-
-    cursor.execute("""
-    INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, account_id, angle_tag)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, (lead_id, channel, subject, body, step, account_id, angle_tag))
-    outreach_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
-    return outreach_id
-
 
 
 def save_dossier(lead_id: int, dossier: dict):
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    INSERT OR REPLACE INTO dossiers (lead_id, company_summary, key_pain_points, conversation_openers, budget_tier, pricing_recommendation, objection_handlers)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, (
-        lead_id,
-        dossier.get("company_summary", ""),
-        json.dumps(dossier.get("key_pain_points", [])),
-        json.dumps(dossier.get("conversation_openers", [])),
-        dossier.get("budget_tier", "Mid-tier"),
-        json.dumps(dossier.get("pricing_recommendation", {})),
-        json.dumps(dossier.get("objection_handlers", []))
-    ))
-    # Permanent Suppression List table (Zero tolerance for sending to unsubscribed / bounced leads)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS suppression_list (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        email TEXT UNIQUE NOT NULL,
-        reason TEXT,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_suppression_email ON suppression_list(email)")
-
-    # Second Brain Knowledge Store (Continuous Reinforcement Learning & Self-Improvement)
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS second_brain_memory (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        category TEXT NOT NULL,
-        content TEXT NOT NULL,
-        sample_quote TEXT,
-        performance_score REAL DEFAULT 1.0,
-        times_applied INTEGER DEFAULT 0,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_cat ON second_brain_memory(category)")
-
-    conn.commit()
-    conn.close()
-
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        INSERT OR REPLACE INTO dossiers (lead_id, company_summary, key_pain_points, conversation_openers, budget_tier, pricing_recommendation, objection_handlers)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            lead_id,
+            dossier.get("company_summary", ""),
+            json.dumps(dossier.get("key_pain_points", [])),
+            json.dumps(dossier.get("conversation_openers", [])),
+            dossier.get("budget_tier", "Mid-tier"),
+            json.dumps(dossier.get("pricing_recommendation", {})),
+            json.dumps(dossier.get("objection_handlers", []))
+        ))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def get_campaign_leads(campaign_id: int) -> List[Dict[str, Any]]:
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    SELECT l.*, a.audit_slug, a.recommended_angle, f.slug as funnel_slug, d.id as has_dossier
-    FROM leads l
-    LEFT JOIN audits a ON l.id = a.lead_id
-    LEFT JOIN funnels f ON l.id = f.lead_id
-    LEFT JOIN dossiers d ON l.id = d.lead_id
-    WHERE l.campaign_id = ?
-    ORDER BY l.lead_score DESC, l.created_at DESC
-    """, (campaign_id,))
-    rows = [dict(r) for r in cursor.fetchall()]
-    conn.close()
-    return rows
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        SELECT l.*, a.audit_slug, a.recommended_angle, f.slug as funnel_slug, d.id as has_dossier
+        FROM leads l
+        LEFT JOIN audits a ON l.id = a.lead_id
+        LEFT JOIN funnels f ON l.id = f.lead_id
+        LEFT JOIN dossiers d ON l.id = d.lead_id
+        WHERE l.campaign_id = ?
+        ORDER BY l.lead_score DESC, l.created_at DESC
+        """, (campaign_id,))
+        return [dict(r) for r in cursor.fetchall()]
+    finally:
+        conn.close()
+
 
 def get_lead_details(lead_id: int) -> Optional[Dict[str, Any]]:
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    SELECT l.*, c.offer_description, c.icp_description, c.target_location
-    FROM leads l
-    JOIN campaigns c ON l.campaign_id = c.id
-    WHERE l.id = ?
-    """, (lead_id,))
-    lead_row = cursor.fetchone()
-    if not lead_row:
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        SELECT l.*, c.offer_description, c.icp_description, c.target_location
+        FROM leads l
+        JOIN campaigns c ON l.campaign_id = c.id
+        WHERE l.id = ?
+        """, (lead_id,))
+        lead_row = cursor.fetchone()
+        if not lead_row:
+            return None
+        lead = dict(lead_row)
+
+        cursor.execute("SELECT * FROM audits WHERE lead_id = ?", (lead_id,))
+        audit_row = cursor.fetchone()
+        lead["audit"] = dict(audit_row) if audit_row else None
+        if lead["audit"]:
+            lead["audit"]["identified_pain_points"] = _safe_json_loads(lead["audit"].get("identified_pain_points"), [])
+            lead["audit"]["buying_signals"] = _safe_json_loads(lead["audit"].get("buying_signals"), [])
+            lead["audit"]["tech_stack"] = _safe_json_loads(lead["audit"].get("tech_stack"), [])
+
+        cursor.execute("SELECT * FROM funnels WHERE lead_id = ?", (lead_id,))
+        funnel_row = cursor.fetchone()
+        lead["funnel"] = dict(funnel_row) if funnel_row else None
+
+        cursor.execute("SELECT * FROM outreach WHERE lead_id = ? ORDER BY sequence_step ASC", (lead_id,))
+        lead["outreach"] = [dict(r) for r in cursor.fetchall()]
+
+        cursor.execute("SELECT * FROM dossiers WHERE lead_id = ?", (lead_id,))
+        dossier_row = cursor.fetchone()
+        lead["dossier"] = dict(dossier_row) if dossier_row else None
+        if lead["dossier"]:
+            lead["dossier"]["key_pain_points"] = _safe_json_loads(lead["dossier"].get("key_pain_points"), [])
+            lead["dossier"]["conversation_openers"] = _safe_json_loads(lead["dossier"].get("conversation_openers"), [])
+            lead["dossier"]["pricing_recommendation"] = _safe_json_loads(lead["dossier"].get("pricing_recommendation"), {})
+            lead["dossier"]["objection_handlers"] = _safe_json_loads(lead["dossier"].get("objection_handlers"), [])
+        return lead
+    finally:
         conn.close()
-        return None
-    lead = dict(lead_row)
-    
-    cursor.execute("SELECT * FROM audits WHERE lead_id = ?", (lead_id,))
-    audit_row = cursor.fetchone()
-    lead["audit"] = dict(audit_row) if audit_row else None
-    if lead["audit"]:
-        lead["audit"]["identified_pain_points"] = json.loads(lead["audit"].get("identified_pain_points") or "[]")
-        lead["audit"]["buying_signals"] = json.loads(lead["audit"].get("buying_signals") or "[]")
-        lead["audit"]["tech_stack"] = json.loads(lead["audit"].get("tech_stack") or "[]")
-
-    cursor.execute("SELECT * FROM funnels WHERE lead_id = ?", (lead_id,))
-    funnel_row = cursor.fetchone()
-    lead["funnel"] = dict(funnel_row) if funnel_row else None
-
-    cursor.execute("SELECT * FROM outreach WHERE lead_id = ? ORDER BY sequence_step ASC", (lead_id,))
-    lead["outreach"] = [dict(r) for r in cursor.fetchall()]
-
-    cursor.execute("SELECT * FROM dossiers WHERE lead_id = ?", (lead_id,))
-    dossier_row = cursor.fetchone()
-    lead["dossier"] = dict(dossier_row) if dossier_row else None
-    if lead["dossier"]:
-        lead["dossier"]["key_pain_points"] = json.loads(lead["dossier"].get("key_pain_points") or "[]")
-        lead["dossier"]["conversation_openers"] = json.loads(lead["dossier"].get("conversation_openers") or "[]")
-        lead["dossier"]["pricing_recommendation"] = json.loads(lead["dossier"].get("pricing_recommendation") or "{}")
-        lead["dossier"]["objection_handlers"] = json.loads(lead["dossier"].get("objection_handlers") or "[]")
-
-    conn.close()
-    return lead
 
 init_db()
 

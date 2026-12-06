@@ -118,13 +118,18 @@ class HunterVerifyRequest(BaseModel):
     email: str
     website_domain: Optional[str] = ""
 
+class KillSwitchRequest(BaseModel):
+    active: Optional[bool] = None
+    enabled: Optional[bool] = None
+
+
 class HunterSaveLeadRequest(BaseModel):
     company_name: str
     email: str
     website: Optional[str] = ""
     location: Optional[str] = "United States"
     decision_maker: Optional[str] = ""
-    campaign_id: Optional[int] = 7
+    campaign_id: Optional[int] = None
 
 from core.auto_scheduler import auto_scheduler
 from core.notifier import notifier
@@ -171,10 +176,11 @@ async def get_kill_switch():
     return {"kill_switch_active": get_kill_switch_status()}
 
 @app.post("/api/kill-switch")
-async def toggle_kill_switch(req: dict):
+async def toggle_kill_switch(req: KillSwitchRequest):
     """Activates or deactivates the Emergency Kill Switch (Halts all outbound sending instantly)."""
     from database import set_kill_switch
-    is_active = bool(req.get("active", True))
+    val = req.active if req.active is not None else req.enabled
+    is_active = True if val is None else bool(val)
     set_kill_switch(is_active)
     return {"success": True, "kill_switch_active": is_active}
 
@@ -182,31 +188,25 @@ async def toggle_kill_switch(req: dict):
 async def get_suppression_list():
     """Returns permanent suppression list records."""
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, email, reason, created_at FROM suppression_list ORDER BY id DESC LIMIT 100")
-    records = [dict(r) for r in cursor.fetchall()]
-    conn.close()
-    return {"suppression_list": records}
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, email, reason, created_at FROM suppression_list ORDER BY id DESC LIMIT 100")
+        records = [dict(r) for r in cursor.fetchall()]
+        return {"suppression_list": records}
+    finally:
+        conn.close()
 
 @app.get("/api/notifications")
 async def get_system_notifications():
     """Returns system notifications and hot lead alerts."""
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    CREATE TABLE IF NOT EXISTS system_notifications (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        title TEXT NOT NULL,
-        message TEXT NOT NULL,
-        channel TEXT NOT NULL,
-        status TEXT DEFAULT 'unread',
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-    );
-    """)
-    cursor.execute("SELECT * FROM system_notifications ORDER BY id DESC LIMIT 50")
-    notifs = [dict(r) for r in cursor.fetchall()]
-    conn.close()
-    return {"notifications": notifs}
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM system_notifications ORDER BY id DESC LIMIT 50")
+        notifs = [dict(r) for r in cursor.fetchall()]
+        return {"notifications": notifs}
+    finally:
+        conn.close()
 
 @app.get("/", response_class=HTMLResponse)
 async def index():
@@ -275,23 +275,24 @@ async def get_warmup_math(count: Optional[int] = None):
 @app.get("/api/accounts/dns-health")
 async def get_sender_dns_health():
     from core.domain_onboarder import check_sender_domains_dns_health
-    return check_sender_domains_dns_health()
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, check_sender_domains_dns_health)
 
 @app.get("/audit/{slug}", response_class=HTMLResponse)
 async def view_audit_funnel(slug: str):
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT html_content, visits FROM funnels WHERE slug = ?", (slug,))
-    row = cursor.fetchone()
-    if not row:
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT html_content, visits FROM funnels WHERE slug = ?", (slug,))
+        row = cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Page not found")
+        visits = (row["visits"] or 0) + 1
+        cursor.execute("UPDATE funnels SET visits = ? WHERE slug = ?", (visits, slug))
+        conn.commit()
+        return HTMLResponse(content=row["html_content"])
+    finally:
         conn.close()
-        raise HTTPException(status_code=404, detail="Page not found")
-    
-    visits = row["visits"] + 1
-    cursor.execute("UPDATE funnels SET visits = ? WHERE slug = ?", (visits, slug))
-    conn.commit()
-    conn.close()
-    return HTMLResponse(content=row["html_content"])
 
 @app.post("/api/launch-campaign")
 async def launch_campaign(req: LaunchCampaignRequest):
@@ -329,6 +330,7 @@ async def add_account(req: AddAccountRequest):
         is_warmup=req.is_warmup if req.is_warmup is not None else 1,
         daily_limit=req.daily_limit or 30
     )
+    account_pool.invalidate_cache()
     from core.auto_scheduler import auto_scheduler
     auto_scheduler.request_early_cycle("account_pool_updated")
     return {"success": True, "account_id": acc_id}
@@ -349,6 +351,7 @@ async def bulk_add_accounts(req: BulkAddAccountsRequest):
             daily_limit=acc.daily_limit or 30
         )
         added_ids.append(acc_id)
+    account_pool.invalidate_cache()
     from core.auto_scheduler import auto_scheduler
     auto_scheduler.request_early_cycle("account_pool_updated")
     return {"success": True, "count": len(added_ids), "account_ids": added_ids}
@@ -356,27 +359,33 @@ async def bulk_add_accounts(req: BulkAddAccountsRequest):
 @app.delete("/api/accounts/{account_id}")
 async def delete_account(account_id: int):
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM email_accounts WHERE id = ?", (account_id,))
-    conn.commit()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM email_accounts WHERE id = ?", (account_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    account_pool.invalidate_cache()
     return {"success": True}
 
 @app.post("/api/accounts/{account_id}/resume")
 async def resume_account(account_id: int):
     """Restores a paused account back to active status and resets its 7-day health window."""
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    UPDATE email_accounts
-    SET status = 'active',
-        health_status = 'healthy',
-        last_error_message = NULL,
-        health_reset_at = CURRENT_TIMESTAMP
-    WHERE id = ?
-    """, (account_id,))
-    conn.commit()
-    conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        UPDATE email_accounts
+        SET status = 'active',
+            health_status = 'healthy',
+            last_error_message = NULL,
+            health_reset_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+        """, (account_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    account_pool.invalidate_cache()
     from core.auto_scheduler import auto_scheduler
     auto_scheduler.request_early_cycle("account_resumed")
     return {"success": True, "account_id": account_id}
@@ -384,38 +393,50 @@ async def resume_account(account_id: int):
 @app.post("/api/send-email")
 async def send_email(req: SendEmailRequest):
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("""
-    SELECT l.email, l.company_name, l.location, o.subject, o.body, o.id as outreach_id
-    FROM leads l
-    JOIN outreach o ON l.id = o.lead_id
-    WHERE l.id = ? AND o.sequence_step = ?
-    """, (req.lead_id, req.step))
-    row = cursor.fetchone()
-    if not row:
-        conn.close()
-        raise HTTPException(status_code=404, detail="Email draft not found")
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        SELECT l.email, l.company_name, l.location, l.assigned_account_id, o.subject, o.body, o.id as outreach_id, o.status as draft_status
+        FROM leads l
+        JOIN outreach o ON l.id = o.lead_id
+        WHERE l.id = ? AND o.sequence_step = ?
+        ORDER BY CASE WHEN o.status = 'drafted' THEN 0 ELSE 1 END, o.id DESC
+        LIMIT 1
+        """, (req.lead_id, req.step))
+        raw_row = cursor.fetchone()
+        if not raw_row:
+            raise HTTPException(status_code=404, detail="Email draft not found")
+        row = dict(raw_row)
+        if row.get("draft_status") == "sent":
+            return {"success": False, "held": True, "error": f"Step {req.step} was already sent to this lead."}
 
-    in_window, tz_desc = safe_mailer.is_within_business_hours(row.get("location", ""))
-    
-    res = await safe_mailer.send_plain_email(
-        to_email=row["email"],
-        subject=row["subject"],
-        body=row["body"]
-    )
-    res["prospect_time_info"] = tz_desc
-    if res.get("success"):
-        acc_id = res.get("account_id")
-        cursor.execute("UPDATE outreach SET status = 'sent', account_id = ?, sent_at = CURRENT_TIMESTAMP WHERE id = ?", 
-                       (acc_id, row["outreach_id"]))
-        cursor.execute("UPDATE leads SET status = 'contacted', assigned_account_id = COALESCE(assigned_account_id, ?) WHERE id = ?", (acc_id, req.lead_id))
-        conn.commit()
-    conn.close()
-    return res
+        in_window, tz_desc = safe_mailer.is_within_business_hours(row.get("location") or "")
+        if not in_window:
+            return {"success": False, "held": True, "prospect_time_info": tz_desc, "error": f"Held safely outside US business hours ({tz_desc})."}
+
+        res = await safe_mailer.send_plain_email(
+            to_email=row["email"],
+            subject=row["subject"],
+            body=row["body"],
+            preferred_account_id=row.get("assigned_account_id"),
+        )
+        res["prospect_time_info"] = tz_desc
+        if res.get("success"):
+            acc_id = res.get("account_id")
+            msg_id = res.get("message_id")
+            cursor.execute("UPDATE outreach SET status = 'sent', account_id = ?, message_id = COALESCE(?, message_id), sent_at = CURRENT_TIMESTAMP WHERE id = ?", 
+                           (acc_id, msg_id, row["outreach_id"]))
+            cursor.execute("UPDATE leads SET status = 'contacted', assigned_account_id = COALESCE(assigned_account_id, ?) WHERE id = ?", (acc_id, req.lead_id))
+            conn.commit()
+        return res
+    finally:
+        conn.close()
 
 @app.post("/api/handle-reply")
 async def handle_reply(req: HandleReplyRequest):
     res = await reply_agent.analyze_and_respond(req.lead_id, req.reply_text)
+    if isinstance(res, dict) and res.get("status") == "lead not found":
+        raise HTTPException(status_code=404, detail="Lead not found")
     return {"success": True, "data": res}
 
 @app.post("/api/run-cadence")
@@ -563,8 +584,8 @@ def _query_followups_and_replies(conn) -> Dict[str, Any]:
                COALESCE(last_error_message, '') as last_error_message,
                last_error_at
         FROM email_accounts
-        WHERE status = 'active'
-        ORDER BY id ASC
+        WHERE status IN ('active', 'warmup_only', 'auth_required')
+        ORDER BY CASE status WHEN 'auth_required' THEN 0 WHEN 'warmup_only' THEN 1 ELSE 2 END, id ASC
     """)
     inboxes = [dict(r) for r in cursor.fetchall()]
 
@@ -601,60 +622,75 @@ async def get_replies_api():
 
 @app.get("/api/lead/{lead_id}/sequence")
 async def get_lead_sequence(lead_id: int):
+    from datetime import datetime as _dt, timedelta as _td
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM leads WHERE id = ?", (lead_id,))
-    l_row = cursor.fetchone()
-    if not l_row:
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM leads WHERE id = ?", (lead_id,))
+        l_row = cursor.fetchone()
+        if not l_row:
+            raise HTTPException(status_code=404, detail="Lead not found")
+        lead = dict(l_row)
+
+        cursor.execute("SELECT * FROM outreach WHERE lead_id = ? ORDER BY sequence_step ASC", (lead_id,))
+        existing_outreach = {r["sequence_step"]: dict(r) for r in cursor.fetchall()}
+    finally:
         conn.close()
-        raise HTTPException(status_code=404, detail="Lead not found")
-    lead = dict(l_row)
-    
-    cursor.execute("SELECT * FROM outreach WHERE lead_id = ? ORDER BY sequence_step ASC", (lead_id,))
-    existing_outreach = {r["sequence_step"]: dict(r) for r in cursor.fetchall()}
-    conn.close()
-    
-    company = lead.get("company_name", "your team")
+
+    company = lead.get("company_name") or "your team"
     city = (lead.get("location") or "your area").split(",")[0].strip()
-    from config import settings
-    from_name = getattr(settings, "FROM_NAME", "Ansh")
-    
+
     step_meta = [
-        {"step": 1, "name": "The Peer Question (Hook)", "wait": "Day 1"},
-        {"step": 2, "name": "The Specific Leak Detail", "wait": "Day 3 (+2d)"},
-        {"step": 3, "name": "Local Peer Social Proof", "wait": "Day 7 (+4d)"},
-        {"step": 4, "name": "Low-Friction Value Check-In", "wait": "Day 11 (+4d)"},
-        {"step": 5, "name": "Clean Breakup & Close", "wait": "Day 15 (+4d)"}
+        {"step": 1, "name": "The Peer Question (Hook)", "offset_days": 0},
+        {"step": 2, "name": "Specific Leak & Custom Demo", "offset_days": 2},
+        {"step": 3, "name": "Done-For-You & 30-Day Guarantee", "offset_days": 6},
+        {"step": 4, "name": "Tailored Demo Video Invite", "offset_days": 10},
+        {"step": 5, "name": "Clean Breakup & Close", "offset_days": 14},
     ]
-    
+
+    touch1_dt = None
+    t1_raw = (existing_outreach.get(1) or {}).get("sent_at")
+    if t1_raw:
+        try:
+            touch1_dt = _dt.fromisoformat(str(t1_raw).replace("Z", "+00:00"))
+        except Exception:
+            touch1_dt = None
+
     steps = []
+    marked_next = False
     for m in step_meta:
         step_num = m["step"]
-        if step_num in existing_outreach and existing_outreach[step_num]["status"] in ("sent", "drafted"):
-            out = existing_outreach[step_num]
+        due_str = (touch1_dt + _td(days=m["offset_days"])).strftime("%Y-%m-%d") if touch1_dt else f"Day {m['offset_days'] + 1}"
+        existing = existing_outreach.get(step_num)
+        if existing and existing["status"] in ("sent", "drafted"):
+            is_next_flag = False
+            if existing["status"] == "drafted" and not marked_next:
+                is_next_flag = True
+                marked_next = True
             steps.append({
                 "step": step_num,
                 "name": m["name"],
-                "subject": out["subject"],
-                "body": out["body"],
-                "status": out["status"],
-                "sent_at": out.get("sent_at"),
-                "is_next": False
+                "subject": existing["subject"],
+                "body": existing["body"],
+                "status": existing["status"],
+                "sent_at": existing.get("sent_at"),
+                "due_date": existing.get("sent_at") or due_str,
+                "is_next": is_next_flag,
             })
         else:
+            is_next_flag = not marked_next
+            marked_next = True
+            t1_subj = (existing_outreach.get(1) or {}).get("subject") or f"quick question {company.lower()[:18]}"
+            subj = f"Re: {t1_subj}" if not t1_subj.lower().startswith("re:") else t1_subj
             if step_num == 2:
-                subj = f"Re: quick question for {company.lower()}"
-                bdy = f"Hey {company} team,\n\nQuick note—most emergency callers dial the next company within 60 seconds if a line rings out. An automatic 15-second text keeps them locked in before they bounce.\n\nHow are after-hours calls handled today?\n\nBest,\n{from_name}"
+                bdy = f"Hey {company} team,\n\nQuick follow-up — most emergency callers hang up rather than waiting on hold or voicemail. Our missed-call text service replies within seconds so they send their property address and a damage photo before calling another crew.\n\nWant me to send a quick custom demo tailored specifically for {company}?"
             elif step_num == 3:
-                subj = f"Re: quick question for {company.lower()}"
-                bdy = f"Hey {company} team,\n\nMost independent crews in {city} use instant missed-call texting so techs on a wet dry-out don't lose new jobs.\n\nDoes overflow ever slip through on busy nights?\n\nBest,\n{from_name}"
+                bdy = f"Hey {company} team,\n\nEverything runs done-for-you around your existing office line—no number changes for callers, zero new apps for crews, and backed by a full 30-day money-back guarantee.\n\nWant to see a custom demo tailored for {company}, or already airtight?"
             elif step_num == 4:
-                subj = f"Re: quick question for {company.lower()}"
-                bdy = f"Hey {company} team,\n\nHappy to share in two lines over email how this plugs behind your existing dispatch number with zero new apps for your crew.\n\nCurious to see how it works, or already covered?\n\nBest,\n{from_name}"
+                bdy = f"Hey {company} team,\n\nHappy to record and send a short demo video tailored specifically for {company} showing the homeowner text and photo alert flow firsthand—plus every launch starts month-to-month with a 30-day money-back guarantee.\n\nFair to drop that custom demo here?"
             else:
-                subj = f"Re: quick question for {company.lower()}"
-                bdy = f"Closing the loop on this for {company}.\n\nIf you ever want to capture after-hours water calls down the road, feel free to reach back out. Wishing you and the crew all the best!\n\nBest,\n{from_name}"
-            
+                bdy = f"Closing the loop here for {company}. If capturing missed after-hours emergency calls ever moves up your priority list, feel free to reply anytime."
+
             steps.append({
                 "step": step_num,
                 "name": m["name"],
@@ -662,24 +698,25 @@ async def get_lead_sequence(lead_id: int):
                 "body": bdy,
                 "status": "scheduled",
                 "sent_at": None,
-                "is_next": (step_num == 2)
+                "due_date": due_str,
+                "is_next": is_next_flag,
             })
-            
+
     return {
         "lead_id": lead_id,
         "company_name": company,
         "email": lead["email"],
         "location": lead.get("location", ""),
-        "steps": steps
+        "steps": steps,
     }
 
 @app.get("/api/leads")
 async def get_leads(campaign_id: Optional[int] = None):
-    conn = get_connection()
-    cursor = conn.cursor()
     if campaign_id:
-        leads = get_campaign_leads(campaign_id)
-    else:
+        return {"leads": get_campaign_leads(campaign_id)}
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
         cursor.execute("""
         SELECT l.*, a.audit_slug, a.recommended_angle, f.slug as funnel_slug, d.id as has_dossier
         FROM leads l
@@ -690,8 +727,9 @@ async def get_leads(campaign_id: Optional[int] = None):
         LIMIT 50
         """)
         leads = [dict(r) for r in cursor.fetchall()]
-    conn.close()
-    return {"leads": leads}
+        return {"leads": leads}
+    finally:
+        conn.close()
 
 @app.get("/api/lead/{lead_id}")
 async def get_lead(lead_id: int):
@@ -717,12 +755,32 @@ async def get_revops_executive_summary(campaign_id: Optional[int] = None):
 @app.post("/api/webhooks/stripe-onboard")
 async def stripe_auto_onboard(request: Request):
     """Autonomous post-payment onboarding webhook: provisions branded intake workflow & marks deal 'won'."""
-    payload = await request.json()
-    expected_secret = getattr(settings, "STRIPE_WEBHOOK_SECRET", "")
+    import hashlib, hmac
+    raw_body = await request.body()
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    expected_secret = (getattr(settings, "STRIPE_WEBHOOK_SECRET", "") or "").strip()
     if expected_secret:
-        provided = request.headers.get("x-webhook-secret", "") or request.headers.get("stripe-signature", "")
-        if not provided or expected_secret not in provided:
-            raise HTTPException(status_code=403, detail="Invalid webhook secret")
+        sig_hdr = request.headers.get("stripe-signature", "")
+        direct_secret = request.headers.get("x-webhook-secret", "")
+        verified = False
+        if direct_secret and hmac.compare_digest(direct_secret, expected_secret):
+            verified = True
+        elif sig_hdr:
+            # Verify standard Stripe v1 HMAC-SHA256 signature header (t=...,v1=...)
+            parts = dict(item.split("=", 1) for item in sig_hdr.split(",") if "=" in item)
+            ts = parts.get("t", "")
+            v1 = parts.get("v1", "")
+            if ts and v1:
+                signed_payload = f"{ts}.".encode("utf-8") + raw_body
+                expected_sig = hmac.new(expected_secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+                if hmac.compare_digest(expected_sig, v1):
+                    verified = True
+        if not verified:
+            raise HTTPException(status_code=403, detail="Invalid Stripe webhook signature or secret")
 
     # Normalize either Stripe checkout.session.completed payload or direct JSON
     obj = (payload.get("data") or {}).get("object") or payload
@@ -735,7 +793,8 @@ async def stripe_auto_onboard(request: Request):
     contractor_cell = (cust_details.get("phone") or meta.get("contractor_cell") or payload.get("contractor_cell") or "").strip()
     city = (meta.get("city") or payload.get("city") or "USA").strip()
     amount_raw = obj.get("amount_total")
-    deal_value = float(amount_raw) / 100.0 if isinstance(amount_raw, (int, float)) and amount_raw > 50 else float(payload.get("deal_value", 497.0))
+    raw_dv = payload.get("deal_value")
+    deal_value = float(amount_raw) / 100.0 if isinstance(amount_raw, (int, float)) and amount_raw > 50 else float(raw_dv if raw_dv is not None else 497.0)
 
     try:
         from service_delivery.provisioning_agent import ClientProvisioningAgent
@@ -761,16 +820,18 @@ async def stripe_auto_onboard(request: Request):
 
     if email:
         conn = get_connection()
-        cur = conn.cursor()
-        cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (email,))
-        row = cur.fetchone()
-        if row:
-            lid = row["id"]
-            cur.execute("UPDATE leads SET status = 'won' WHERE id = ?", (lid,))
-            cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lid,))
-            cur.execute("UPDATE dossiers SET deal_outcome = 'won', deal_value = ? WHERE lead_id = ?", (deal_value, lid))
-        conn.commit()
-        conn.close()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (email,))
+            row = cur.fetchone()
+            if row:
+                lid = row["id"]
+                cur.execute("UPDATE leads SET status = 'won' WHERE id = ?", (lid,))
+                cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lid,))
+                cur.execute("UPDATE dossiers SET deal_outcome = 'won', deal_value = ? WHERE lead_id = ?", (deal_value, lid))
+            conn.commit()
+        finally:
+            conn.close()
 
     try:
         from core.notifier import notifier
@@ -803,12 +864,14 @@ async def update_status(req: UpdateStatusRequest):
     update_lead_status(req.lead_id, req.status)
     if req.status in ("won", "lost"):
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-        UPDATE dossiers SET deal_outcome = ?, deal_value = ? WHERE lead_id = ?
-        """, (req.status, req.deal_value, req.lead_id))
-        conn.commit()
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+            UPDATE dossiers SET deal_outcome = ?, deal_value = ? WHERE lead_id = ?
+            """, (req.status, req.deal_value, req.lead_id))
+            conn.commit()
+        finally:
+            conn.close()
     return {"success": True}
 
 @app.post("/api/imap/poll")
@@ -817,16 +880,18 @@ async def poll_inboxes():
     return {"success": True, "data": res}
 
 @app.post("/api/replenish-leads")
-async def replenish_leads_endpoint(campaign_id: int = 7, target_count: int = 20):
+async def replenish_leads_endpoint(campaign_id: Optional[int] = None, target_count: int = 20):
+    from database import resolve_campaign_id
     from core.lead_replenisher import lead_replenisher
-    res = await lead_replenisher.ensure_lead_buffer(campaign_id=campaign_id, min_buffer=target_count, batch_size=target_count)
+    cid = resolve_campaign_id(campaign_id)
+    res = await lead_replenisher.ensure_lead_buffer(campaign_id=cid, min_buffer=target_count, batch_size=target_count)
     return {"success": True, "data": res}
 
 @app.post("/api/leads/import-csv")
 async def import_leads_csv(
     file: Optional[UploadFile] = File(None),
     raw_csv: Optional[str] = Form(None),
-    campaign_id: int = Form(7),
+    campaign_id: Optional[int] = Form(None),
 ):
     """
     High-Capacity Verified Decision-Maker Lead Ingestion (Apollo / Clay / ListKit / ZoomInfo):
@@ -835,11 +900,12 @@ async def import_leads_csv(
     - Zero-bounce DNS MX check & automatic suppression check.
     - Dynamic SecondBrainOS Touch 1 drafting for every imported contact.
     """
-    import csv, io
-    from database import save_lead, save_outreach, is_email_suppressed, get_connection
+    import csv
+    from database import save_lead, save_outreach, is_email_suppressed, get_connection, resolve_campaign_id
     from core.lead_replenisher import verify_mx
     from core.clean_copywriter import generate_dynamic_touch1
 
+    cid = resolve_campaign_id(campaign_id)
     content = ""
     if file:
         file_bytes = await file.read()
@@ -857,7 +923,7 @@ async def import_leads_csv(
     if not reader.fieldnames:
         raise HTTPException(status_code=400, detail="CSV must contain a header row")
 
-    headers = {f.strip().lower().replace("_", " "): f for f in reader.fieldnames}
+    headers = {f.strip().lower().replace("_", " "): f for f in reader.fieldnames if f and str(f).strip()}
 
     def get_field(row, *aliases):
         for a in aliases:
@@ -874,9 +940,12 @@ async def import_leads_csv(
     skipped_invalid = 0
 
     conn = get_connection()
-    existing_emails = {r["email"].lower() for r in conn.execute("SELECT email FROM leads WHERE email IS NOT NULL AND email != ''")}
-    conn.close()
+    try:
+        existing_emails = {r["email"].lower() for r in conn.execute("SELECT email FROM leads WHERE email IS NOT NULL AND email != ''")}
+    finally:
+        conn.close()
 
+    loop = asyncio.get_running_loop()
     for row in reader:
         email = get_field(row, "email", "work email", "contact email", "e-mail", "email address").lower()
         if not email or "@" not in email:
@@ -908,8 +977,8 @@ async def import_leads_csv(
         loc = f"{city}, {state}" if state else city
         phone = get_field(row, "phone", "phone number", "mobile", "direct phone", "company phone")
 
-        # Live DNS MX check (Zero Hard Bounce Guarantee)
-        if not verify_mx(email):
+        # Live DNS MX check in worker thread (never block FastAPI event loop)
+        if not await loop.run_in_executor(None, verify_mx, email):
             skipped_invalid += 1
             continue
 
@@ -925,7 +994,7 @@ async def import_leads_csv(
             "lead_score": 90.0,
         }
 
-        lead_id = save_lead(campaign_id, lead_data)
+        lead_id = save_lead(cid, lead_data)
         existing_emails.add(email)
 
         # Generate Touch 1
@@ -936,7 +1005,7 @@ async def import_leads_csv(
             decision_maker=dm,
             lead_idx=imported,
         )
-        outreach_id = save_outreach(lead_id, channel="email", subject=t1["subject"], body=t1["body"], step=1)
+        outreach_id = save_outreach(lead_id, channel="email", subject=t1["subject"], body=t1["body"], step=1, angle_tag=t1.get("angle_tag"))
         if outreach_id:
             imported += 1
 
@@ -994,7 +1063,8 @@ async def serve_custom_demo_video(slug: str):
     clean_slug = re.sub(r"[^a-z0-9-]", "", (slug or "").lower())
     if not clean_slug:
         raise HTTPException(status_code=404, detail="Invalid slug")
-    video_path = BASE_DIR / "data" / "generated_assets" / f"{clean_slug}_custom_demo.webm"
+    assets_dir = Path(settings.DATABASE_PATH).resolve().parent / "generated_assets"
+    video_path = assets_dir / f"{clean_slug}_custom_demo.webm"
     if not video_path.exists():
         raise HTTPException(status_code=404, detail="Custom prospect demo video not generated yet")
     return FileResponse(
@@ -1089,19 +1159,23 @@ async def crm_generate_custom_demo(lead_id: int):
     vid_res = await prospect_actions.prepare_demo_video(lead=lead)
     slug = _slug(lead.get("company_name") or "", lead_id)
     screen_url = ws["custom_demo_screen_url"]
+    att_obj = vid_res.get("attachment") or {}
+    att_name = att_obj.get("filename") or ""
     crm_engine.log_lead_activity(
         lead_id,
-        f"Prepared custom demo for {lead.get('company_name')} ({vid_res.get('attachment', {}).get('filename') if vid_res.get('attachment') else screen_url})",
+        f"Prepared custom demo for {lead.get('company_name')} ({att_name or screen_url})",
         note_type="custom_demo",
     )
     conn = get_connection()
-    conn.execute("UPDATE leads SET custom_demo_url = ? WHERE id = ?", (screen_url, lead_id))
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute("UPDATE leads SET custom_demo_url = ? WHERE id = ?", (screen_url, lead_id))
+        conn.commit()
+    finally:
+        conn.close()
     return {
         "success": bool(vid_res.get("success")),
         "screen_url": screen_url,
-        "video_url": f"/custom-demo-video/{slug}" if vid_res.get("attachment") and "custom_demo.webm" in str(vid_res["attachment"].get("filename")) else "/demo-video",
+        "video_url": f"/custom-demo-video/{slug}" if "custom_demo.webm" in str(att_name) else "/demo-video",
         "attachment": vid_res.get("attachment"),
         "note": vid_res.get("note"),
     }
@@ -1145,15 +1219,17 @@ async def crm_send_manual_reply(lead_id: int, req: ManualReplyRequest):
 
     act_tag = "MANUAL_CUSTOM_DEMO" if attachments else "MANUAL_REPLY"
     conn = get_connection()
-    conn.execute(
-        """
-        INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at, message_id, action_taken)
-        VALUES (?, ?, 'email', ?, ?, 99, 'sent', CURRENT_TIMESTAMP, ?, ?)
-        """,
-        (lead_id, send_res.get("account_id") or acc_id, subj, body, send_res.get("message_id"), act_tag),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            """
+            INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at, message_id, action_taken)
+            VALUES (?, ?, 'email', ?, ?, 99, 'sent', CURRENT_TIMESTAMP, ?, ?)
+            """,
+            (lead_id, send_res.get("account_id") or acc_id, subj, body, send_res.get("message_id"), act_tag),
+        )
+        conn.commit()
+    finally:
+        conn.close()
     crm_engine.log_lead_activity(lead_id, f"Sent manual email ({act_tag}): {body[:140]}", note_type="email_sent")
     return {"success": True, "send_result": send_res}
 
@@ -1180,7 +1256,7 @@ async def hunter_save_lead(req: HunterSaveLeadRequest):
             website=req.website or "",
             location=req.location or "United States",
             decision_maker=req.decision_maker or "",
-            campaign_id=req.campaign_id or 7,
+            campaign_id=req.campaign_id,
         )
         return {"success": True, **res}
     except ValueError as err:

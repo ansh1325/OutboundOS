@@ -22,7 +22,10 @@ def generate_dynamic_funnel_html(
     clean_website = html.escape(website)
     clean_offer = html.escape(offer)
 
-    slug = slugify(company_name) or f"lead-audit-{int(audit_data.get('load_seconds', 1)*100)}"
+    import time as _t
+    load_sec = audit_data.get("load_seconds")
+    base_slug = slugify(company_name) or f"lead-audit-{int((load_sec or 1) * 100)}"
+    slug = f"{base_slug}-{int(_t.time()) % 100000}"
     booking_url = cal_link or settings.CALCOM_LINK
     
     score = audit_data.get("lead_score", 85)
@@ -170,7 +173,7 @@ def generate_dynamic_funnel_html(
 
     <!-- Footer -->
     <footer class="border-t border-slate-900 py-8 text-center text-xs text-slate-600">
-        Report generated autonomously for {company_name}. All metrics derived from direct crawl and search telemetry.
+        Report generated autonomously for {clean_company}. All metrics derived from direct crawl and search telemetry.
     </footer>
 
 </body>
@@ -178,8 +181,8 @@ def generate_dynamic_funnel_html(
 
     return {
         "slug": slug,
-        "headline": f"Growth Audit for {company_name}",
-        "subheadline": f"Where {company_name} is leaking warm inbound leads",
+        "headline": f"Growth Audit for {clean_company}",
+        "subheadline": f"Where {clean_company} is leaking warm inbound leads",
         "html_content": html
     }
 

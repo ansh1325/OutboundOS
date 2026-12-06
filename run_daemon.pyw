@@ -115,6 +115,7 @@ def _run_foreground_server() -> int:
         except Exception:
             pass
 
+        promo_proc = None
         try:
             print("[Daemon] Importing app & uvicorn...", flush=True)
             try:
@@ -128,6 +129,26 @@ def _run_foreground_server() -> int:
                 faulthandler.cancel_dump_traceback_later()
             except Exception:
                 pass
+
+            promo_script = BASE_DIR / "scripts" / "promo_agent.py"
+            if promo_script.exists():
+                try:
+                    _kill_pid_file(PROMO_PID_FILE)
+                    promo_env = os.environ.copy()
+                    promo_env["PYTHONIOENCODING"] = "utf-8"
+                    promo_proc = subprocess.Popen(
+                        [str(VENV_PYTHON), "-u", str(promo_script), "--daemon"],
+                        cwd=str(BASE_DIR),
+                        env=promo_env,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log_handle,
+                        stderr=subprocess.STDOUT,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        close_fds=True,
+                    )
+                    _write_pid(promo_proc.pid, PROMO_PID_FILE)
+                except Exception as pe:
+                    print(f"[Daemon] Promo worker start notice: {pe}", flush=True)
 
             while not STOP_FLAG.exists():
                 if is_server_running():
@@ -161,6 +182,11 @@ def _run_foreground_server() -> int:
             log_handle.flush()
             return 1
         finally:
+            if promo_proc is not None and promo_proc.poll() is None:
+                try:
+                    promo_proc.terminate()
+                except Exception:
+                    pass
             try:
                 if PID_FILE.exists() and PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
                     PID_FILE.unlink()

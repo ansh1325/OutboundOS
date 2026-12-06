@@ -30,7 +30,7 @@ def generate_email_candidates(first_name: str, last_name: str, domain: str) -> L
     """Generates ranked corporate email permutations from first/last name and domain."""
     f = _clean_name_part(first_name)
     l = _clean_name_part(last_name)
-    dom = (domain or "").strip().lower().lstrip("www.")
+    dom = (domain or "").strip().lower().removeprefix("www.")
     if not f or not dom or "." not in dom:
         return []
 
@@ -50,7 +50,7 @@ def generate_email_candidates(first_name: str, last_name: str, domain: str) -> L
 
 def get_primary_mx_host(domain: str) -> Optional[str]:
     """Resolves lowest-preference valid MX host, rejecting RFC 7505 Null MX ('.')."""
-    dom = (domain or "").strip().lower().lstrip("www.")
+    dom = (domain or "").strip().lower().removeprefix("www.")
     if not dom or "." not in dom:
         return None
     try:
@@ -74,9 +74,10 @@ def _probe_smtp_candidates(mx_host: str, domain: str, candidates: List[str]) -> 
     via SMTP RCPT TO (without sending DATA). Aborts immediately if port 25 is cached as blocked.
     """
     if is_port_25_blocked():
-        return {"verified_email": None, "is_catch_all": False, "port_25_blocked": True}
+        return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
 
     fake_probe = f"zz9x8q7m4p2v@{domain}"
+    rejected: List[str] = []
     try:
         with smtplib.SMTP(mx_host, 25, timeout=2.5) as smtp:
             smtp.helo("gmail.com")
@@ -85,19 +86,21 @@ def _probe_smtp_candidates(mx_host: str, domain: str, candidates: List[str]) -> 
             # Catch-all guard: if server accepts a guaranteed fake mailbox, do NOT guess
             code_fake, _ = smtp.rcpt(fake_probe)
             if code_fake == 250:
-                return {"verified_email": None, "is_catch_all": True, "port_25_blocked": False}
+                return {"verified_email": None, "rejected_emails": [], "is_catch_all": True, "port_25_blocked": False}
 
             for candidate in candidates[:6]:
                 code, msg = smtp.rcpt(candidate)
                 if code == 250:
-                    return {"verified_email": candidate, "is_catch_all": False, "port_25_blocked": False}
+                    return {"verified_email": candidate, "rejected_emails": rejected, "is_catch_all": False, "port_25_blocked": False}
+                if code in (550, 551, 553, 511):
+                    rejected.append(candidate)
 
-            return {"verified_email": None, "is_catch_all": False, "port_25_blocked": False}
+            return {"verified_email": None, "rejected_emails": rejected, "is_catch_all": False, "port_25_blocked": False}
     except (socket.timeout, TimeoutError, OSError):
         mark_port_25_blocked()
-        return {"verified_email": None, "is_catch_all": False, "port_25_blocked": True}
+        return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
     except Exception:
-        return {"verified_email": None, "is_catch_all": False, "port_25_blocked": True}
+        return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
 
 
 async def _query_anymailfinder(full_name: str, domain: str) -> Optional[str]:
@@ -135,7 +138,7 @@ async def find_decision_maker_email(
     2. Runs catch-all check + SMTP RCPT probe across ranked patterns.
     3. Falls back to Anymail Finder API if configured and needed.
     """
-    dom = (domain or "").strip().lower().lstrip("www.")
+    dom = (domain or "").strip().lower().removeprefix("www.")
     candidates = generate_email_candidates(first_name, last_name, dom)
     if not candidates:
         return {"email": None, "method": "invalid_input"}

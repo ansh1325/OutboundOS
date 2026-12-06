@@ -39,13 +39,18 @@ class LLMClient:
                 if lines and lines[-1].startswith("```"):
                     lines = lines[:-1]
                 clean_text = "\n".join(lines).strip()
-            return json.loads(clean_text)
+            parsed = json.loads(clean_text)
+            if isinstance(parsed, dict):
+                return parsed
+            return {"raw_response": text_resp}
         except Exception:
             try:
                 start = text_resp.find("{")
                 end = text_resp.rfind("}")
                 if start != -1 and end != -1:
-                    return json.loads(text_resp[start:end+1])
+                    parsed = json.loads(text_resp[start:end+1])
+                    if isinstance(parsed, dict):
+                        return parsed
             except Exception:
                 pass
             return {"raw_response": text_resp}

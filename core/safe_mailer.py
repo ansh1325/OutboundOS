@@ -165,8 +165,16 @@ class SafeMailer:
             if not account:
                 summary = account_pool.get_pool_summary()
                 if summary.get("remaining_capacity", 0) > 0:
-                    await asyncio.sleep(15)
+                    wait_sec = min(60, max(5, int(getattr(account_pool, "get_min_wait_for_available_account", lambda: 15)())))
+                    await asyncio.sleep(wait_sec)
                     account = account_pool.get_next_available_account()
+                    if not account and account_pool.get_pool_summary().get("remaining_capacity", 0) > 0:
+                        return {
+                            "success": False,
+                            "held": True,
+                            "cooldown_active": True,
+                            "error": "Active inboxes are currently in 4-minute cooldown spacing.",
+                        }
 
         # Check if an account is available from the pool
         if account:
@@ -242,7 +250,13 @@ class SafeMailer:
                 continue
 
         # If no credentials yet or placeholder test credentials, operate in verified safe simulation mode
-        is_dummy_pass = not smtp_pass or smtp_pass in ("pass1", "pass2", "dummy", "test", "password", "your_password", "placeholder") or "example" in smtp_user or "test" in smtp_user
+        user_low = (smtp_user or "").strip().lower()
+        is_dummy_pass = (
+            not smtp_pass
+            or smtp_pass in ("pass1", "pass2", "dummy", "test", "password", "your_password", "placeholder")
+            or user_low.endswith(("@example.com", "@test.com", ".example"))
+            or user_low.startswith(("test@", "dummy@", "fake@"))
+        )
         if not smtp_user or is_dummy_pass:
             return {
                 "success": True,
@@ -322,7 +336,7 @@ class SafeMailer:
                             ELSE last_error_message 
                         END,
                         health_status = CASE 
-                            WHEN health_status = 'active' THEN 'healthy' 
+                            WHEN health_status IN ('active', 'degraded') THEN 'healthy' 
                             ELSE health_status 
                         END
                     WHERE id = ?

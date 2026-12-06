@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
 
-from database import get_connection, save_lead, save_outreach
+from database import get_connection, resolve_campaign_id, save_lead, save_outreach
 
 
 STAGE_DEFINITIONS: List[Dict[str, Any]] = [
@@ -88,12 +88,8 @@ class UnifiedCRMEngine:
         min_confidence: int = 0,
         limit: int = 80,
     ) -> Dict[str, Any]:
-        conn = get_connection()
-        cursor = conn.cursor()
-
         where_clauses = ["l.status != 'filtered_invalid'"]
         params: List[Any] = []
-
         sv = (smart_view or "all").strip().lower()
         if sv == "hot_attention":
             where_clauses.append("l.status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'won')")
@@ -147,20 +143,23 @@ class UnifiedCRMEngine:
         LIMIT ?
         """
         params.append(safe_limit)
-        rows = [dict(r) for r in cursor.execute(sql, params).fetchall()]
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            rows = [dict(r) for r in cursor.execute(sql, params).fetchall()]
 
-        # Smart View badge counts
-        counts_row = dict(cursor.execute("""
-        SELECT
-            COUNT(CASE WHEN status != 'filtered_invalid' THEN 1 END) AS total_all,
-            SUM(CASE WHEN status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'won') THEN 1 ELSE 0 END) AS hot_attention,
-            SUM(CASE WHEN status IN ('replied', 'hot_deal_in_progress', 'meeting_booked') OR (status IN ('discovered', 'ready_for_outreach', 'audited') AND COALESCE(lead_score, 0) >= 80) THEN 1 ELSE 0 END) AS demo_ready,
-            SUM(CASE WHEN status IN ('discovered', 'ready_for_outreach', 'audited') THEN 1 ELSE 0 END) AS verified_queue,
-            SUM(CASE WHEN status IN ('contacted', 'completed_no_reply') THEN 1 ELSE 0 END) AS in_sequence,
-            SUM(CASE WHEN status = 'bounced' AND COALESCE(website, '') != '' THEN 1 ELSE 0 END) AS bounced_rescue
-        FROM leads
-        """).fetchone() or {})
-        conn.close()
+            counts_row = dict(cursor.execute("""
+            SELECT
+                COUNT(CASE WHEN status != 'filtered_invalid' THEN 1 END) AS total_all,
+                SUM(CASE WHEN status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'won') THEN 1 ELSE 0 END) AS hot_attention,
+                SUM(CASE WHEN status IN ('replied', 'hot_deal_in_progress', 'meeting_booked') OR (status IN ('discovered', 'ready_for_outreach', 'audited') AND COALESCE(lead_score, 0) >= 80) THEN 1 ELSE 0 END) AS demo_ready,
+                SUM(CASE WHEN status IN ('discovered', 'ready_for_outreach', 'audited') THEN 1 ELSE 0 END) AS verified_queue,
+                SUM(CASE WHEN status IN ('contacted', 'completed_no_reply') THEN 1 ELSE 0 END) AS in_sequence,
+                SUM(CASE WHEN status = 'bounced' AND COALESCE(website, '') != '' THEN 1 ELSE 0 END) AS bounced_rescue
+            FROM leads
+            """).fetchone() or {})
+        finally:
+            conn.close()
 
         for item in rows:
             item["stage_id"] = _resolve_stage(item.get("status", ""), item.get("pipeline_stage", ""), bool(item.get("has_demo_video")))
@@ -180,33 +179,35 @@ class UnifiedCRMEngine:
     def get_pipeline_board(self) -> Dict[str, Any]:
         """Builds Pipedrive-style deal stages with forecast math and RevOps intelligence."""
         conn = get_connection()
-        cursor = conn.cursor()
+        try:
+            cursor = conn.cursor()
 
-        rows = [dict(r) for r in cursor.execute("""
-        SELECT
-            l.id, l.company_name, l.email, l.location, l.website, l.phone,
-            l.decision_maker, l.status, l.lead_score, l.email_confidence,
-            l.email_verification_status, l.site_signal, l.next_action, l.next_action_at,
-            d.deal_value, d.deal_outcome, d.pipeline_stage, d.probability,
-            (SELECT MAX(CASE WHEN o.action_taken LIKE '%ATTACH_DEMO_VIDEO%' THEN 1 ELSE 0 END) FROM outreach o WHERE o.lead_id = l.id) AS has_demo_video,
-            (SELECT o.reply_snippet FROM outreach o WHERE o.lead_id = l.id AND o.status = 'replied' ORDER BY o.id DESC LIMIT 1) AS latest_reply
-        FROM leads l
-        LEFT JOIN dossiers d ON l.id = d.lead_id
-        WHERE l.status IN ('discovered', 'ready_for_outreach', 'audited', 'contacted', 'replied', 'meeting_booked', 'hot_deal_in_progress', 'won')
-        ORDER BY
-            CASE l.status
-                WHEN 'won' THEN 0
-                WHEN 'hot_deal_in_progress' THEN 1
-                WHEN 'meeting_booked' THEN 2
-                WHEN 'replied' THEN 3
-                WHEN 'contacted' THEN 4
-                ELSE 5
-            END,
-            COALESCE(l.email_confidence, 0) DESC,
-            COALESCE(l.lead_score, 0) DESC,
-            l.id DESC
-        """).fetchall()]
-        conn.close()
+            rows = [dict(r) for r in cursor.execute("""
+            SELECT
+                l.id, l.company_name, l.email, l.location, l.website, l.phone,
+                l.decision_maker, l.status, l.lead_score, l.email_confidence,
+                l.email_verification_status, l.site_signal, l.next_action, l.next_action_at,
+                d.deal_value, d.deal_outcome, d.pipeline_stage, d.probability,
+                (SELECT MAX(CASE WHEN o.action_taken LIKE '%ATTACH_DEMO_VIDEO%' THEN 1 ELSE 0 END) FROM outreach o WHERE o.lead_id = l.id) AS has_demo_video,
+                (SELECT o.reply_snippet FROM outreach o WHERE o.lead_id = l.id AND o.status = 'replied' ORDER BY o.id DESC LIMIT 1) AS latest_reply
+            FROM leads l
+            LEFT JOIN dossiers d ON l.id = d.lead_id
+            WHERE l.status IN ('discovered', 'ready_for_outreach', 'audited', 'contacted', 'replied', 'meeting_booked', 'hot_deal_in_progress', 'won')
+            ORDER BY
+                CASE l.status
+                    WHEN 'won' THEN 0
+                    WHEN 'hot_deal_in_progress' THEN 1
+                    WHEN 'meeting_booked' THEN 2
+                    WHEN 'replied' THEN 3
+                    WHEN 'contacted' THEN 4
+                    ELSE 5
+                END,
+                COALESCE(l.email_confidence, 0) DESC,
+                COALESCE(l.lead_score, 0) DESC,
+                l.id DESC
+            """).fetchall()]
+        finally:
+            conn.close()
 
         columns: Dict[str, List[Dict[str, Any]]] = {s["id"]: [] for s in STAGE_DEFINITIONS if s["id"] != "lost"}
         stage_totals: Dict[str, Dict[str, float]] = {s["id"]: {"count": 0, "total_value": 0.0, "weighted_value": 0.0} for s in STAGE_DEFINITIONS if s["id"] != "lost"}
@@ -328,43 +329,44 @@ class UnifiedCRMEngine:
             raise ValueError(f"Unknown pipeline stage: {stage_id}")
 
         conn = get_connection()
-        cursor = conn.cursor()
-        row = cursor.execute("SELECT * FROM leads WHERE id = ? LIMIT 1", (lead_id,)).fetchone()
-        if not row:
-            conn.close()
-            raise ValueError("Lead not found")
-        lead = dict(row)
-
-        new_lead_status = st_def["default_status"]
-        cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (new_lead_status, lead_id))
-        if new_lead_status in ("won", "not_interested", "unsubscribed"):
-            cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
-
-        dossier = _ensure_dossier_row(cursor, lead_id, lead.get("company_name") or "", lead.get("location") or "", lead.get("website") or "")
-        logs = []
         try:
-            logs = json.loads(dossier.get("activity_log") or "[]")
-        except Exception:
-            logs = []
-        logs.append({
-            "ts": datetime.now(timezone.utc).isoformat(),
-            "type": "stage_change",
-            "text": f"Moved to {st_def['label']}" + (f" — {note}" if note else ""),
-        })
+            cursor = conn.cursor()
+            row = cursor.execute("SELECT * FROM leads WHERE id = ? LIMIT 1", (lead_id,)).fetchone()
+            if not row:
+                raise ValueError("Lead not found")
+            lead = dict(row)
 
-        final_val = float(deal_value) if deal_value is not None else float(dossier.get("deal_value") or 596.0)
-        outcome = "won" if stage_id == "won" else ("lost" if stage_id == "lost" else "pending")
-        cursor.execute(
-            """
-            UPDATE dossiers
-            SET pipeline_stage = ?, probability = ?, deal_outcome = ?, deal_value = ?, activity_log = ?
-            WHERE lead_id = ?
-            """,
-            (stage_id, st_def["probability"], outcome, final_val, json.dumps(logs[-40:]), lead_id),
-        )
-        conn.commit()
-        conn.close()
-        return {"lead_id": lead_id, "stage_id": stage_id, "lead_status": new_lead_status, "deal_value": final_val}
+            new_lead_status = st_def["default_status"]
+            cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (new_lead_status, lead_id))
+            if new_lead_status in ("won", "not_interested", "unsubscribed"):
+                cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
+
+            dossier = _ensure_dossier_row(cursor, lead_id, lead.get("company_name") or "", lead.get("location") or "", lead.get("website") or "")
+            logs = []
+            try:
+                logs = json.loads(dossier.get("activity_log") or "[]")
+            except Exception:
+                logs = []
+            logs.append({
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "type": "stage_change",
+                "text": f"Moved to {st_def['label']}" + (f" — {note}" if note else ""),
+            })
+
+            final_val = float(deal_value) if deal_value is not None else float(dossier.get("deal_value") or 596.0)
+            outcome = "won" if stage_id == "won" else ("lost" if stage_id == "lost" else "pending")
+            cursor.execute(
+                """
+                UPDATE dossiers
+                SET pipeline_stage = ?, probability = ?, deal_outcome = ?, deal_value = ?, activity_log = ?
+                WHERE lead_id = ?
+                """,
+                (stage_id, st_def["probability"], outcome, final_val, json.dumps(logs[-40:]), lead_id),
+            )
+            conn.commit()
+            return {"lead_id": lead_id, "stage_id": stage_id, "lead_status": new_lead_status, "deal_value": final_val}
+        finally:
+            conn.close()
 
     def log_lead_activity(
         self,
@@ -375,42 +377,45 @@ class UnifiedCRMEngine:
         next_action_at: str = "",
     ) -> Dict[str, Any]:
         conn = get_connection()
-        cursor = conn.cursor()
-        row = cursor.execute("SELECT * FROM leads WHERE id = ? LIMIT 1", (lead_id,)).fetchone()
-        if not row:
-            conn.close()
-            raise ValueError("Lead not found")
-        lead = dict(row)
-
-        if next_action or next_action_at:
-            cursor.execute(
-                "UPDATE leads SET next_action = COALESCE(NULLIF(?, ''), next_action), next_action_at = COALESCE(NULLIF(?, ''), next_action_at) WHERE id = ?",
-                (next_action, next_action_at, lead_id),
-            )
-
-        dossier = _ensure_dossier_row(cursor, lead_id, lead.get("company_name") or "", lead.get("location") or "", lead.get("website") or "")
-        logs = []
         try:
-            logs = json.loads(dossier.get("activity_log") or "[]")
-        except Exception:
+            cursor = conn.cursor()
+            row = cursor.execute("SELECT * FROM leads WHERE id = ? LIMIT 1", (lead_id,)).fetchone()
+            if not row:
+                raise ValueError("Lead not found")
+            lead = dict(row)
+
+            if next_action or next_action_at:
+                cursor.execute(
+                    "UPDATE leads SET next_action = COALESCE(NULLIF(?, ''), next_action), next_action_at = COALESCE(NULLIF(?, ''), next_action_at) WHERE id = ?",
+                    (next_action, next_action_at, lead_id),
+                )
+
+            dossier = _ensure_dossier_row(cursor, lead_id, lead.get("company_name") or "", lead.get("location") or "", lead.get("website") or "")
             logs = []
-        entry = {
-            "ts": datetime.now(timezone.utc).isoformat(),
-            "type": note_type or "note",
-            "text": note.strip(),
-        }
-        logs.append(entry)
-        cursor.execute("UPDATE dossiers SET activity_log = ? WHERE lead_id = ?", (json.dumps(logs[-40:]), lead_id))
-        conn.commit()
-        conn.close()
-        return {"lead_id": lead_id, "entry": entry}
+            try:
+                logs = json.loads(dossier.get("activity_log") or "[]")
+            except Exception:
+                logs = []
+            entry = {
+                "ts": datetime.now(timezone.utc).isoformat(),
+                "type": note_type or "note",
+                "text": note.strip(),
+            }
+            logs.append(entry)
+            cursor.execute("UPDATE dossiers SET activity_log = ? WHERE lead_id = ?", (json.dumps(logs[-40:]), lead_id))
+            conn.commit()
+            return {"lead_id": lead_id, "entry": entry}
+        finally:
+            conn.close()
 
     async def enrich_lead_via_hunter(self, lead_id: int) -> Dict[str, Any]:
         """Runs live Hunter Domain Finder on an existing lead and upgrades email/confidence/owner when possible."""
         conn = get_connection()
-        cursor = conn.cursor()
-        row = cursor.execute("SELECT * FROM leads WHERE id = ? LIMIT 1", (lead_id,)).fetchone()
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            row = cursor.execute("SELECT * FROM leads WHERE id = ? LIMIT 1", (lead_id,)).fetchone()
+        finally:
+            conn.close()
         if not row:
             raise ValueError("Lead not found")
         lead = dict(row)
@@ -446,30 +451,32 @@ class UnifiedCRMEngine:
             new_dm = hunter_res["owner_detected"]
 
         conn = get_connection()
-        cur = conn.cursor()
-        cur.execute(
-            """
-            UPDATE leads
-            SET email = ?,
-                decision_maker = ?,
-                mx_valid = ?,
-                email_confidence = ?,
-                email_verification_status = ?,
-                domain_pattern = ?
-            WHERE id = ?
-            """,
-            (
-                new_email,
-                new_dm,
-                1 if hunter_res.get("mx_valid") else 0,
-                best_conf,
-                best_status,
-                hunter_res.get("pattern") or "",
-                lead_id,
-            ),
-        )
-        conn.commit()
-        conn.close()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                UPDATE leads
+                SET email = ?,
+                    decision_maker = ?,
+                    mx_valid = ?,
+                    email_confidence = ?,
+                    email_verification_status = ?,
+                    domain_pattern = ?
+                WHERE id = ?
+                """,
+                (
+                    new_email,
+                    new_dm,
+                    1 if hunter_res.get("mx_valid") else 0,
+                    best_conf,
+                    best_status,
+                    hunter_res.get("pattern") or "",
+                    lead_id,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
         note = (
             f"Hunter scan ({hunter_res.get('domain')}): {best_conf}% [{best_status}] | "
@@ -493,7 +500,7 @@ class UnifiedCRMEngine:
         website: str = "",
         location: str = "United States",
         decision_maker: str = "",
-        campaign_id: int = 7,
+        campaign_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Apollo/Hunter bridge: verifies contact, saves into DB, and drafts custom Touch 1 immediately."""
         from core.hunter_engine import verify_email
@@ -501,6 +508,7 @@ class UnifiedCRMEngine:
         if not ver.get("mx_valid") or ver.get("status") == "invalid":
             raise ValueError(f"Email failed pre-flight verification ({', '.join(ver.get('signals') or ['Invalid MX/mailbox'])})")
 
+        cid = resolve_campaign_id(campaign_id)
         lead_data = {
             "company_name": company_name.strip(),
             "email": email.strip().lower(),
@@ -512,7 +520,7 @@ class UnifiedCRMEngine:
             "email_confidence": ver.get("confidence", 0),
             "email_verification_status": ver.get("status", ""),
         }
-        lead_id = save_lead(campaign_id, lead_data)
+        lead_id = save_lead(cid, lead_data)
 
         from core.clean_copywriter import generate_dynamic_touch1
         city = lead_data["location"].split(",")[0].strip()

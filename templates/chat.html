@@ -23,25 +23,16 @@
     <header class="border-b border-slate-800/80 bg-slate-900/70 backdrop-blur-md shrink-0">
         <div class="max-w-7xl mx-auto px-5 h-14 flex items-center justify-between">
             <div class="flex items-center space-x-3">
-                <div class="h-8 w-8 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-white shadow-lg shadow-blue-500/20">
+                <a href="/" class="h-8 w-8 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-white shadow-lg shadow-blue-500/20 hover:scale-105 transition">
                     ⚡
-                    <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>
+                </a>
                 <div class="flex items-center gap-2">
                     <span class="font-extrabold text-sm tracking-tight text-white">OutboundOS</span>
                     <span class="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30">Targeting Chat</span>
-                    <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>
-                <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
+                </div>
             </div>
 
-            <div class="flex items-center space-x-2 text-xs">
+            <div class="flex items-center space-x-2 text-xs flex-wrap">
                 <button id="llmBtn" onclick="openModal('llmModal')" class="px-3 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 transition font-semibold flex items-center gap-1.5">
                     <span>🧠</span> <span id="llmBtnLabel">API Key</span>
                 </button>
@@ -51,15 +42,15 @@
                 <button onclick="resetChat()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition font-semibold">
                     + New Chat
                 </button>
-                <a href="/" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition font-medium hidden sm:inline-block">
+                <a href="/crm" class="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 transition font-semibold">
+                    CRM &amp; Hunter
+                </a>
+                <a href="/" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition font-medium">
                     Dashboard
                 </a>
-                <a href="/followups" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition font-medium hidden sm:inline-block">
+                <a href="/followups" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-slate-800 transition font-medium">
                     Follow-ups
                 </a>
-                <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
             </div>
         </div>
     </header>
@@ -72,9 +63,6 @@
             <!-- Messages Area -->
             <div id="messagesContainer" class="flex-1 overflow-y-auto chat-scroll px-4 sm:px-8 py-6 space-y-5">
                 <!-- Populated dynamically -->
-                <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
             </div>
 
             <!-- Quick Starter Chips (shown before user sends first message) -->
@@ -115,9 +103,6 @@
                 <p class="text-[11px] text-slate-500 text-center mt-2">
                     Keep talking until the target profile is exact. When ready, confirm in plain English (e.g. <em>"looks good, start targeting"</em>).
                 </p>
-                <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
             </div>
         </main>
 
@@ -129,68 +114,38 @@
                     <span id="blueprintStatusBadge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
                         Drafting
                     </span>
-                    <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>
+                </div>
 
                 <div class="space-y-3 text-xs">
                     <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
                         <div class="text-slate-500 font-semibold mb-1">Target ICP</div>
                         <div id="bpIcp" class="text-slate-200 font-medium">Not locked in yet</div>
-                        <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>
+                    </div>
                     <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
                         <div class="text-slate-500 font-semibold mb-1">Decision Maker</div>
                         <div id="bpDecisionMaker" class="text-slate-200 font-medium">Not locked in yet</div>
-                        <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>
+                    </div>
                     <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
                         <div class="text-slate-500 font-semibold mb-1">Location</div>
                         <div id="bpLocation" class="text-slate-200 font-medium">Not locked in yet</div>
-                        <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>
+                    </div>
                     <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800">
                         <div class="text-slate-500 font-semibold mb-1">Offer / Angle</div>
                         <div id="bpOffer" class="text-slate-200 font-medium">Not locked in yet</div>
-                        <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>
-                    <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>
+                    </div>
+                </div>
 
                 <div id="launchBanner" class="hidden p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200 space-y-1.5">
                     <div class="font-bold text-emerald-300 flex items-center gap-1.5">
                         <span>🚀</span> Campaign Live
-                        <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>
+                    </div>
                     <p id="launchDetails" class="text-emerald-200/90 leading-relaxed"></p>
                     <a href="/" class="inline-block mt-1 text-emerald-300 underline font-semibold">View on Dashboard →</a>
-                    <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>
-                <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
+                </div>
             </div>
 
             <div class="text-[11px] text-slate-500 border-t border-slate-800/80 pt-3">
                 Terminal alternative: run <code class="mono text-slate-300">python chat.py</code> anytime.
-                <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
             </div>
         </aside>
     </div>
@@ -200,10 +155,12 @@
         let isBusy = false;
 
         function escapeHtml(str) {
-            return str
+            return String(str ?? '')
                 .replace(/&/g, "&amp;")
                 .replace(/</g, "&lt;")
-                .replace(/>/g, "&gt;");
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
         }
 
         function formatMessage(text) {
@@ -246,10 +203,7 @@
                     <span class="w-1.5 h-1.5 rounded-full bg-blue-400 dot-1"></span>
                     <span class="w-1.5 h-1.5 rounded-full bg-blue-400 dot-2"></span>
                     <span class="w-1.5 h-1.5 rounded-full bg-blue-400 dot-3"></span>
-                    <button onclick="useStarter('How much warmup can 2 accounts do vs 28-day and 14-day limits?')" class="text-xs px-3 py-1.5 rounded-full bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-indigo-300 transition">
-                    "How much warmup can 2 accounts do?"
-                </button>
-            </div>`;
+                </div>`;
             container.appendChild(el);
             container.scrollTop = container.scrollHeight;
         }
@@ -286,12 +240,17 @@
             document.getElementById('messagesContainer').innerHTML = '';
             document.getElementById('starterChips').classList.remove('hidden');
             document.getElementById('launchBanner').classList.add('hidden');
-            const res = await fetch('/api/chat/session', { method: 'POST' });
-            const data = await res.json();
-            sessionId = data.session_id;
-            updateBlueprint(data.draft_plan, false, null);
-            if (data.messages && data.messages.length) {
-                data.messages.forEach(m => appendMessage(m.role, m.content));
+            try {
+                const res = await fetch('/api/chat/session', { method: 'POST' });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const data = await res.json();
+                sessionId = data.session_id;
+                updateBlueprint(data.draft_plan, false, null);
+                if (data.messages && data.messages.length) {
+                    data.messages.forEach(m => appendMessage(m.role, m.content));
+                }
+            } catch (err) {
+                appendMessage('assistant', 'Could not initialize targeting session cleanly — please reload.');
             }
         }
 
@@ -331,14 +290,18 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ session_id: sessionId, message: text })
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
                 removeTyping();
+                if (!res.ok) {
+                    appendMessage('assistant', data.detail || data.error || `Request failed (HTTP ${res.status})`);
+                    return;
+                }
                 sessionId = data.session_id || sessionId;
-                appendMessage('assistant', data.reply);
+                appendMessage('assistant', data.reply || 'Done.');
                 updateBlueprint(data.draft_plan, data.launched, data.campaign_id);
             } catch (err) {
                 removeTyping();
-                appendMessage('assistant', 'Connection hiccup — make sure the OutboundOS server is running on port 8000.');
+                appendMessage('assistant', 'Connection hiccup — make sure the OutboundOS server is running.');
             } finally {
                 isBusy = false;
                 document.getElementById('sendBtn').disabled = false;
@@ -461,14 +424,21 @@
                     fetch('/api/setup/llm'),
                     fetch('/api/accounts/warmup-math')
                 ]);
+                if (!llmRes.ok || !mathRes.ok) return;
                 const llmData = await llmRes.json();
                 const mathData = await mathRes.json();
-                const prov = llmData.active_provider || 'groq';
-                const pInfo = (llmData.providers || {})[prov] || {};
+                const prov = llmData.active_provider || 'auto';
+                const allProvs = llmData.providers || {};
+                const configuredList = Object.entries(allProvs).filter(([, info]) => info && info.configured);
+                const pInfo = allProvs[prov] || (configuredList[0] ? configuredList[0][1] : {});
+                const activeName = prov === 'auto'
+                    ? (configuredList[0] ? `AUTO (${configuredList[0][0].toUpperCase()})` : 'AUTO')
+                    : prov.toUpperCase();
                 document.getElementById('llmProviderSelect').value = prov;
                 document.getElementById('llmCalLinkInput').value = llmData.cal_link || '';
-                document.getElementById('llmKeyStatus').textContent = pInfo.configured ? `(${pInfo.masked})` : '(Not Set)';
-                document.getElementById('llmBtnLabel').textContent = pInfo.configured ? `${prov.toUpperCase()} • Ready` : 'Setup API Key';
+                document.getElementById('llmKeyStatus').textContent = pInfo.configured ? `(${pInfo.masked || 'Configured'})` : '(Not Set)';
+                document.getElementById('llmBtnLabel').textContent = pInfo.configured ? `${activeName} • Ready` : 'Setup API Key';
+                document.getElementById('amfStatus').textContent = llmData.anymailfinder_configured ? `(Configured: ${llmData.anymailfinder_masked || 'Set'})` : '(Optional fallback for catch-all domains)';
                 document.getElementById('domainsBtnLabel').textContent = `Domains (${mathData.account_count || 0})`;
             } catch (e) {}
         }
@@ -478,10 +448,11 @@
             document.getElementById('domImportResult').classList.add('hidden');
             try {
                 const res = await fetch('/api/accounts/warmup-math');
+                if (!res.ok) return;
                 const m = await res.json();
                 document.getElementById('poolWarmupMathBox').innerHTML =
-                    `<strong>Current Pool (${m.account_count} inboxes):</strong> ${m.note}<br>` +
-                    `<strong>Graduated Max Output:</strong> ${m.graduated_cold_min_per_day}–${m.graduated_cold_max_per_day} cold emails/day (at 30–35/inbox).`;
+                    `<strong>Current Pool (${escapeHtml(m.account_count)} inboxes):</strong> ${escapeHtml(m.note)}<br>` +
+                    `<strong>Graduated Max Output:</strong> ${escapeHtml(m.graduated_cold_min_per_day)}–${escapeHtml(m.graduated_cold_max_per_day)} cold emails/day (at 30–35/inbox).`;
             } catch (e) {}
         }
 
@@ -498,39 +469,54 @@
             const api_key = document.getElementById('llmApiKeyInput').value;
             const cal_link = document.getElementById('llmCalLinkInput').value;
             const anymailfinder_api_key = document.getElementById('llmAmfKeyInput').value;
-            const res = await fetch('/api/setup/llm', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ provider, api_key, cal_link, anymailfinder_api_key })
-            });
-            if (res.ok) {
+            try {
+                const res = await fetch('/api/setup/llm', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ provider, api_key, cal_link, anymailfinder_api_key })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    alert(d.detail || d.error || `Failed saving settings (HTTP ${res.status})`);
+                    return;
+                }
                 document.getElementById('llmApiKeyInput').value = '';
                 document.getElementById('llmAmfKeyInput').value = '';
                 await refreshHeaderStatus();
                 closeModal('llmModal');
+            } catch (err) {
+                alert('Network error saving settings.');
             }
         }
 
         async function submitBulkDomains() {
             const raw_text = document.getElementById('domAccountsText').value;
             const provider = document.getElementById('domProvider').value;
-            const warmup_days = parseInt(document.getElementById('domWarmup').value, 10);
-            const max_daily_limit = parseInt(document.getElementById('domMaxLimit').value, 10);
-            const res = await fetch('/api/accounts/bulk-import', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ raw_text, provider, warmup_days, max_daily_limit })
-            });
-            const data = await res.json();
+            const warmup_days = parseInt(document.getElementById('domWarmup').value, 10) || 28;
+            const max_daily_limit = parseInt(document.getElementById('domMaxLimit').value, 10) || 35;
             const box = document.getElementById('domImportResult');
-            box.classList.remove('hidden');
-            if (data.success) {
-                const m = data.warmup_math || {};
-                box.innerHTML = `✅ Connected <strong>${data.added}</strong> account(s) (Skipped: ${data.skipped}). Pool now has <strong>${m.account_count}</strong> inboxes (~${m.p2p_warmup_per_inbox_per_day} P2P warmup/inbox/day, graduating to ${m.graduated_cold_min_per_day}–${m.graduated_cold_max_per_day} cold emails/day).`;
-                document.getElementById('domAccountsText').value = '';
-                await refreshHeaderStatus();
-            } else {
-                box.textContent = data.error || 'Import failed.';
+            try {
+                const res = await fetch('/api/accounts/bulk-import', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ raw_text, provider, warmup_days, max_daily_limit })
+                });
+                const data = await res.json().catch(() => ({}));
+                box.classList.remove('hidden');
+                if (res.ok && data.success) {
+                    const m = data.warmup_math || {};
+                    box.className = 'p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200';
+                    box.innerHTML = `✅ Connected <strong>${escapeHtml(data.added)}</strong> account(s) (Skipped: ${escapeHtml(data.skipped)}). Pool now has <strong>${escapeHtml(m.account_count)}</strong> inboxes (~${escapeHtml(m.p2p_warmup_per_inbox_per_day)} P2P warmup/inbox/day, graduating to ${escapeHtml(m.graduated_cold_min_per_day)}–${escapeHtml(m.graduated_cold_max_per_day)} cold emails/day).`;
+                    document.getElementById('domAccountsText').value = '';
+                    await refreshHeaderStatus();
+                } else {
+                    box.className = 'p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300';
+                    box.textContent = data.detail || data.error || 'Import failed.';
+                }
+            } catch (err) {
+                box.classList.remove('hidden');
+                box.className = 'p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300';
+                box.textContent = 'Network error importing accounts.';
             }
         }
 

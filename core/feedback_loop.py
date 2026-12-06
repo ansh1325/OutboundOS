@@ -17,41 +17,42 @@ class SecondBrainOS:
     def calculate_funnel_metrics(self, campaign_id: Optional[int] = None) -> Dict[str, Any]:
         """Calculates systematic outbound unit economics."""
         conn = get_connection()
-        cursor = conn.cursor()
+        try:
+            cursor = conn.cursor()
 
-        # 1. Total emails sent (excluding peer warmup)
-        camp_filter = "AND l.campaign_id = ?" if campaign_id else ""
-        params = (campaign_id,) if campaign_id else ()
+            # 1. Total emails sent (excluding peer warmup)
+            camp_filter = "AND l.campaign_id = ?" if campaign_id else ""
+            params = (campaign_id,) if campaign_id else ()
 
-        cursor.execute(f"""
-        SELECT COUNT(o.id) as total_sent,
-               SUM(CASE WHEN o.sequence_step = 1 THEN 1 ELSE 0 END) as step_1_sent,
-               SUM(CASE WHEN o.sequence_step = 2 THEN 1 ELSE 0 END) as step_2_sent,
-               SUM(CASE WHEN o.sequence_step >= 3 THEN 1 ELSE 0 END) as followups_sent
-        FROM outreach o
-        JOIN leads l ON o.lead_id = l.id
-        WHERE o.status = 'sent' AND o.is_warmup = 0 {camp_filter}
-        """, params)
-        sent_row = cursor.fetchone()
-        total_sent = int(sent_row["total_sent"] or 0) if sent_row else 0
-        step_1_sent = int(sent_row["step_1_sent"] or 0) if sent_row else 0
-        step_2_sent = int(sent_row["step_2_sent"] or 0) if sent_row else 0
-        followups_sent = int(sent_row["followups_sent"] or 0) if sent_row else 0
+            cursor.execute(f"""
+            SELECT COUNT(o.id) as total_sent,
+                   SUM(CASE WHEN o.sequence_step = 1 THEN 1 ELSE 0 END) as step_1_sent,
+                   SUM(CASE WHEN o.sequence_step = 2 THEN 1 ELSE 0 END) as step_2_sent,
+                   SUM(CASE WHEN o.sequence_step >= 3 THEN 1 ELSE 0 END) as followups_sent
+            FROM outreach o
+            JOIN leads l ON o.lead_id = l.id
+            WHERE o.status = 'sent' AND o.is_warmup = 0 {camp_filter}
+            """, params)
+            sent_row = cursor.fetchone()
+            total_sent = int(sent_row["total_sent"] or 0) if sent_row else 0
+            step_1_sent = int(sent_row["step_1_sent"] or 0) if sent_row else 0
+            step_2_sent = int(sent_row["step_2_sent"] or 0) if sent_row else 0
+            followups_sent = int(sent_row["followups_sent"] or 0) if sent_row else 0
 
-        # 2. Total replies & positive replies
-        cursor.execute(f"""
-        SELECT COUNT(l.id) as total_replies,
-               SUM(CASE WHEN lower(l.status) IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress') THEN 1 ELSE 0 END) as positive_replies,
-               SUM(CASE WHEN lower(l.status) IN ('meeting_booked', 'call_booked') THEN 1 ELSE 0 END) as bookings
-        FROM leads l
-        WHERE l.status IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'not_interested') {camp_filter.replace('AND l.campaign_id', 'AND campaign_id')}
-        """, params)
-        rep_row = cursor.fetchone()
-        total_replies = int(rep_row["total_replies"] or 0) if rep_row else 0
-        positive_replies = int(rep_row["positive_replies"] or 0) if rep_row else 0
-        bookings = int(rep_row["bookings"] or 0) if rep_row else 0
-
-        conn.close()
+            # 2. Total replies & positive replies (includes 'won' so converted deals never drop out of metrics)
+            cursor.execute(f"""
+            SELECT COUNT(l.id) as total_replies,
+                   SUM(CASE WHEN lower(l.status) IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won') THEN 1 ELSE 0 END) as positive_replies,
+                   SUM(CASE WHEN lower(l.status) IN ('meeting_booked', 'call_booked', 'won') THEN 1 ELSE 0 END) as bookings
+            FROM leads l
+            WHERE l.status IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won', 'not_interested') {camp_filter.replace('AND l.campaign_id', 'AND campaign_id')}
+            """, params)
+            rep_row = cursor.fetchone()
+            total_replies = int(rep_row["total_replies"] or 0) if rep_row else 0
+            positive_replies = int(rep_row["positive_replies"] or 0) if rep_row else 0
+            bookings = int(rep_row["bookings"] or 0) if rep_row else 0
+        finally:
+            conn.close()
 
         # 3. Compute Unit Ratios (Like the reel: "For every X emails -> 1 positive reply, for every Y emails -> 1 booking")
         emails_per_positive_reply = round(total_sent / positive_replies, 1) if positive_replies > 0 else 0

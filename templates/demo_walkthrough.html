@@ -60,11 +60,12 @@
             </div>
         </div>
 
-        <div class="flex items-center gap-2 text-xs font-semibold">
+        <div class="flex flex-wrap items-center gap-2 text-xs font-semibold">
             <span id="pill-1" class="step-pill px-3 py-1 rounded-full bg-blue-600/25 text-blue-300 border border-blue-500/40">1. Missed Call &rarr; 15s SMS</span>
             <span id="pill-2" class="step-pill px-3 py-1 rounded-full bg-slate-900 text-slate-400 border border-slate-800">2. 1-Tap Photo Intake</span>
             <span id="pill-3" class="step-pill px-3 py-1 rounded-full bg-slate-900 text-slate-400 border border-slate-800">3. Crew Alerted</span>
-            <a id="downloadVideoBtn" href="/demo-video" class="ml-2 px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 hidden">Download .webm</a>
+            <button type="button" onclick="replayDemo()" class="ml-1 px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">↻ Replay</button>
+            <a id="downloadVideoBtn" href="/demo-video" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 hidden">Download .webm</a>
         </div>
     </header>
 
@@ -232,12 +233,15 @@
         const customCompany = (params.get('company') || '').trim();
         const customCity = (params.get('city') || '').trim();
         const customSlug = (params.get('slug') || '').trim();
+        const cleanSlug = customSlug || customCompany.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'preview';
+        const areaShort = (customCity || 'Local Area').split(',')[0].trim();
+        const intakeSrc = customCompany
+            ? `/intake/${encodeURIComponent(cleanSlug)}?phone=${encodeURIComponent('(832) 555-0148')}&company=${encodeURIComponent(customCompany)}&city=${encodeURIComponent(customCity || areaShort)}`
+            : '/intake/apex-restoration?phone=%28832%29+555-0148';
 
         if (customCompany) {
-            const cleanSlug = customSlug || customCompany.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'preview';
             const cleanHost = customCompany.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 22) || 'yourteam';
             const initials = customCompany.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('') || 'RR';
-            const areaShort = (customCity || 'Local Area').split(',')[0].trim();
 
             document.title = `${customCompany} — Custom 24/7 Missed-Call Demo`;
             const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
@@ -251,14 +255,32 @@
 
             const iframeEl = document.getElementById('liveIntakeFrame');
             if (iframeEl) {
-                iframeEl.src = `/intake/${encodeURIComponent(cleanSlug)}?phone=${encodeURIComponent('(832) 555-0148')}&company=${encodeURIComponent(customCompany)}&city=${encodeURIComponent(customCity || areaShort)}`;
+                iframeEl.src = intakeSrc;
             }
         }
 
         if (!isRecord) {
-            fetch('/demo-video', { method: 'HEAD' }).then(r => {
-                if (r.ok) document.getElementById('downloadVideoBtn').classList.remove('hidden');
+            const dlBtn = document.getElementById('downloadVideoBtn');
+            const customVideoUrl = `/custom-demo-video/${encodeURIComponent(cleanSlug)}`;
+            const checkGeneric = () => fetch('/demo-video', { method: 'HEAD' }).then(r => {
+                if (r.ok && dlBtn) {
+                    dlBtn.href = '/demo-video';
+                    dlBtn.classList.remove('hidden');
+                }
             }).catch(() => {});
+
+            if (customCompany) {
+                fetch(customVideoUrl, { method: 'HEAD' }).then(r => {
+                    if (r.ok && dlBtn) {
+                        dlBtn.href = customVideoUrl;
+                        dlBtn.classList.remove('hidden');
+                    } else {
+                        checkGeneric();
+                    }
+                }).catch(checkGeneric);
+            } else {
+                checkGeneric();
+            }
         }
 
         function setStep(activeStep) {
@@ -308,8 +330,44 @@
             } catch (e) {}
         });
 
+        window.replayDemo = function () {
+            if (window._tapTimer) clearTimeout(window._tapTimer);
+            const smsView = document.getElementById('smsView');
+            const intakeView = document.getElementById('intakeView');
+            if (smsView) smsView.classList.remove('opacity-0', 'pointer-events-none');
+            if (intakeView) intakeView.classList.add('opacity-0', 'pointer-events-none');
+
+            const standby = document.getElementById('contractorStandby');
+            const alertPane = document.getElementById('contractorAlert');
+            if (standby) standby.classList.remove('opacity-0', 'pointer-events-none');
+            if (alertPane) alertPane.classList.add('opacity-0', 'pointer-events-none');
+
+            const relayTitle = document.getElementById('relayTitle');
+            const relaySub = document.getElementById('relaySub');
+            const relayBadge = document.getElementById('relayBadge');
+            const relayArrow = document.getElementById('relayArrow');
+            if (relayTitle) {
+                relayTitle.textContent = '15s Auto-SMS';
+                relayTitle.className = 'text-[11px] font-bold uppercase tracking-wider text-amber-300';
+            }
+            if (relaySub) relaySub.textContent = 'Waiting for caller...';
+            if (relayBadge) relayBadge.className = 'px-3.5 py-2 rounded-2xl bg-slate-900 border border-slate-700 text-center transition-all duration-500 min-w-[140px]';
+            if (relayArrow) relayArrow.className = 'text-xl font-black text-slate-600 transition-colors duration-500';
+
+            const tap = document.getElementById('tapIndicator');
+            if (tap) tap.classList.add('hidden');
+            const iframeEl = document.getElementById('liveIntakeFrame');
+            if (iframeEl) iframeEl.src = intakeSrc;
+
+            setStep(1);
+            window._tapTimer = setTimeout(() => {
+                const t = document.getElementById('tapIndicator');
+                if (t) t.classList.remove('hidden');
+            }, 2200);
+        };
+
         // Show subtle tap ring after 2.2s to draw the eye to the SMS link
-        setTimeout(() => {
+        window._tapTimer = setTimeout(() => {
             const tap = document.getElementById('tapIndicator');
             if (tap) tap.classList.remove('hidden');
         }, 2200);

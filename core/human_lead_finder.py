@@ -44,7 +44,7 @@ def _deobfuscate_emails(raw_text: str) -> str:
 
 
 def _root_domain(host: str) -> str:
-    h = (host or "").lower().strip().lstrip("www.")
+    h = (host or "").lower().strip().removeprefix("www.")
     parts = [p for p in h.split(".") if p]
     return ".".join(parts[-2:]) if len(parts) >= 2 else h
 
@@ -212,7 +212,7 @@ async def extract_verified_human_lead(company_name: str, website: str) -> Option
     if not cleaned_website.startswith("http"):
         cleaned_website = "https://" + cleaned_website
 
-    site_host = (urlparse(cleaned_website).netloc or "").lower().lstrip("www.")
+    site_host = (urlparse(cleaned_website).netloc or "").lower().removeprefix("www.")
 
     # 1. Crawl homepage (+ contact/about if needed) and extract candidate emails cleanly
     crawl_data = await crawl_website(cleaned_website)
@@ -275,8 +275,9 @@ async def extract_verified_human_lead(company_name: str, website: str) -> Option
     if not chosen_email:
         return None
 
-    # 4. Live DNS MX + RFC 7505 Null MX + SMTP probe
-    mx_check = verify_domain_mx(chosen_email)
+    # 4. Live DNS MX + RFC 7505 Null MX + SMTP probe (executed off event loop)
+    loop = asyncio.get_running_loop()
+    mx_check = await loop.run_in_executor(None, verify_domain_mx, chosen_email)
 
     return {
         "company_name": company_name,

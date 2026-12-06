@@ -28,13 +28,14 @@
                 </div>
             </div>
 
-            <div class="flex items-center gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
                 <button onclick="switchTab('close')" id="tab-close" class="tab-btn tab-active px-3 py-1.5 rounded-xl border border-slate-700 font-semibold transition">💬 Close Hub</button>
                 <button onclick="switchTab('pipedrive')" id="tab-pipedrive" class="tab-btn px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold transition">📊 Pipedrive Board</button>
                 <button onclick="switchTab('hunter')" id="tab-hunter" class="tab-btn px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold transition">🦊 Hunter Finder</button>
                 <button onclick="switchTab('apollo')" id="tab-apollo" class="tab-btn px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold transition">🚀 Apollo Analytics</button>
                 <span class="mx-1 text-slate-700">|</span>
                 <a href="/" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Dashboard</a>
+                <a href="/chat" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Targeting Chat</a>
                 <a href="/followups" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Cadence</a>
             </div>
         </div>
@@ -115,8 +116,8 @@
                     <p class="text-xs text-slate-400">Live crawl across homepage, contact, about &amp; team pages + Cloudflare XOR decoding + MX/SPF/DMARC/SMTP verification.</p>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input id="hunterDomainInput" type="text" placeholder="e.g. bestwaterrestorations.com" class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
-                    <input id="hunterNameInput" type="text" placeholder="Owner name (optional)" class="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
+                    <input id="hunterDomainInput" type="text" placeholder="e.g. bestwaterrestorations.com" onkeydown="if(event.key==='Enter') runHunterDomainSearch()" class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
+                    <input id="hunterNameInput" type="text" placeholder="Owner name (optional)" onkeydown="if(event.key==='Enter') runHunterDomainSearch()" class="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
                 </div>
                 <div class="flex items-center gap-3">
                     <button onclick="runHunterDomainSearch()" id="hunterSearchBtn" class="px-5 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-xs font-bold text-white">Find Emails &amp; Verify</button>
@@ -131,8 +132,8 @@
                     <p class="text-xs text-slate-400">Checks Null MX, SPF, DMARC, role filters, and live SMTP RCPT handshake when port 25 is reachable.</p>
                 </div>
                 <div class="flex gap-2">
-                    <input id="verifyEmailInput" type="email" placeholder="owner@company.com" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
-                    <button onclick="runSingleVerify()" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">Verify</button>
+                    <input id="verifyEmailInput" type="email" placeholder="owner@company.com" onkeydown="if(event.key==='Enter') runSingleVerify()" class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
+                    <button id="singleVerifyBtn" onclick="runSingleVerify()" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">Verify</button>
                 </div>
                 <div id="verifyEmailResult" class="text-xs space-y-2"></div>
             </div>
@@ -167,7 +168,15 @@
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
                 .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;');
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function _safeHttpUrl(raw) {
+            const s = String(raw || '').trim();
+            if (!s) return '';
+            if (/^(javascript|data|vbscript):/i.test(s)) return '';
+            return /^https?:\/\//i.test(s) ? s : 'https://' + s;
         }
 
         function confBadge(conf, status) {
@@ -201,133 +210,143 @@
         }
 
         async function loadProspects() {
-            const q = document.getElementById('searchQ').value;
-            const tier = document.getElementById('tierFilter').value;
-            const res = await fetch(`/api/crm/prospects?smart_view=${encodeURIComponent(currentSmartView)}&q=${encodeURIComponent(q)}&tier=${encodeURIComponent(tier)}&limit=80`);
-            const data = await res.json();
-            const c = data.counts || {};
-            document.getElementById('cnt-hot').textContent = c.hot_attention || 0;
-            document.getElementById('cnt-demo').textContent = c.demo_ready || 0;
-            document.getElementById('cnt-queue').textContent = c.verified_queue || 0;
-            document.getElementById('cnt-seq').textContent = c.in_sequence || 0;
-            document.getElementById('cnt-bounce').textContent = c.bounced_rescue || 0;
-            document.getElementById('cnt-all').textContent = c.total_all || 0;
-
             const listEl = document.getElementById('prospectsList');
-            const rows = data.prospects || [];
-            if (!rows.length) {
-                listEl.innerHTML = '<div class="text-xs text-slate-500 p-6 text-center">No matching prospects in this Smart View.</div>';
-                return;
-            }
-            listEl.innerHTML = rows.map(r => `
-                <div onclick="openLeadDrawer(${r.id})" class="cursor-pointer p-3 rounded-xl border transition ${selectedLeadId === r.id ? 'bg-blue-950/40 border-blue-500/60' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'}">
-                    <div class="flex items-start justify-between gap-2">
-                        <div>
-                            <div class="font-bold text-sm text-white">${esc(r.company_name)} <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 ml-1">Tier ${esc(r.tier)}</span></div>
-                            <div class="text-xs text-slate-400 mono">${esc(r.email || 'No email')}</div>
+            try {
+                const q = document.getElementById('searchQ').value;
+                const tier = document.getElementById('tierFilter').value;
+                const res = await fetch(`/api/crm/prospects?smart_view=${encodeURIComponent(currentSmartView)}&q=${encodeURIComponent(q)}&tier=${encodeURIComponent(tier)}&limit=80`);
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || `Failed loading prospects (${res.status})`);
+                const c = data.counts || {};
+                document.getElementById('cnt-hot').textContent = c.hot_attention || 0;
+                document.getElementById('cnt-demo').textContent = c.demo_ready || 0;
+                document.getElementById('cnt-queue').textContent = c.verified_queue || 0;
+                document.getElementById('cnt-seq').textContent = c.in_sequence || 0;
+                document.getElementById('cnt-bounce').textContent = c.bounced_rescue || 0;
+                document.getElementById('cnt-all').textContent = c.total_all || 0;
+
+                const rows = data.prospects || [];
+                if (!rows.length) {
+                    listEl.innerHTML = '<div class="text-xs text-slate-500 p-6 text-center">No matching prospects in this Smart View.</div>';
+                    return;
+                }
+                listEl.innerHTML = rows.map(r => `
+                    <div onclick="openLeadDrawer(${Number(r.id)})" class="cursor-pointer p-3 rounded-xl border transition ${selectedLeadId === r.id ? 'bg-blue-950/40 border-blue-500/60' : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'}">
+                        <div class="flex items-start justify-between gap-2">
+                            <div>
+                                <div class="font-bold text-sm text-white">${esc(r.company_name)} <span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 ml-1">Tier ${esc(r.tier)}</span></div>
+                                <div class="text-xs text-slate-400 mono">${esc(r.email || 'No email')}</div>
+                            </div>
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">${esc(r.stage_label)}</span>
                         </div>
-                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">${esc(r.stage_label)}</span>
+                        <div class="mt-2 flex flex-wrap items-center gap-2">
+                            ${confBadge(r.email_confidence, r.email_verification_status)}
+                            <span class="text-[10px] text-slate-400">${esc(r.decision_maker || 'Owner')} • ${esc(r.location || 'USA')}</span>
+                            ${r.reply_count > 0 ? `<span class="text-[10px] text-emerald-400 font-bold">💬 ${Number(r.reply_count)} reply</span>` : ''}
+                        </div>
                     </div>
-                    <div class="mt-2 flex flex-wrap items-center gap-2">
-                        ${confBadge(r.email_confidence, r.email_verification_status)}
-                        <span class="text-[10px] text-slate-400">${esc(r.decision_maker || 'Owner')} • ${esc(r.location || 'USA')}</span>
-                        ${r.reply_count > 0 ? `<span class="text-[10px] text-emerald-400 font-bold">💬 ${r.reply_count} reply</span>` : ''}
-                    </div>
-                </div>
-            `).join('');
+                `).join('');
+            } catch (err) {
+                listEl.innerHTML = `<div class="text-xs text-rose-400 p-6 text-center">${esc(err.message)}</div>`;
+            }
         }
 
         async function openLeadDrawer(leadId) {
             selectedLeadId = leadId;
             loadProspects();
-            const res = await fetch(`/api/crm/lead/${leadId}`);
-            const data = await res.json();
-            if (!data.success) return;
-            const l = data.lead;
             const drawer = document.getElementById('leadDrawer');
+            try {
+                const res = await fetch(`/api/crm/lead/${leadId}`);
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) throw new Error(data.detail || `Failed loading lead (${res.status})`);
+                const l = data.lead;
+                const safeSite = _safeHttpUrl(l.website);
 
-            const timelineHtml = (data.timeline || []).map(o => `
-                <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
-                    <div class="flex items-center justify-between text-[11px]">
-                        <span class="font-bold ${o.status === 'replied' ? 'text-emerald-400' : 'text-blue-400'}">
-                            ${o.sequence_step === 99 ? '💬 Thread / Reply' : `Touch ${o.sequence_step}`} • ${esc(o.status)}
-                        </span>
-                        <span class="text-slate-500 mono">${esc(o.sent_at || o.created_at || '')}</span>
+                const timelineHtml = (data.timeline || []).map(o => `
+                    <div class="p-3 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1">
+                        <div class="flex items-center justify-between text-[11px]">
+                            <span class="font-bold ${o.status === 'replied' ? 'text-emerald-400' : 'text-blue-400'}">
+                                ${o.sequence_step === 99 ? '💬 Thread / Reply' : `Touch ${Number(o.sequence_step)}`} • ${esc(o.status)}
+                            </span>
+                            <span class="text-slate-500 mono">${esc(o.sent_at || o.created_at || '')}</span>
+                        </div>
+                        ${o.subject ? `<div class="text-xs font-semibold text-white">Subj: ${esc(o.subject)}</div>` : ''}
+                        ${o.reply_snippet ? `<div class="p-2 rounded bg-emerald-950/40 border border-emerald-500/20 text-xs text-emerald-200"><strong>Prospect Said:</strong> ${esc(o.reply_snippet)}</div>` : ''}
+                        <div class="text-xs text-slate-300 whitespace-pre-wrap">${esc(o.body)}</div>
+                        ${o.action_taken && o.action_taken !== 'NONE' ? `<div class="text-[10px] text-amber-300">Actions: ${esc(o.action_taken)}</div>` : ''}
                     </div>
-                    ${o.subject ? `<div class="text-xs font-semibold text-white">Subj: ${esc(o.subject)}</div>` : ''}
-                    ${o.reply_snippet ? `<div class="p-2 rounded bg-emerald-950/40 border border-emerald-500/20 text-xs text-emerald-200"><strong>Prospect Said:</strong> ${esc(o.reply_snippet)}</div>` : ''}
-                    <div class="text-xs text-slate-300 whitespace-pre-wrap">${esc(o.body)}</div>
-                    ${o.action_taken && o.action_taken !== 'NONE' ? `<div class="text-[10px] text-amber-300">Actions: ${esc(o.action_taken)}</div>` : ''}
-                </div>
-            `).join('') || '<div class="text-xs text-slate-500">No outreach logged yet.</div>';
+                `).join('') || '<div class="text-xs text-slate-500">No outreach logged yet.</div>';
 
-            const actHtml = (data.activity_log || []).slice().reverse().map(a => `
-                <div class="text-[11px] text-slate-300 border-l-2 border-blue-500/50 pl-2.5 py-0.5">
-                    <span class="text-slate-500 mono">${esc((a.ts || '').slice(0, 16))}</span> [${esc(a.type)}] ${esc(a.text)}
-                </div>
-            `).join('') || '<div class="text-[11px] text-slate-500">No manual notes or Hunter scans logged yet.</div>';
+                const actHtml = (data.activity_log || []).slice().reverse().map(a => `
+                    <div class="text-[11px] text-slate-300 border-l-2 border-blue-500/50 pl-2.5 py-0.5">
+                        <span class="text-slate-500 mono">${esc((a.ts || '').slice(0, 16))}</span> [${esc(a.type)}] ${esc(a.text)}
+                    </div>
+                `).join('') || '<div class="text-[11px] text-slate-500">No manual notes or Hunter scans logged yet.</div>';
 
-            drawer.innerHTML = `
-                <div class="space-y-4">
-                    <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3">
-                        <div>
-                            <h3 class="text-lg font-extrabold text-white">${esc(l.company_name)}</h3>
-                            <div class="text-xs text-slate-400">${esc(l.decision_maker || 'Owner')} • <span class="mono text-slate-200">${esc(l.email)}</span> • ${esc(l.location || '')}</div>
-                            <div class="mt-1 flex flex-wrap items-center gap-2">
-                                ${confBadge(l.email_confidence, l.email_verification_status)}
-                                ${l.website ? `<a href="${esc(l.website)}" target="_blank" class="text-[11px] text-blue-400 underline">${esc(l.website)}</a>` : ''}
-                                ${l.site_signal ? `<span class="text-[11px] text-amber-300">Signal: ${esc(l.site_signal)}</span>` : ''}
+                drawer.innerHTML = `
+                    <div class="space-y-4">
+                        <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                            <div>
+                                <h3 class="text-lg font-extrabold text-white">${esc(l.company_name)}</h3>
+                                <div class="text-xs text-slate-400">${esc(l.decision_maker || 'Owner')} • <span class="mono text-slate-200">${esc(l.email)}</span> • ${esc(l.location || '')}</div>
+                                <div class="mt-1 flex flex-wrap items-center gap-2">
+                                    ${confBadge(l.email_confidence, l.email_verification_status)}
+                                    ${safeSite ? `<a href="${esc(safeSite)}" target="_blank" rel="noopener noreferrer" class="text-[11px] text-blue-400 underline">${esc(l.website)}</a>` : ''}
+                                    ${l.site_signal ? `<span class="text-[11px] text-amber-300">Signal: ${esc(l.site_signal)}</span>` : ''}
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <select onchange="moveStage(${Number(l.id)}, this.value)" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white">
+                                    ${['ready_queue','in_sequence','engaged','demo_sent','demo_booked','proposal','won','lost'].map(s => `<option value="${s}" ${data.stage_id===s?'selected':''}>Stage: ${s}</option>`).join('')}
+                                </select>
                             </div>
                         </div>
-                        <div class="flex items-center gap-2">
-                            <select onchange="moveStage(${l.id}, this.value)" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs text-white">
-                                ${['ready_queue','in_sequence','engaged','demo_sent','demo_booked','proposal','won','lost'].map(s => `<option value="${s}" ${data.stage_id===s?'selected':''}>Stage: ${s}</option>`).join('')}
-                            </select>
+
+                        <!-- Close + Hunter + Custom Demo Quick Actions -->
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button onclick="runCustomDemo(${Number(l.id)})" id="demoBtn-${Number(l.id)}" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white">🎬 Generate Custom Demo Video</button>
+                            <a href="${esc(data.custom_demo_screen_url)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-blue-300 border border-slate-700">🖥️ Open Tailored Loom Screen</a>
+                            ${data.custom_demo_video_url ? `<a href="${esc(data.custom_demo_video_url)}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 text-xs font-bold">▶ Play .webm</a>` : ''}
+                            <button onclick="enrichViaHunter(${Number(l.id)})" id="enrichBtn-${Number(l.id)}" class="px-3 py-1.5 rounded-xl bg-orange-600/20 hover:bg-orange-600/30 text-orange-300 border border-orange-500/40 text-xs font-bold">🦊 Hunter Enrich Domain</button>
+                        </div>
+
+                        <div id="demoResult-${Number(l.id)}" class="text-xs text-emerald-300"></div>
+
+                        <!-- 20s Loom Video Script Cue -->
+                        <div class="p-3 rounded-xl bg-slate-900/90 border border-amber-500/25 text-xs space-y-1">
+                            <div class="font-bold text-amber-300">🎥 20-Second Custom Video Loom Script (30-Day Money-Back Guarantee):</div>
+                            <div class="text-slate-300 italic">"${esc(data.video_script)}"</div>
+                        </div>
+
+                        <!-- Thread Timeline -->
+                        <div class="space-y-2 max-h-60 overflow-y-auto pr-1">${timelineHtml}</div>
+
+                        <!-- Manual Note / Next Action -->
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800">
+                            <input id="noteTxt-${Number(l.id)}" type="text" placeholder="Log call/note or next action..." class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white">
+                            <button onclick="addLeadNote(${Number(l.id)})" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold border border-slate-700">+ Save Note</button>
+                        </div>
+                        <div class="space-y-1 max-h-28 overflow-y-auto">${actHtml}</div>
+
+                        <!-- Quick Thread Reply Composer -->
+                        <div class="space-y-2 pt-2 border-t border-slate-800">
+                            <div class="flex items-center justify-between">
+                                <span class="text-xs font-bold text-slate-300">✉️ Send Direct Email in Thread</span>
+                                <button type="button" data-company="${esc(l.company_name)}" onclick="insertPitchStarter(${Number(l.id)}, this.dataset.company)" class="text-[11px] text-blue-400 hover:underline">Insert Custom Demo + 30-Day Guarantee Starter</button>
+                            </div>
+                            <textarea id="replyBox-${Number(l.id)}" rows="3" placeholder="Write personal reply..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white"></textarea>
+                            <div class="flex items-center justify-between">
+                                <label class="flex items-center gap-2 text-xs text-slate-300">
+                                    <input type="checkbox" id="attachDemo-${Number(l.id)}" checked> Attach Custom Company Demo Video (.webm)
+                                </label>
+                                <button id="sendReplyBtn-${Number(l.id)}" onclick="sendManualReply(${Number(l.id)})" class="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">Send Email</button>
+                            </div>
                         </div>
                     </div>
-
-                    <!-- Close + Hunter + Custom Demo Quick Actions -->
-                    <div class="flex flex-wrap items-center gap-2">
-                        <button onclick="runCustomDemo(${l.id})" id="demoBtn-${l.id}" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white">🎬 Generate Custom Demo Video</button>
-                        <a href="${esc(data.custom_demo_screen_url)}" target="_blank" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-blue-300 border border-slate-700">🖥️ Open Tailored Loom Screen</a>
-                        ${data.custom_demo_video_url ? `<a href="${esc(data.custom_demo_video_url)}" target="_blank" class="px-3 py-1.5 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-500/40 text-xs font-bold">▶ Play .webm</a>` : ''}
-                        <button onclick="enrichViaHunter(${l.id})" id="enrichBtn-${l.id}" class="px-3 py-1.5 rounded-xl bg-orange-600/20 hover:bg-orange-600/30 text-orange-300 border border-orange-500/40 text-xs font-bold">🦊 Hunter Enrich Domain</button>
-                    </div>
-
-                    <div id="demoResult-${l.id}" class="text-xs text-emerald-300"></div>
-
-                    <!-- 20s Loom Video Script Cue -->
-                    <div class="p-3 rounded-xl bg-slate-900/90 border border-amber-500/25 text-xs space-y-1">
-                        <div class="font-bold text-amber-300">🎥 20-Second Custom Video Loom Script (30-Day Money-Back Guarantee):</div>
-                        <div class="text-slate-300 italic">"${esc(data.video_script)}"</div>
-                    </div>
-
-                    <!-- Thread Timeline -->
-                    <div class="space-y-2 max-h-60 overflow-y-auto pr-1">${timelineHtml}</div>
-
-                    <!-- Manual Note / Next Action -->
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-800">
-                        <input id="noteTxt-${l.id}" type="text" placeholder="Log call/note or next action..." class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white">
-                        <button onclick="addLeadNote(${l.id})" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold border border-slate-700">+ Save Note</button>
-                    </div>
-                    <div class="space-y-1 max-h-28 overflow-y-auto">${actHtml}</div>
-
-                    <!-- Quick Thread Reply Composer -->
-                    <div class="space-y-2 pt-2 border-t border-slate-800">
-                        <div class="flex items-center justify-between">
-                            <span class="text-xs font-bold text-slate-300">✉️ Send Direct Email in Thread</span>
-                            <button onclick="insertPitchStarter(${l.id}, '${esc(l.company_name)}')" class="text-[11px] text-blue-400 hover:underline">Insert Custom Demo + 30-Day Guarantee Starter</button>
-                        </div>
-                        <textarea id="replyBox-${l.id}" rows="3" placeholder="Write personal reply..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white"></textarea>
-                        <div class="flex items-center justify-between">
-                            <label class="flex items-center gap-2 text-xs text-slate-300">
-                                <input type="checkbox" id="attachDemo-${l.id}" checked> Attach Custom Company Demo Video (.webm)
-                            </label>
-                            <button onclick="sendManualReply(${l.id})" class="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">Send Email</button>
-                        </div>
-                    </div>
-                </div>
-            `;
+                `;
+            } catch (err) {
+                drawer.innerHTML = `<div class="text-xs text-rose-400 text-center my-auto">${esc(err.message)}</div>`;
+            }
         }
 
         function insertPitchStarter(id, co) {
@@ -335,25 +354,37 @@
         }
 
         async function moveStage(leadId, stageId) {
-            await fetch('/api/crm/move-stage', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({lead_id: leadId, stage_id: stageId})
-            });
-            loadProspects();
-            loadPipeline();
-            if (selectedLeadId === leadId) openLeadDrawer(leadId);
+            try {
+                const r = await fetch('/api/crm/move-stage', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({lead_id: leadId, stage_id: stageId})
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok || !d.success) throw new Error(d.detail || `Stage move failed (${r.status})`);
+                loadProspects();
+                loadPipeline();
+                if (selectedLeadId === leadId) openLeadDrawer(leadId);
+            } catch (err) {
+                alert(err.message);
+            }
         }
 
         async function addLeadNote(leadId) {
             const inp = document.getElementById('noteTxt-' + leadId);
             if (!inp || !inp.value.trim()) return;
-            await fetch(`/api/crm/lead/${leadId}/note`, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({note: inp.value.trim(), note_type: 'note', next_action: inp.value.trim()})
-            });
-            openLeadDrawer(leadId);
+            try {
+                const r = await fetch(`/api/crm/lead/${leadId}/note`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({note: inp.value.trim(), note_type: 'note', next_action: inp.value.trim()})
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(d.detail || `Failed saving note (${r.status})`);
+                openLeadDrawer(leadId);
+            } catch (err) {
+                alert(err.message);
+            }
         }
 
         async function runCustomDemo(leadId) {
@@ -361,15 +392,27 @@
             const resEl = document.getElementById('demoResult-' + leadId);
             btn.disabled = true;
             btn.textContent = 'Recording custom .webm (~15s)...';
-            const r = await fetch(`/api/crm/lead/${leadId}/custom-demo`, {method: 'POST'});
-            const d = await r.json();
-            btn.disabled = false;
-            btn.textContent = '🎬 Generate Custom Demo Video';
-            if (d.success) {
-                resEl.innerHTML = `✅ Ready: <a href="${esc(d.video_url)}" target="_blank" class="underline font-bold">Open Custom Video (.webm)</a>`;
-                openLeadDrawer(leadId);
-            } else {
-                resEl.textContent = '⚠️ Could not render video offline — use Loom screen link.';
+            try {
+                const r = await fetch(`/api/crm/lead/${leadId}/custom-demo`, {method: 'POST'});
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(d.detail || `Custom demo failed (${r.status})`);
+                if (d.success) {
+                    await openLeadDrawer(leadId);
+                    const freshResEl = document.getElementById('demoResult-' + leadId);
+                    if (freshResEl) {
+                        freshResEl.innerHTML = `✅ Ready: <a href="${esc(d.video_url)}" target="_blank" rel="noopener noreferrer" class="underline font-bold">Open Custom Video (.webm)</a>`;
+                    }
+                } else {
+                    resEl.textContent = '⚠️ Could not render video offline — use Loom screen link.';
+                }
+            } catch (err) {
+                if (resEl) resEl.textContent = '⚠️ ' + err.message;
+            } finally {
+                const freshBtn = document.getElementById('demoBtn-' + leadId);
+                if (freshBtn) {
+                    freshBtn.disabled = false;
+                    freshBtn.textContent = '🎬 Generate Custom Demo Video';
+                }
             }
         }
 
@@ -377,13 +420,20 @@
             const btn = document.getElementById('enrichBtn-' + leadId);
             btn.disabled = true;
             btn.textContent = 'Scanning domain & DNS...';
-            const r = await fetch(`/api/crm/lead/${leadId}/enrich`, {method: 'POST'});
-            const d = await r.json();
-            btn.disabled = false;
-            btn.textContent = '🦊 Hunter Enrich Domain';
-            if (d.success) {
-                openLeadDrawer(leadId);
+            try {
+                const r = await fetch(`/api/crm/lead/${leadId}/enrich`, {method: 'POST'});
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok || !d.success) throw new Error(d.detail || `Enrich failed (${r.status})`);
+                await openLeadDrawer(leadId);
                 loadProspects();
+            } catch (err) {
+                alert(err.message);
+            } finally {
+                const freshBtn = document.getElementById('enrichBtn-' + leadId);
+                if (freshBtn) {
+                    freshBtn.disabled = false;
+                    freshBtn.textContent = '🦊 Hunter Enrich Domain';
+                }
             }
         }
 
@@ -391,20 +441,36 @@
             const body = document.getElementById('replyBox-' + leadId).value;
             const attach = document.getElementById('attachDemo-' + leadId).checked;
             if (!body.trim()) return;
-            const r = await fetch(`/api/crm/lead/${leadId}/reply-manual`, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({body, attach_custom_demo: attach})
-            });
-            const d = await r.json();
-            if (d.success) openLeadDrawer(leadId);
-            else alert(d.detail || 'Reply error');
+            const btn = document.getElementById('sendReplyBtn-' + leadId);
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = 'Sending...';
+            }
+            try {
+                const r = await fetch(`/api/crm/lead/${leadId}/reply-manual`, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({body, attach_custom_demo: attach})
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok || !d.success) throw new Error(d.detail || `Reply failed (${r.status})`);
+                await openLeadDrawer(leadId);
+            } catch (err) {
+                alert(err.message);
+            } finally {
+                const freshBtn = document.getElementById('sendReplyBtn-' + leadId);
+                if (freshBtn) {
+                    freshBtn.disabled = false;
+                    freshBtn.textContent = 'Send Email';
+                }
+            }
         }
 
         async function loadPipeline() {
-            const res = await fetch('/api/crm/pipeline');
-            const data = await res.json();
-            if (!data.success) return;
+            try {
+                const res = await fetch('/api/crm/pipeline');
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok || !data.success) return;
 
             const fc = data.forecast || {};
             document.getElementById('hdrWonUsd').textContent = `$${(fc.won_usd || 0).toLocaleString()}`;
@@ -476,6 +542,9 @@
                     <thead><tr class="border-b border-slate-800 text-slate-400"><th>Subject</th><th>Sends</th><th>Replies</th></tr></thead>
                     <tbody>${(rev.top_subjects || []).map(s => `<tr class="border-b border-slate-800/50"><td class="py-1.5">${esc(s.subject)}</td><td>${s.sends}</td><td class="text-emerald-400">${s.replies}</td></tr>`).join('')}</tbody>
                 </table>`;
+            } catch (err) {
+                console.error('Failed loading pipeline:', err);
+            }
         }
 
         async function runHunterDomainSearch() {
@@ -483,71 +552,97 @@
             const fullName = document.getElementById('hunterNameInput').value.trim();
             if (!dom) return;
             const btn = document.getElementById('hunterSearchBtn');
+            const out = document.getElementById('hunterDomainResults');
             btn.disabled = true;
             btn.textContent = 'Crawling & Verifying...';
-            const r = await fetch('/api/hunter/domain-search', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({domain: dom, full_name: fullName})
-            });
-            const d = await r.json();
-            btn.disabled = false;
-            btn.textContent = 'Find Emails & Verify';
-            document.getElementById('hunterMeta').textContent = `MX: ${d.provider} | Pattern: ${d.pattern || 'N/A'} | SPF: ${d.has_spf} | DMARC: ${d.has_dmarc}`;
-            const out = document.getElementById('hunterDomainResults');
-            if (!(d.emails || []).length) {
-                out.innerHTML = '<div class="p-4 rounded-xl bg-slate-900 border border-slate-800 text-slate-400">No deliverable emails detected on this domain.</div>';
-                return;
+            try {
+                const r = await fetch('/api/hunter/domain-search', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({domain: dom, full_name: fullName})
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(d.detail || `Domain search failed (${r.status})`);
+                document.getElementById('hunterMeta').textContent = `MX: ${d.provider || 'Unknown'} | Pattern: ${d.pattern || 'N/A'} | SPF: ${d.has_spf} | DMARC: ${d.has_dmarc}`;
+                if (!(d.emails || []).length) {
+                    out.innerHTML = '<div class="p-4 rounded-xl bg-slate-900 border border-slate-800 text-slate-400">No deliverable emails detected on this domain.</div>';
+                    return;
+                }
+                out.innerHTML = d.emails.map(e => `
+                    <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <div class="font-bold text-white mono">${esc(e.email)}</div>
+                            <div class="text-[11px] text-slate-400">${esc(e.type)} • ${esc(e.source)} • ${esc((e.signals || []).join(' | '))}</div>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            ${confBadge(e.confidence, e.status)}
+                            <button type="button" data-domain="${esc(d.domain)}" data-email="${esc(e.email)}" data-dm="${esc(d.owner_detected || fullName)}" onclick="saveHunterLead(this.dataset.domain, this.dataset.email, this.dataset.dm)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]">+ Save to Queue</button>
+                        </div>
+                    </div>
+                `).join('');
+            } catch (err) {
+                out.innerHTML = `<div class="p-4 rounded-xl bg-rose-950/30 border border-rose-500/30 text-rose-300">${esc(err.message)}</div>`;
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Find Emails & Verify';
             }
-            out.innerHTML = d.emails.map(e => `
-                <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                        <div class="font-bold text-white mono">${esc(e.email)}</div>
-                        <div class="text-[11px] text-slate-400">${esc(e.type)} • ${esc(e.source)} • ${esc((e.signals || []).join(' | '))}</div>
-                    </div>
-                    <div class="flex items-center gap-2">
-                        ${confBadge(e.confidence, e.status)}
-                        <button onclick="saveHunterLead('${esc(d.domain)}', '${esc(e.email)}', '${esc(d.owner_detected || fullName)}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px]">+ Save to Queue</button>
-                    </div>
-                </div>
-            `).join('');
         }
 
         async function saveHunterLead(domain, email, dm) {
-            const co = domain.split('.')[0].replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-            const r = await fetch('/api/hunter/save-lead', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({company_name: co, email, website: 'https://' + domain, decision_maker: dm || 'Owner'})
-            });
-            const d = await r.json();
-            if (d.success) {
-                alert(`Saved ${email} (lead #${d.lead_id}) & drafted custom Touch 1!`);
-                loadProspects();
-            } else {
-                alert(d.detail || 'Could not save lead');
+            const co = (domain || '').split('.')[0].replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+            try {
+                const r = await fetch('/api/hunter/save-lead', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({company_name: co, email, website: 'https://' + domain, decision_maker: dm || 'Owner'})
+                });
+                const d = await r.json().catch(() => ({}));
+                if (r.ok && d.success) {
+                    alert(`Saved ${email} (lead #${d.lead_id}) & drafted custom Touch 1!`);
+                    loadProspects();
+                } else {
+                    alert(d.detail || `Could not save lead (${r.status})`);
+                }
+            } catch (err) {
+                alert('Save error: ' + err.message);
             }
         }
 
         async function runSingleVerify() {
             const em = document.getElementById('verifyEmailInput').value.trim();
             if (!em) return;
-            const r = await fetch('/api/hunter/verify-email', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({email: em})
-            });
-            const d = await r.json();
-            document.getElementById('verifyEmailResult').innerHTML = `
-                <div class="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
-                    <div class="flex items-center justify-between">
-                        <span class="mono font-bold text-white">${esc(d.email)}</span>
-                        ${confBadge(d.confidence, d.status)}
+            const btn = document.getElementById('singleVerifyBtn');
+            const resBox = document.getElementById('verifyEmailResult');
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = 'Checking...';
+            }
+            try {
+                const r = await fetch('/api/hunter/verify-email', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({email: em})
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(d.detail || `Verify failed (${r.status})`);
+                resBox.innerHTML = `
+                    <div class="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="mono font-bold text-white">${esc(d.email)}</span>
+                            ${confBadge(d.confidence, d.status)}
+                        </div>
+                        <div class="text-slate-300">Provider: <strong>${esc(d.provider)}</strong> • SPF: ${Boolean(d.has_spf)} • DMARC: ${Boolean(d.has_dmarc)}</div>
+                        <div class="text-slate-400">${(d.signals || []).map(s => `• ${esc(s)}`).join('<br>')}</div>
                     </div>
-                    <div class="text-slate-300">Provider: <strong>${esc(d.provider)}</strong> • SPF: ${d.has_spf} • DMARC: ${d.has_dmarc}</div>
-                    <div class="text-slate-400">${(d.signals || []).map(s => `• ${esc(s)}`).join('<br>')}</div>
-                </div>
-            `;
+                `;
+            } catch (err) {
+                resBox.innerHTML = `<div class="p-4 rounded-xl bg-rose-950/30 border border-rose-500/30 text-rose-300">${esc(err.message)}</div>`;
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = 'Verify';
+                }
+            }
         }
 
         loadProspects();

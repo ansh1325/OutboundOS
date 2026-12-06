@@ -255,7 +255,7 @@ def verify_email_sync(
             smtp_state = "smtp_verified"
         elif probe.get("is_catch_all"):
             smtp_state = "catch_all"
-        elif not probe.get("port_25_blocked"):
+        elif el in (probe.get("rejected_emails") or []):
             smtp_state = "smtp_rejected"
     conf, status, signals = score_email_confidence(
         el,

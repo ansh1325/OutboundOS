@@ -67,23 +67,25 @@ class AccountPoolManager:
     def get_account_health_metrics(self, account_id: int) -> Dict[str, Any]:
         """Calculates trailing 7-day cold-email health telemetry (bounces, blocks, clean status), honoring health_reset_at."""
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT health_reset_at FROM email_accounts WHERE id = ?", (account_id,))
-        acc_row = cursor.fetchone()
-        reset_at = acc_row["health_reset_at"] if acc_row and acc_row["health_reset_at"] else "1970-01-01"
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT health_reset_at FROM email_accounts WHERE id = ?", (account_id,))
+            acc_row = cursor.fetchone()
+            reset_at = acc_row["health_reset_at"] if acc_row and acc_row["health_reset_at"] else "1970-01-01"
 
-        cursor.execute("""
-        SELECT 
-            COUNT(*) as total_sent_7d,
-            SUM(CASE WHEN status = 'bounced' THEN 1 ELSE 0 END) as bounces_7d,
-            SUM(CASE WHEN status = 'failed' AND (error_message LIKE '%block%' OR error_message LIKE '%550%' OR error_message LIKE '%denied%') THEN 1 ELSE 0 END) as blocks_7d
-        FROM outreach
-        WHERE account_id = ?
-          AND COALESCE(is_warmup, 0) = 0
-          AND sent_at >= MAX(datetime('now', '-7 days'), ?)
-        """, (account_id, reset_at))
-        row = cursor.fetchone()
-        conn.close()
+            cursor.execute("""
+            SELECT 
+                COUNT(*) as total_sent_7d,
+                SUM(CASE WHEN status = 'bounced' THEN 1 ELSE 0 END) as bounces_7d,
+                SUM(CASE WHEN status = 'failed' AND (error_message LIKE '%block%' OR error_message LIKE '%550%' OR error_message LIKE '%denied%') THEN 1 ELSE 0 END) as blocks_7d
+            FROM outreach
+            WHERE account_id = ?
+              AND COALESCE(is_warmup, 0) = 0
+              AND COALESCE(sent_at, created_at) >= MAX(datetime('now', '-7 days'), ?)
+            """, (account_id, reset_at))
+            row = cursor.fetchone()
+        finally:
+            conn.close()
 
         total = row["total_sent_7d"] if row and row["total_sent_7d"] else 0
         bounces = row["bounces_7d"] if row and row["bounces_7d"] else 0
@@ -370,7 +372,8 @@ class AccountPoolManager:
             if not user or not pwd:
                 continue
 
-            host = "imap.gmail.com" if "gmail" in str(acc.get("smtp_host", "")).lower() else str(acc.get("smtp_host", "imap.gmail.com")).replace("smtp.", "imap.")
+            from core.imap_poller import imap_poller
+            host = imap_poller._get_imap_host(str(acc.get("smtp_host") or "smtp.gmail.com"))
 
             success = False
             client = None
@@ -391,28 +394,30 @@ class AccountPoolManager:
                             pass
 
             conn = get_connection()
-            cur = conn.cursor()
-            if success:
-                cur.execute("""
-                UPDATE email_accounts 
-                SET status = 'active',
-                    health_status = 'healthy',
-                    last_error_message = NULL,
-                    last_error_at = NULL,
-                    health_reset_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """, (acc["id"],))
-                conn.commit()
-                recovered.append(acc["email"])
-                print(f"[AccountPool] 🎉 Auto-recovered credentials for {acc['email']}! Account restored to ACTIVE pool.")
-            else:
-                cur.execute("""
-                UPDATE email_accounts 
-                SET last_error_at = CURRENT_TIMESTAMP 
-                WHERE id = ?
-                """, (acc["id"],))
-                conn.commit()
-            conn.close()
+            try:
+                cur = conn.cursor()
+                if success:
+                    cur.execute("""
+                    UPDATE email_accounts 
+                    SET status = 'active',
+                        health_status = 'healthy',
+                        last_error_message = NULL,
+                        last_error_at = NULL,
+                        health_reset_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """, (acc["id"],))
+                    conn.commit()
+                    recovered.append(acc["email"])
+                    print(f"[AccountPool] 🎉 Auto-recovered credentials for {acc['email']}! Account restored to ACTIVE pool.")
+                else:
+                    cur.execute("""
+                    UPDATE email_accounts 
+                    SET last_error_at = CURRENT_TIMESTAMP 
+                    WHERE id = ?
+                    """, (acc["id"],))
+                    conn.commit()
+            finally:
+                conn.close()
 
         return recovered
 
@@ -543,14 +548,17 @@ class AccountPoolManager:
             return self._pool_summary_cache
 
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM email_accounts")
-        accounts = [dict(r) for r in cursor.fetchall()]
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM email_accounts")
+            accounts = [dict(r) for r in cursor.fetchall()]
+        finally:
+            conn.close()
 
         total_capacity = 0
         total_sent_today = 0
         total_remaining = 0
+        degraded_count = 0
         account_summaries = []
 
         for acc in accounts:
@@ -558,6 +566,8 @@ class AccountPoolManager:
             limit = self.calculate_effective_limit(acc)
             stage_label = self.get_warmup_stage_label(acc, days_active)
             status = acc.get("status", "active")
+            if acc.get("health_status") == "degraded" or status != "active":
+                degraded_count += 1
             sent = self.get_account_sent_today(acc["id"])
             warmup_sent = self.get_account_warmup_sent_today(acc["id"])
             rem = max(0, limit - sent) if status == "active" else 0
@@ -584,6 +594,7 @@ class AccountPoolManager:
 
         summary = {
             "total_accounts": len(accounts),
+            "degraded_accounts": degraded_count,
             "total_capacity_today": total_capacity,
             "total_sent_today": total_sent_today,
             "remaining_capacity": total_remaining,

@@ -140,7 +140,7 @@ BLOCKED_EMAIL_DOMAINS = {
 }
 
 def _root_domain(host: str) -> str:
-    h = (host or "").lower().strip().lstrip("www.")
+    h = (host or "").lower().strip().removeprefix("www.")
     parts = [p for p in h.split(".") if p]
     if len(parts) >= 2:
         return ".".join(parts[-2:])
@@ -457,7 +457,7 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
     parsed = urlparse(url)
     root_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else url.rstrip('/')
-    site_host = (parsed.netloc or "").lower().lstrip("www.")
+    site_host = (parsed.netloc or "").lower().removeprefix("www.")
     collected_text_chunks: List[str] = []
     all_clean_candidates: List[str] = []
 

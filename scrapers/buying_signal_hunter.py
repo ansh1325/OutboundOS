@@ -61,7 +61,7 @@ async def hunt_buying_signal_leads(
                 if not href or not title:
                     continue
                 parsed = urlparse(href)
-                host = (parsed.netloc or "").lower().lstrip("www.")
+                host = (parsed.netloc or "").lower().removeprefix("www.")
                 if not host or any(ex in host for ex in EXCLUDED_HOSTS):
                     continue
                 if host in seen_hosts:

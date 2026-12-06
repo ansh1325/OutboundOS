@@ -179,21 +179,23 @@ class SequenceManager:
                         continue
                     elif res.get("bounced"):
                         err_text = res.get("error", "SMTP 550 bounce")
-                        cursor.execute("UPDATE outreach SET status = 'bounced', error_message = ? WHERE id = ?", (err_text, draft["id"]))
+                        b_acc_id = res.get("account_id") or assigned_acc_id
+                        cursor.execute("UPDATE outreach SET status = 'bounced', account_id = COALESCE(account_id, ?), sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP), error_message = ? WHERE id = ?", (b_acc_id, err_text, draft["id"]))
                         cursor.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (lead_id,))
                         cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
                         conn.commit()
                         print(f"[Cadence] 🛑 Lead {latest['company_name']} ({latest['email']}) hard bounced. Sequence cancelled & suppressed.")
                     elif not res.get("held"):
                         err_text = res.get("error", "SMTP send failure")
+                        f_acc_id = res.get("account_id") or assigned_acc_id
                         err_low = err_text.lower()
                         is_transient = any(tok in err_low for tok in ("11001", "getaddrinfo", "timed out", "timeout", "connection refused", "network unreachable"))
                         if is_transient:
                             cursor.execute("UPDATE outreach SET error_message = ? WHERE id = ?", (err_text, draft["id"]))
                         else:
                             cursor.execute("""
-                            UPDATE outreach SET status = 'failed', error_message = ? WHERE id = ?
-                            """, (err_text, draft["id"]))
+                            UPDATE outreach SET status = 'failed', account_id = COALESCE(account_id, ?), sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP), error_message = ? WHERE id = ?
+                            """, (f_acc_id, err_text, draft["id"]))
                         conn.commit()
 
         conn.close()
@@ -294,20 +296,22 @@ class SequenceManager:
                 continue
             elif res.get("bounced"):
                 err_text = res.get("error", "SMTP 550 bounce")
-                cursor.execute("UPDATE outreach SET status = 'bounced', error_message = ? WHERE id = ?", (err_text, lead["outreach_id"]))
+                b_acc_id = res.get("account_id") or account["id"]
+                cursor.execute("UPDATE outreach SET status = 'bounced', account_id = COALESCE(account_id, ?), sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP), error_message = ? WHERE id = ?", (b_acc_id, err_text, lead["outreach_id"]))
                 cursor.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (lead["id"],))
                 cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead["id"],))
                 conn.commit()
                 print(f"[DailyCycle] 🛑 Lead {lead['company_name']} ({lead['email']}) hard bounced. Added to suppression list.")
             elif not res.get("held"):
                 err_text = res.get("error", "SMTP send failure")
+                f_acc_id = res.get("account_id") or account["id"]
                 err_low = err_text.lower()
                 is_transient = any(tok in err_low for tok in ("11001", "getaddrinfo", "timed out", "timeout", "connection refused", "network unreachable"))
                 if is_transient:
                     cursor.execute("UPDATE outreach SET error_message = ? WHERE id = ?", (err_text, lead["outreach_id"]))
                 else:
-                    cursor.execute("UPDATE outreach SET status = 'failed', error_message = ? WHERE id = ?",
-                                   (err_text, lead["outreach_id"]))
+                    cursor.execute("UPDATE outreach SET status = 'failed', account_id = COALESCE(account_id, ?), sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP), error_message = ? WHERE id = ?",
+                                   (f_acc_id, err_text, lead["outreach_id"]))
                 conn.commit()
 
         conn.close()

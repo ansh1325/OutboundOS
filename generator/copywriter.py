@@ -58,6 +58,8 @@ Return a JSON object with:
 
     system_prompt = "You write cold outreach that feels like a 1-on-1 personalized email from a peer, never automated spam."
     copy_result = await llm.generate_json(prompt, system_prompt)
+    if not isinstance(copy_result, dict):
+        copy_result = {}
 
     subject = copy_result.get("email_subject") or f"quick observation: {company_name}"
     step1 = copy_result.get("email_step_1") or (

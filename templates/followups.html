@@ -286,6 +286,7 @@
         async function fetchFollowupsData() {
             try {
                 const res = await fetch('/api/followups');
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
                 renderInboxHealth(data);
                 renderReplies(data);
@@ -458,33 +459,35 @@
             }).join('');
         }
 
-        let cachedLeads = [];
         async function previewSequence(leadId) {
             try {
                 const res = await fetch(`/api/lead/${leadId}/sequence`);
-                const data = await res.json();
-                
-                document.getElementById('modalCompanyName').innerText = data.company_name;
-                document.getElementById('modalLeadDetails').innerText = `${data.location} • ${data.email}`;
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(data.detail || `Failed to load sequence (HTTP ${res.status})`);
+                }
+
+                document.getElementById('modalCompanyName').innerText = data.company_name || 'Contractor Sequence';
+                document.getElementById('modalLeadDetails').innerText = `${data.location || 'USA'} • ${data.email || ''}`;
 
                 const container = document.getElementById('modalSequenceContainer');
-                container.innerHTML = data.steps.map(s => {
-                    const statusClass = s.status === 'sent' 
-                        ? 'border-emerald-500/40 bg-emerald-950/20' 
+                container.innerHTML = (data.steps || []).map(s => {
+                    const statusClass = s.status === 'sent'
+                        ? 'border-emerald-500/40 bg-emerald-950/20'
                         : (s.is_next ? 'border-amber-500/40 bg-amber-950/20' : 'border-slate-800 bg-slate-900/60');
-                    
+
                     const badgeText = s.status === 'sent'
-                        ? `<span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold">SENT: ${s.sent_at || ''}</span>`
-                        : (s.is_next ? `<span class="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-bold">NEXT UP (Due ${s.due_date || 'Soon'})</span>` : `<span class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">SCHEDULED</span>`);
+                        ? `<span class="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold">SENT: ${escapeHtml(s.sent_at || '')}</span>`
+                        : (s.is_next ? `<span class="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-bold">NEXT UP (Due ${escapeHtml(s.due_date || 'Soon')})</span>` : `<span class="text-[10px] px-2 py-0.5 rounded bg-slate-800 text-slate-400 font-mono">SCHEDULED</span>`);
 
                     return `
                         <div class="border rounded-2xl p-4 space-y-2 ${statusClass}">
                             <div class="flex items-center justify-between">
-                                <span class="text-xs font-bold text-white uppercase tracking-wider">Touch ${s.step}: ${s.name}</span>
+                                <span class="text-xs font-bold text-white uppercase tracking-wider">Touch ${Number(s.step)}: ${escapeHtml(s.name || '')}</span>
                                 ${badgeText}
                             </div>
-                            <div class="text-xs font-semibold text-slate-300 font-sans">Subject: <span class="text-blue-300 font-mono">${s.subject}</span></div>
-                            <pre class="text-xs text-slate-300 font-sans whitespace-pre-wrap bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 leading-relaxed">${s.body}</pre>
+                            <div class="text-xs font-semibold text-slate-300 font-sans">Subject: <span class="text-blue-300 font-mono">${escapeHtml(s.subject || '')}</span></div>
+                            <pre class="text-xs text-slate-300 font-sans whitespace-pre-wrap bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 leading-relaxed">${escapeHtml(s.body || '')}</pre>
                         </div>
                     `;
                 }).join('');
@@ -508,7 +511,11 @@
             btn.innerText = "Checking...";
             btn.disabled = true;
             try {
-                await fetch('/api/run-cadence', { method: 'POST' });
+                const res = await fetch('/api/run-cadence', { method: 'POST' });
+                if (!res.ok) {
+                    const errData = await res.json().catch(() => ({}));
+                    throw new Error(errData.detail || `Cadence check failed (${res.status})`);
+                }
                 await fetchFollowupsData();
             } catch (err) {
                 console.error(err);

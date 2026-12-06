@@ -56,6 +56,8 @@ Return a JSON object with:
 
     system_prompt = "You are a ruthlessly analytical B2B audit agent that detects high-ticket conversion leaks."
     audit_result = await llm.generate_json(prompt, system_prompt)
+    if not isinstance(audit_result, dict):
+        audit_result = {}
 
     # Ensure structure and bounds
     score = audit_result.get("lead_score", 85)

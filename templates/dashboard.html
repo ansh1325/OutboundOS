@@ -23,7 +23,7 @@
                 </div>
                 <div>
                     <span class="font-extrabold text-base tracking-tight text-white flex items-center gap-2">
-                        RADHA GTM <span class="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">20-Inbox Pool</span>
+                        RADHA GTM <span class="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Inbox Pool</span>
                     </span>
                     <span class="text-xs text-slate-400 block -mt-1">Round-Robin Rotation • Auto-Warmup Ramp</span>
                 </div>
@@ -49,7 +49,7 @@
                     <span id="navPoolCapacity" class="font-mono font-bold text-white">0 / 0 Today</span>
                 </div>
                 <div class="text-slate-400 hidden sm:block">
-                    Brain: <span class="text-blue-400 font-mono font-semibold">Groq 120B</span>
+                    Brain: <span id="headerBrainBadge" class="text-blue-400 font-mono font-semibold">Auto LLM</span>
                 </div>
             </div>
         </div>
@@ -68,7 +68,7 @@
                         <span>🎯</span> Deploy Multi-Account Outreach
                     </h2>
                     <p class="text-xs sm:text-sm text-slate-400 mt-1">
-                        Discovers verified decision-maker emails, crawls for real friction, and generates 8-day daily plain-text sequences (strictly &lt;100 words, 30-40 char subjects, 0 links on Day 1).
+                        Discovers verified decision-maker emails, inspects real missed-call friction, and generates 5-touch plain-text sequences spaced across 15 days (0 links on Day 1).
                     </p>
                 </div>
 
@@ -153,15 +153,15 @@
             </div>
         </div>
 
-        <!-- 20-Account Inbox Pool Manager Section -->
+        <!-- Multi-Inbox Pool Manager Section -->
         <div class="glass rounded-3xl p-6 sm:p-8 space-y-6 border border-emerald-500/20">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                     <h3 class="text-xl font-bold text-white flex items-center gap-2">
-                        <span>📬</span> 20-Inbox Account Pool & Warmup Monitor
+                        <span>📬</span> Inbox Account Pool &amp; Warmup Monitor
                     </h3>
                     <p class="text-xs text-slate-400 mt-0.5">
-                        Add up to 20 free Gmail/Outlook accounts. The agent rotates through them automatically and enforces the 14-day warmup ramp (5 → 12 → 20 → 30/day).
+                        Rotate unlimited Gmail, Outlook, or custom SMTP accounts automatically with P2P warmup and adaptive daily caps.
                     </p>
                 </div>
                 <div class="flex items-center gap-2">
@@ -177,8 +177,8 @@
             <!-- Pool KPI Grid -->
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
-                    <span class="text-[11px] text-slate-400 font-medium">Inboxes in Pool</span>
-                    <div id="statTotalAccounts" class="text-2xl font-bold text-white mt-1">0 / 20</div>
+                    <span class="text-[11px] text-slate-400 font-medium">Active Inboxes</span>
+                    <div id="statTotalAccounts" class="text-2xl font-bold text-white mt-1">0 active</div>
                 </div>
                 <div class="p-4 rounded-2xl bg-slate-900/60 border border-slate-800">
                     <span class="text-[11px] text-slate-400 font-medium">Total Daily Capacity</span>
@@ -200,7 +200,7 @@
                     <thead>
                         <tr class="border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider font-bold">
                             <th class="py-2.5 px-3">Sender Email</th>
-                            <th class="py-2.5 px-3">Provider</th>
+                            <th class="py-2.5 px-3">Display Name</th>
                             <th class="py-2.5 px-3">Warmup Stage</th>
                             <th class="py-2.5 px-3">Today's Cap</th>
                             <th class="py-2.5 px-3">Sent Today</th>
@@ -218,7 +218,7 @@
             </div>
         </div>
 
-        <!-- CRM Leads Table with 8-Day Sequence & Reply Simulator -->
+        <!-- CRM Leads Table with 5-Touch Sequence & Reply Simulator -->
         <div class="glass rounded-3xl p-6 sm:p-8 space-y-6">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
@@ -288,11 +288,22 @@
                     </div>
                     <div>
                         <label class="block font-bold uppercase text-slate-300 mb-1">Provider Type</label>
-                        <select id="accProvider" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                        <select id="accProvider" onchange="document.getElementById('customSmtpFields').classList.toggle('hidden', this.value !== 'custom')" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
                             <option value="gmail" selected>Gmail / Google</option>
                             <option value="outlook">Outlook / Hotmail</option>
                             <option value="custom">Other SMTP</option>
                         </select>
+                    </div>
+                </div>
+
+                <div id="customSmtpFields" class="hidden grid grid-cols-3 gap-3">
+                    <div class="col-span-2">
+                        <label class="block font-bold uppercase text-slate-300 mb-1">SMTP Host</label>
+                        <input type="text" id="accSmtpHost" placeholder="smtp.yourdomain.com" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
+                    </div>
+                    <div>
+                        <label class="block font-bold uppercase text-slate-300 mb-1">Port</label>
+                        <input type="number" id="accSmtpPort" value="587" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono">
                     </div>
                 </div>
 
@@ -306,9 +317,9 @@
                 <div>
                     <label class="block font-bold uppercase text-slate-300 mb-1">Account Age & Warmup Mode</label>
                     <select id="accWarmupMode" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
-                        <option value="1">Brand New Inbox (28-Day Safe Warmup: 5 → 10 → 18 → 25 → 30/day)</option>
-                        <option value="2">Old / Aged Inbox — Never Cold-Mailed (10-Day Fast Ramp: 10 → 18 → 25 → 30/day)</option>
-                        <option value="0">Old &amp; Already Actively Cold-Mailed (Full Speed: 28–30/day)</option>
+                        <option value="1">Brand New Inbox (28-Day Safe Warmup: 0 → 12 → 22 → 35/day)</option>
+                        <option value="2">Old / Aged Inbox — Never Cold-Mailed (14-Day Fast Ramp: 10 → 20 → 26 → 35/day)</option>
+                        <option value="0">Old &amp; Already Actively Cold-Mailed (Full Speed: 35/day)</option>
                     </select>
                 </div>
 
@@ -320,7 +331,7 @@
         </div>
     </div>
 
-    <!-- Modal for 8-Day Sequence, Dossier, and Inbound Reply Testing -->
+    <!-- Modal for 5-Touch Sequence, Dossier, and Inbound Reply Testing -->
     <div id="detailModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
         <div class="bg-slate-900 border border-slate-700/80 rounded-3xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-6 shadow-2xl">
             <div class="flex items-center justify-between border-b border-slate-800 pb-4">
@@ -351,13 +362,34 @@
         let currentCampaignId = null;
         let currentLeadData = {};
 
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
         function addLog(stage, msg) {
             const stream = document.getElementById("logStream");
             const div = document.createElement("div");
             const time = new Date().toLocaleTimeString();
-            div.innerHTML = `<span class="text-slate-500">[${time}]</span> <span class="text-emerald-400 font-bold uppercase">[${stage}]</span> <span>${msg}</span>`;
+            div.innerHTML = `<span class="text-slate-500">[${escapeHtml(time)}]</span> <span class="text-emerald-400 font-bold uppercase">[${escapeHtml(stage)}]</span> <span>${escapeHtml(msg)}</span>`;
             stream.appendChild(div);
             stream.scrollTop = stream.scrollHeight;
+        }
+
+        async function updateBrainBadge() {
+            try {
+                const res = await fetch('/api/setup/llm');
+                if (!res.ok) return;
+                const d = await res.json();
+                const badge = document.getElementById('headerBrainBadge');
+                if (badge && d.active_label) {
+                    badge.textContent = d.active_label;
+                }
+            } catch (e) {}
         }
 
         function clearLogs() {
@@ -371,37 +403,39 @@
         async function updatePoolStats() {
             try {
                 const res = await fetch("/api/pool-stats");
+                if (!res.ok) return;
                 const data = await res.json();
                 document.getElementById("navPoolCapacity").innerText = `${data.total_sent_today} / ${data.total_capacity_today} Today`;
-                document.getElementById("statTotalAccounts").innerText = `${data.total_accounts} / 20`;
+                const pausedCount = Number(data.paused_accounts || 0);
+                document.getElementById("statTotalAccounts").innerText = pausedCount > 0 ? `${data.total_accounts} active (${pausedCount} paused)` : `${data.total_accounts} active`;
                 document.getElementById("statTotalCapacity").innerText = `${data.total_capacity_today} / day`;
                 document.getElementById("statSentToday").innerText = data.total_sent_today;
                 document.getElementById("statRemainingCapacity").innerText = data.remaining_capacity;
 
                 const tbody = document.getElementById("accountsTableBody");
                 if (!data.accounts || !data.accounts.length) {
-                    tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-500">No accounts in pool yet. Add your Gmail/Outlook accounts to enable 600/day rotation!</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-500">No accounts in pool yet. Add your Gmail/Outlook accounts to enable multi-inbox rotation!</td></tr>`;
                     return;
                 }
 
                 tbody.innerHTML = data.accounts.map(acc => {
-                    const isPaused = acc.status === 'paused';
-                    const stage = acc.stage || (acc.is_warmup ? 'Warmup Ramp' : 'Aged / Full (30/day)');
+                    const isPaused = acc.status === 'paused' || acc.status === 'auth_required';
+                    const stage = acc.stage || (acc.is_warmup ? 'Warmup Ramp' : 'Aged / Full');
                     const badgeCls = isPaused
                         ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
                         : 'bg-blue-500/10 text-blue-400 border-blue-500/20';
                     const resumeBtn = isPaused
-                        ? `<button onclick="resumeAccount(${acc.id})" class="text-emerald-400 hover:text-emerald-300 text-xs mr-3 font-semibold">Resume</button>`
+                        ? `<button onclick="resumeAccount(${Number(acc.id)})" class="text-emerald-400 hover:text-emerald-300 text-xs mr-3 font-semibold">Resume</button>`
                         : '';
                     return `
                     <tr class="hover:bg-slate-900/40 transition">
-                        <td class="py-3 px-3 font-bold text-white font-mono">${acc.email}</td>
-                        <td class="py-3 px-3 text-slate-400">${acc.display_name}</td>
-                        <td class="py-3 px-3"><span title="${acc.last_error || ''}" class="px-2 py-0.5 rounded text-[10px] font-semibold border ${badgeCls}">${stage}</span></td>
-                        <td class="py-3 px-3 font-mono font-bold text-emerald-400">${acc.effective_limit} / day</td>
-                        <td class="py-3 px-3 font-mono text-slate-300">${acc.sent_today} sent</td>
+                        <td class="py-3 px-3 font-bold text-white font-mono">${escapeHtml(acc.email)}</td>
+                        <td class="py-3 px-3 text-slate-400">${escapeHtml(acc.display_name)}</td>
+                        <td class="py-3 px-3"><span title="${escapeHtml(acc.last_error || '')}" class="px-2 py-0.5 rounded text-[10px] font-semibold border ${badgeCls}">${escapeHtml(stage)}</span></td>
+                        <td class="py-3 px-3 font-mono font-bold text-emerald-400">${Number(acc.effective_limit || 0)} / day</td>
+                        <td class="py-3 px-3 font-mono text-slate-300">${Number(acc.sent_today || 0)} sent</td>
                         <td class="py-3 px-3 text-right">
-                            ${resumeBtn}<button onclick="deleteAccount(${acc.id})" class="text-rose-400 hover:text-rose-300 text-xs">Remove</button>
+                            ${resumeBtn}<button onclick="deleteAccount(${Number(acc.id)})" class="text-rose-400 hover:text-rose-300 text-xs">Remove</button>
                         </td>
                     </tr>`;
                 }).join("");
@@ -421,6 +455,13 @@
             if (provider === "outlook") {
                 host = "smtp-mail.outlook.com";
                 port = 587;
+            } else if (provider === "custom") {
+                host = (document.getElementById("accSmtpHost").value || "").trim();
+                port = parseInt(document.getElementById("accSmtpPort").value || "587", 10) || 587;
+                if (!host) {
+                    alert("Please enter your Custom SMTP Host.");
+                    return;
+                }
             }
 
             try {
@@ -438,12 +479,15 @@
                         daily_limit: 30
                     })
                 });
-                const data = await res.json();
-                if (data.success) {
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.success) {
                     toggleAddAccountModal();
                     document.getElementById("addAccountForm").reset();
+                    document.getElementById("customSmtpFields").classList.add("hidden");
                     updatePoolStats();
                     addLog("account", `Added ${email} to rotating inbox pool!`);
+                } else {
+                    alert(data.detail || `Failed adding account (${res.status})`);
                 }
             } catch (err) {
                 alert("Failed adding account: " + err.message);
@@ -451,15 +495,25 @@
         });
 
         async function resumeAccount(id) {
-            await fetch(`/api/accounts/${id}/resume`, { method: "POST" });
-            updatePoolStats();
-            addLog("account", "Account resumed & 7-day health counter reset.");
+            try {
+                const res = await fetch(`/api/accounts/${id}/resume`, { method: "POST" });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                updatePoolStats();
+                addLog("account", "Account resumed & 7-day health counter reset.");
+            } catch (err) {
+                addLog("error", "Failed resuming account: " + err.message);
+            }
         }
 
         async function deleteAccount(id) {
             if (!confirm("Remove this account from the pool?")) return;
-            await fetch(`/api/accounts/${id}`, { method: "DELETE" });
-            updatePoolStats();
+            try {
+                const res = await fetch(`/api/accounts/${id}`, { method: "DELETE" });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                updatePoolStats();
+            } catch (err) {
+                addLog("error", "Failed deleting account: " + err.message);
+            }
         }
 
         document.getElementById("launchForm").addEventListener("submit", async (e) => {
@@ -488,19 +542,23 @@
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ offer, icp, location, limit, auto_send: false })
                 });
-                const data = await res.json();
-                
-                if (data.success) {
+                const data = await res.json().catch(() => ({}));
+
+                if (res.ok && data.success) {
                     currentCampaignId = data.campaign_id;
-                    addLog("success", `Processed ${data.leads_processed} leads with 8-day daily sequences prepared!`);
+                    addLog("success", `Processed ${data.leads_processed} leads with 5-touch sequences prepared!`);
                     statusText.innerText = "Cycle Completed";
                     statusText.className = "text-emerald-400 font-bold";
                     await loadLeads();
                 } else {
-                    addLog("error", `Notice: ${data.error || 'Failed'}`);
+                    addLog("error", `Notice: ${data.detail || data.error || 'Failed'}`);
+                    statusText.innerText = "Attention Needed";
+                    statusText.className = "text-rose-400 font-bold";
                 }
             } catch (err) {
                 addLog("error", `Error: ${err.message}`);
+                statusText.innerText = "Failed";
+                statusText.className = "text-rose-400 font-bold";
             } finally {
                 submitBtn.disabled = false;
                 btnText.innerText = "Deploy Outreach Agent 🚀";
@@ -527,38 +585,39 @@
             }
 
             tbody.innerHTML = leads.map(lead => {
-                const scoreColor = lead.lead_score >= 80 ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" : "bg-amber-500/10 text-amber-400 border-amber-500/20";
+                const scoreColor = Number(lead.lead_score || 0) >= 80 ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" : "bg-amber-500/10 text-amber-400 border-amber-500/20";
+                const ratingStr = Number(lead.review_count || 0) > 0 ? ` • ${Number(lead.rating || 0)}★ (${Number(lead.review_count)} reviews)` : '';
                 return `
                 <tr class="hover:bg-slate-900/40 transition">
                     <td class="py-4 px-4">
                         <div class="font-bold text-white flex items-center gap-2">
-                            ${lead.company_name}
-                            ${lead.decision_maker ? `<span class="px-2 py-0.5 rounded text-[10px] bg-purple-500/20 text-purple-300 font-mono">👤 ${lead.decision_maker}</span>` : ''}
+                            ${escapeHtml(lead.company_name)}
+                            ${lead.decision_maker ? `<span class="px-2 py-0.5 rounded text-[10px] bg-purple-500/20 text-purple-300 font-mono">👤 ${escapeHtml(lead.decision_maker)}</span>` : ''}
                         </div>
                         <div class="text-xs text-emerald-400 font-mono mt-0.5 flex items-center gap-1.5">
-                            <span>${lead.email || 'Pending email'}</span>
+                            <span>${escapeHtml(lead.email || 'Pending email')}</span>
                             ${lead.mx_valid !== 0 ? `<span class="text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.2 rounded border border-emerald-500/20">🛡️ MX Verified</span>` : `<span class="text-[10px] text-rose-400 bg-rose-500/10 px-1.5 py-0.2 rounded border border-rose-500/20">⚠️ No MX</span>`}
                         </div>
-                        <span class="text-[11px] text-slate-500 block">${lead.location || 'Local Metro'} • ${lead.rating}★ (${lead.review_count} reviews)</span>
+                        <span class="text-[11px] text-slate-500 block">${escapeHtml(lead.location || 'Local Metro')}${escapeHtml(ratingStr)}</span>
                     </td>
                     <td class="py-4 px-4">
                         <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold border ${scoreColor}">
-                            ${lead.lead_score}/100
+                            ${Number(lead.lead_score || 0)}/100
                         </span>
                     </td>
                     <td class="py-4 px-4 max-w-xs text-xs text-slate-300">
-                        ${lead.recommended_angle ? lead.recommended_angle.slice(0, 80) + '...' : 'Audited and qualified'}
+                        ${lead.recommended_angle ? escapeHtml(lead.recommended_angle.slice(0, 80)) + '...' : 'Audited and qualified'}
                     </td>
                     <td class="py-4 px-4">
                         <span class="px-2 py-0.5 rounded text-[11px] font-medium bg-slate-800 text-slate-300">
-                            ${lead.status}
+                            ${escapeHtml(lead.status)}
                         </span>
                     </td>
                     <td class="py-4 px-4 text-right space-x-2">
-                        <button onclick="sendStepOne(${lead.id})" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 border border-emerald-500/30 text-xs font-semibold transition">
+                        <button onclick="sendStepOne(${Number(lead.id)})" class="px-3 py-1.5 rounded-lg bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 border border-emerald-500/30 text-xs font-semibold transition">
                             ✉️ Send Day 1 Safely
                         </button>
-                        <button onclick="openLeadModal(${lead.id})" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition">
+                        <button onclick="openLeadModal(${Number(lead.id)})" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition">
                             📋 View Sequence
                         </button>
                     </td>
@@ -575,13 +634,13 @@
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ lead_id: leadId, step: 1 })
                 });
-                const data = await res.json();
-                if (data.success) {
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.success) {
                     addLog("sent", `Email dispatched via ${data.account_used} (${data.simulated ? 'Simulated' : 'Live'}). Marked as Contacted.`);
                     loadLeads();
                     updatePoolStats();
                 } else {
-                    addLog("notice", `Dispatch notice: ${data.reason || data.error}`);
+                    addLog("notice", `Dispatch notice: ${data.detail || data.reason || data.error || res.status}`);
                 }
             } catch (e) {
                 addLog("error", `Send error: ${e.message}`);
@@ -592,11 +651,12 @@
             addLog("poll", "Connecting to IMAP across all pool accounts to check for prospect replies...");
             try {
                 const res = await fetch("/api/imap/poll", { method: "POST" });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
                 if (data.success) {
-                    const replies = data.data.replies || [];
+                    const replies = (data.data && data.data.replies) || [];
                     if (replies.length === 0) {
-                        addLog("poll", `Checked ${data.data.accounts_checked} connected inboxes. No new prospect replies.`);
+                        addLog("poll", `Checked ${(data.data && data.data.accounts_checked) || 0} connected inboxes. No new prospect replies.`);
                     } else {
                         addLog("reply", `🚨 Detected ${replies.length} incoming reply! Automated sequences halted.`);
                         replies.forEach(r => {
@@ -614,7 +674,8 @@
             addLog("cadence", "Running master daily cycle: checking due follow-ups, filling quota with new leads, and polling inboxes...");
             try {
                 const res = await fetch("/api/run-cadence", { method: "POST" });
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
                 const r = data.result || {};
                 addLog("cadence", `Cycle Result: ${r.followups_sent || 0} follow-ups dispatched, ${r.new_leads_contacted || 0} fresh Day 1 emails sent. Total today: ${r.total_sent_today || 0}. Remaining capacity: ${r.remaining_daily_capacity || 0}.`);
                 loadLeads();
@@ -626,15 +687,23 @@
 
         async function openLeadModal(leadId) {
             try {
-                const res = await fetch(`/api/lead/${leadId}`);
-                const data = await res.json();
+                const [leadRes, seqRes] = await Promise.all([
+                    fetch(`/api/lead/${leadId}`),
+                    fetch(`/api/lead/${leadId}/sequence`)
+                ]);
+                const data = await leadRes.json().catch(() => ({}));
+                if (!leadRes.ok || !data.lead) {
+                    throw new Error(data.detail || `Failed loading lead (${leadRes.status})`);
+                }
+                const seqData = seqRes.ok ? await seqRes.json().catch(() => ({})) : {};
                 currentLeadData = data.lead;
+                currentLeadData.sequence_steps = Array.isArray(seqData.steps) ? seqData.steps : [];
                 document.getElementById("modalTitle").innerText = currentLeadData.company_name;
                 document.getElementById("modalSubtitle").innerText = `Email: ${currentLeadData.email} • Opportunity Score: ${currentLeadData.lead_score}/100`;
                 document.getElementById("detailModal").classList.remove("hidden");
                 switchModalTab('sequence');
             } catch (err) {
-                alert("Failed loading lead assets");
+                alert("Failed loading lead assets: " + err.message);
             }
         }
 
@@ -654,33 +723,42 @@
 
             if (tab === 'sequence') {
                 btnSeq.className = "px-4 py-2 font-bold rounded-lg bg-blue-600 text-white";
+                const seqSteps = currentLeadData.sequence_steps || [];
                 const outreach = currentLeadData.outreach || [];
-                
+
                 const touchMeta = [
                     { step: 1, day: "Day 1", timing: "Immediate Opener", label: "Touch 1: Observation & Value Hook", color: "text-emerald-400" },
                     { step: 2, day: "Day 3", timing: "+2 Days", label: "Touch 2: Specific Leak Detail", color: "text-blue-400" },
                     { step: 3, day: "Day 7", timing: "+4 Days", label: "Touch 3: Peer Benchmark & Social Proof", color: "text-indigo-400" },
-                    { step: 4, day: "Day 11", timing: "+4 Days", label: "Touch 4: Micro-Asset / Screenshot Offer", color: "text-purple-400" },
+                    { step: 4, day: "Day 11", timing: "+4 Days", label: "Touch 4: Helpful Value-First Hook", color: "text-purple-400" },
                     { step: 5, day: "Day 15", timing: "+4 Days", label: "Touch 5: Polite Respectful Breakup", color: "text-rose-400" }
                 ];
 
                 const stepsHtml = [];
                 for (const meta of touchMeta) {
-                    const step = outreach.find(o => o.sequence_step === meta.step) || {};
-                    const bodyText = step.body || 'Drafting step...';
+                    const liveStep = seqSteps.find(s => Number(s.step) === meta.step);
+                    const storedStep = outreach.find(o => Number(o.sequence_step) === meta.step);
+                    const stepObj = liveStep || storedStep || {};
+                    const bodyText = stepObj.body || 'Generated automatically when Touch ' + meta.step + ' is dispatched.';
+                    const subjectText = stepObj.subject || '';
                     const words = bodyText.trim().split(/\s+/).filter(Boolean).length;
+                    const badgeHtml = stepObj.status === 'sent'
+                        ? `<span class="px-2 py-0.5 rounded text-[10px] bg-emerald-500/20 text-emerald-300 font-mono">SENT ${escapeHtml(stepObj.sent_at || '')}</span>`
+                        : (stepObj.is_next
+                            ? `<span class="px-2 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-300 font-mono">NEXT DUE (${escapeHtml(stepObj.due_date || 'Ready')})</span>`
+                            : `<span class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 font-mono">${meta.day} (${meta.timing})</span>`);
 
                     stepsHtml.push(`
                     <div class="bg-slate-950 p-4 rounded-xl border border-slate-800">
                         <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-1 gap-1">
                             <div class="flex items-center gap-2">
-                                <span class="font-bold ${meta.color} text-xs uppercase">${meta.label}</span>
-                                <span class="px-2 py-0.5 rounded text-[10px] bg-slate-800 text-slate-300 font-mono">${meta.day} (${meta.timing})</span>
+                                <span class="font-bold ${meta.color} text-xs uppercase">${escapeHtml(liveStep ? `Touch ${meta.step}: ${liveStep.name || meta.label}` : meta.label)}</span>
+                                ${badgeHtml}
                                 <span class="text-slate-400 text-[10px]">(${words} words)</span>
                             </div>
-                            <span class="text-slate-500 text-[11px] mono">${meta.step === 1 ? 'Subject: ' + (step.subject || '') + ' (' + (step.subject||'').length + ' chars)' : 'Threaded Re: ' + (step.subject || '')}</span>
+                            <span class="text-slate-500 text-[11px] mono">${meta.step === 1 ? 'Subject: ' + escapeHtml(subjectText) + ' (' + subjectText.length + ' chars)' : 'Threaded Re: ' + escapeHtml(subjectText)}</span>
                         </div>
-                        <div class="whitespace-pre-line text-slate-200 text-xs bg-slate-900/60 p-3 rounded-lg font-mono">${bodyText}</div>
+                        <div class="whitespace-pre-line text-slate-200 text-xs bg-slate-900/60 p-3 rounded-lg font-mono">${escapeHtml(bodyText)}</div>
                     </div>`);
                 }
 
@@ -696,7 +774,7 @@
                 body.innerHTML = `
                 <div class="space-y-4">
                     <div class="p-4 rounded-xl bg-blue-950/20 border border-blue-800/30 text-xs text-blue-200">
-                        ⚡ <strong>Autonomous Reply Agent (Groq 120B):</strong> When a prospect replies to any of your inboxes, this agent halts automated sequences, classifies their intent, and drafts a custom 1-on-1 response.
+                        ⚡ <strong>Autonomous Reply Agent:</strong> When a prospect replies to any of your inboxes, this agent halts automated sequences, classifies their intent, and drafts a custom 1-on-1 response.
                     </div>
 
                     <div>
@@ -725,29 +803,52 @@
             } else if (tab === 'dossier') {
                 btnDossier.className = "px-4 py-2 font-bold rounded-lg bg-blue-600 text-white";
                 const d = currentLeadData.dossier || {};
-                const pricing = d.pricing_recommendation || {};
-                const openers = d.conversation_openers || [];
+                const pricing = d.pricing_recommendation ?? '';
+                const openers = Array.isArray(d.conversation_openers) ? d.conversation_openers : (d.conversation_openers ? [String(d.conversation_openers)] : []);
+
+                const formatPkg = (pkg, fallback) => {
+                    if (pkg && typeof pkg === 'object') {
+                        const price = pkg.price || '';
+                        const name = pkg.name || '';
+                        return escapeHtml([price, name].filter(Boolean).join(' - ') || fallback);
+                    }
+                    return escapeHtml(pkg || fallback);
+                };
+
+                let pricingHtml = '';
+                if (typeof pricing === 'string') {
+                    pricingHtml = `<div class="text-slate-200 font-mono">${escapeHtml(pricing || '$497 setup + $99/mo (30-day money-back guarantee)')}</div>`;
+                } else if (pricing && typeof pricing === 'object') {
+                    if (pricing.standard || pricing.pilot || pricing.setup) {
+                        pricingHtml = Object.entries(pricing).map(([k, v]) => `<div><strong class="text-blue-400 capitalize">${escapeHtml(k)}:</strong> <span class="text-slate-200 font-mono">${formatPkg(v, '')}</span></div>`).join('');
+                    } else {
+                        pricingHtml = `
+                            <div><strong class="text-white">Pilot / Rescue:</strong> <span class="text-slate-300 font-mono">${formatPkg(pricing.starter_package, '$497 setup + $99/mo')}</span></div>
+                            <div><strong class="text-blue-400">Multi-Crew (Recommended):</strong> <span class="text-white font-mono">${formatPkg(pricing.growth_package, '$997 setup + $199/mo')}</span></div>
+                            <div><strong class="text-indigo-400">Multi-Location:</strong> <span class="text-slate-300 font-mono">${formatPkg(pricing.premium_package, '$1,497 setup + $299/mo')}</span></div>`;
+                    }
+                } else {
+                    pricingHtml = `<div class="text-slate-200 font-mono">$497 setup + $99/mo (30-day money-back guarantee)</div>`;
+                }
 
                 body.innerHTML = `
                 <div class="space-y-4">
                     <div class="p-4 rounded-xl bg-slate-950 border border-slate-800">
                         <span class="font-bold text-blue-400 text-xs uppercase block mb-1">Executive Summary</span>
-                        <p class="text-slate-200 text-xs">${d.company_summary || 'Summary ready'}</p>
+                        <p class="text-slate-200 text-xs">${escapeHtml(d.company_summary || 'Summary ready')}</p>
                     </div>
 
                     <div>
                         <span class="font-bold text-white text-xs uppercase block mb-2">🎯 3 Diagnostic Questions for the Discovery Call</span>
                         <div class="space-y-1.5">
-                            ${openers.map(op => `<div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300">🗣 "${op}"</div>`).join('')}
+                            ${openers.map(op => `<div class="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300">🗣 "${escapeHtml(op)}"</div>`).join('') || '<div class="text-xs text-slate-500">No openers recorded yet.</div>'}
                         </div>
                     </div>
 
                     <div>
                         <span class="font-bold text-emerald-400 text-xs uppercase block mb-2">💰 Dynamic Pricing Playbook</span>
                         <div class="p-4 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-2">
-                            <div><strong class="text-white">Starter:</strong> <span class="text-slate-300 font-mono">${typeof pricing.starter_package === 'object' ? pricing.starter_package.price + ' - ' + pricing.starter_package.name : pricing.starter_package || '$1,500/mo'}</span></div>
-                            <div><strong class="text-blue-400">Growth (Recommended):</strong> <span class="text-white font-mono">${typeof pricing.growth_package === 'object' ? pricing.growth_package.price + ' - ' + pricing.growth_package.name : pricing.growth_package || '$3,000/mo'}</span></div>
-                            <div><strong class="text-indigo-400">Enterprise:</strong> <span class="text-slate-300 font-mono">${typeof pricing.premium_package === 'object' ? pricing.premium_package.price + ' - ' + pricing.premium_package.name : pricing.premium_package || '$5,000/mo'}</span></div>
+                            ${pricingHtml}
                         </div>
                     </div>
                 </div>`;
@@ -764,13 +865,15 @@
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ lead_id: currentLeadData.id, reply_text: replyText })
                 });
-                const data = await res.json();
-                if (data.success) {
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.success) {
                     const box = document.getElementById("replyResultBox");
                     box.classList.remove("hidden");
                     document.getElementById("replyIntentBadge").innerText = `CLASSIFIED INTENT: ${data.data.intent}`;
                     document.getElementById("replyHotBadge").innerText = data.data.is_hot_lead ? "🔥 High Priority Lead" : "Standard Inquiry";
                     document.getElementById("replyDraftText").innerText = data.data.response_draft;
+                } else {
+                    alert(data.detail || `Reply simulation failed (${res.status})`);
                 }
             } catch (e) {
                 alert("Reply test error: " + e.message);
@@ -804,16 +907,18 @@
             } else {
                 formData.append("raw_csv", rawText);
             }
-            formData.append("campaign_id", "7");
+            if (currentCampaignId) {
+                formData.append("campaign_id", String(currentCampaignId));
+            }
 
             try {
                 const res = await fetch("/api/leads/import-csv", {
                     method: "POST",
                     body: formData
                 });
-                const data = await res.json();
-                if (data.success) {
-                    statusDiv.innerHTML = `<span class="text-emerald-400 font-bold">✅ Imported ${data.imported} verified leads! (${data.skipped_duplicates} duplicates, ${data.skipped_bounces} suppressed, ${data.skipped_invalid} invalid skipped)</span>`;
+                const data = await res.json().catch(() => ({}));
+                if (res.ok && data.success) {
+                    statusDiv.innerHTML = `<span class="text-emerald-400 font-bold">✅ Imported ${Number(data.imported || 0)} verified leads! (${Number(data.skipped_duplicates || 0)} duplicates, ${Number(data.skipped_bounces || 0)} suppressed, ${Number(data.skipped_invalid || 0)} invalid skipped)</span>`;
                     loadLeads();
                     setTimeout(() => {
                         toggleCsvImportModal();
@@ -822,12 +927,12 @@
                         statusDiv.classList.add("hidden");
                     }, 2500);
                 } else {
-                    statusDiv.innerHTML = `<span class="text-rose-400">Error: ${data.detail || "Import failed"}</span>`;
+                    statusDiv.innerHTML = `<span class="text-rose-400">Error: ${escapeHtml(data.detail || "Import failed")}</span>`;
                     btn.disabled = false;
                     btn.innerText = "Upload & Ingest Leads";
                 }
             } catch (err) {
-                statusDiv.innerHTML = `<span class="text-rose-400">Error: ${err.message}</span>`;
+                statusDiv.innerHTML = `<span class="text-rose-400">Error: ${escapeHtml(err.message)}</span>`;
                 btn.disabled = false;
                 btn.innerText = "Upload & Ingest Leads";
             }
@@ -836,6 +941,7 @@
         // Init
         loadLeads();
         updatePoolStats();
+        updateBrainBadge();
     </script>
 
     <!-- Modal for CSV Lead Import (Apollo / Clay / ListKit) -->

@@ -131,7 +131,7 @@ def spin_text(text: str) -> str:
 
 def sanitize_subject(raw_subject: str, company_name: str) -> str:
     """Enforces short 2-5 word casual internal-looking subject, lowercase, no spam punctuation, never slicing mid-word."""
-    clean = raw_subject.strip().lower()
+    clean = (raw_subject or "").strip().lower()
     clean = re.sub(r'["\'!?:;]', '', clean)
     clean = re.sub(r'\s+', ' ', clean)
     
@@ -158,7 +158,7 @@ def sanitize_body(body: str, max_words: int = 100) -> str:
     """Strips URLs, markdown links, banned cliches, expands spintax, and enforces word count strictly <= 100 words."""
     # Hard cap of 100 words maximum across all outreach touches
     max_words = min(max_words, 100)
-    text = spin_text(body.strip())
+    text = spin_text((body or "").strip())
     
     # Strip markdown links [text](url) -> text
     text = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', text)
@@ -348,9 +348,11 @@ Return a valid JSON object with keys:
     system_prompt = f"You write genuine, persuasive 65-95 word plain-English emails for {ind_key} owners focused on real business outcomes (saved jobs & revenue), with zero technical jargon."
 
     result = await llm.generate_json(prompt, system_prompt)
+    if not isinstance(result, dict):
+        result = {}
 
     # 1. Sanitize Subject Line
-    raw_subj = result.get("subject", f"quick question {company_name}")
+    raw_subj = str(result.get("subject") or f"quick question {company_name}")
     subject = sanitize_subject(raw_subj, company_name)
 
     # 2. Clean Direct Commercial Outcome Fallbacks (zero developer-speak, zero lies, clear service offer)

@@ -81,64 +81,70 @@ async def collect_water_damage_leads():
     print(f"Created Campaign #{campaign_id}: 24/7 Revenue Rescue - Water Damage Restoration")
     
     collected_leads = []
-    
-    with DDGS() as ddg:
-        for city, state in cities:
-            full_loc = f"{city}, {state}"
-            q = f"emergency water damage restoration {city} {state} contact us"
-            print(f"Hunting independent contractors in {full_loc}...")
-            
-            try:
-                results = list(ddg.text(q, max_results=20))
-            except Exception as e:
-                print(f"Search notice for {city}: {e}")
-                results = []
-                
-            city_leads = 0
-            for r in results:
-                href = r.get('href', '').strip()
-                title = r.get('title', '').strip()
-                
-                if not href or not title:
-                    continue
-                if any(b in href.lower() for b in BLOCKED_DOMAINS):
-                    continue
-                    
-                clean_name = title.split(' - ')[0].split(' | ')[0].split(': ')[0].strip()
-                if len(clean_name) > 40:
-                    clean_name = clean_name[:35].rsplit(' ', 1)[0]
-                if len(clean_name) < 3:
-                    continue
-                
-                # Avoid duplicate domains
-                domain = href.replace('https://', '').replace('http://', '').replace('www.', '').split('/')[0]
-                if any(domain in l['website'] for l in collected_leads):
-                    continue
-                
-                site_info = await fetch_site_details(href)
-                email = site_info.get('email') or f"contact@{domain}"
-                phone = site_info.get('phone') or ""
-                dm = site_info.get('decision_maker') or "Owner"
-                mx_ok = verify_mx(email)
-                
-                lead_dict = {
-                    'company_name': clean_name,
-                    'location': full_loc,
-                    'city': city,
-                    'state': state,
-                    'website': href,
-                    'email': email,
-                    'phone': phone,
-                    'decision_maker': dm,
-                    'mx_valid': mx_ok
-                }
-                
-                collected_leads.append(lead_dict)
-                city_leads += 1
-                if city_leads >= 5:
-                    break
-                    
-            print(f"-> Secured {city_leads} verified contractors for {full_loc}")
+    loop = asyncio.get_running_loop()
+
+    for city, state in cities:
+        full_loc = f"{city}, {state}"
+        q = f"emergency water damage restoration {city} {state} contact us"
+        print(f"Hunting independent contractors in {full_loc}...")
+
+        def _ddg_search(query: str = q):
+            with DDGS() as ddg:
+                return list(ddg.text(query, max_results=20))
+
+        try:
+            results = await asyncio.wait_for(loop.run_in_executor(None, _ddg_search), timeout=12.0)
+        except Exception as e:
+            print(f"Search notice for {city}: {e}")
+            results = []
+
+        city_leads = 0
+        for r in results:
+            href = r.get('href', '').strip()
+            title = r.get('title', '').strip()
+
+            if not href or not title:
+                continue
+            if any(b in href.lower() for b in BLOCKED_DOMAINS):
+                continue
+
+            clean_name = title.split(' - ')[0].split(' | ')[0].split(': ')[0].strip()
+            if len(clean_name) > 40:
+                clean_name = clean_name[:35].rsplit(' ', 1)[0]
+            if len(clean_name) < 3:
+                continue
+
+            # Avoid duplicate domains
+            domain = href.replace('https://', '').replace('http://', '').split('/')[0].lower().removeprefix('www.')
+            if any(domain in l['website'] for l in collected_leads):
+                continue
+
+            site_info = await fetch_site_details(href)
+            email = site_info.get('email') or ""
+            if not email:
+                continue
+            phone = site_info.get('phone') or ""
+            dm = site_info.get('decision_maker') or "Owner"
+            mx_ok = await loop.run_in_executor(None, verify_mx, email)
+
+            lead_dict = {
+                'company_name': clean_name,
+                'location': full_loc,
+                'city': city,
+                'state': state,
+                'website': href,
+                'email': email,
+                'phone': phone,
+                'decision_maker': dm,
+                'mx_valid': mx_ok
+            }
+
+            collected_leads.append(lead_dict)
+            city_leads += 1
+            if city_leads >= 5:
+                break
+
+        print(f"-> Secured {city_leads} verified contractors for {full_loc}")
             
     # Ingest into SQLite
     ingested = 0
