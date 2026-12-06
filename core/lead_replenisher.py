@@ -33,6 +33,7 @@ BLOCKED_DOMAINS = [
     'restorenearme', 'restorationlocal', 'restopros', 'waterdamagelocal', 'directcolors', 'bark.com', 'houzz.com',
     'chamber.', 'chamberofcommerce', '.gov', '.edu', 'association', 'directory',
     'restoreradar', 'birdeye', 'upcity', 'clutch.co', 'superpages', 'manta.com', 'kompass', 'hubbiz',
+    'modernize.com', 'contractor-network', 'homeguide', 'networx', 'improvenet', 'homepro-usa',
 ]
 
 GENERIC_ROLE_PREFIXES = ('info@', 'contact@', 'office@', 'support@', 'admin@', 'service@', 'sales@', 'hello@', 'custservice@', 'quotes@', 'reception@')
@@ -179,7 +180,7 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
         return False
     if email_domain.endswith(('.org', '.gov', '.edu', '.mil')):
         return False
-    if any(b in email_domain for b in ('211info', 'conservice')):
+    if any(b in email_domain for b in ('211info', 'conservice')) or any(b in email_domain for b in BLOCKED_DOMAINS):
         return False
     if any(bad in email_domain for bad in (
         'domain.com', 'example.com', 'email.com', 'test.com', 'website.com', 'mailservice.com',
@@ -859,7 +860,7 @@ class LeadReplenisher:
                         continue
                     if url_path.count('/') > 4:
                         continue
-                    if '?' in href_lower and any(tok in href_lower for tok in ('city=', 'state=', 'zip=')):
+                    if '?' in href_lower and any(tok in href_lower for tok in ('city=', 'state=', 'zip=', 'find=')):
                         continue
 
                     domain = href.replace('https://', '').replace('http://', '').replace('www.', '').split('/')[0].lower()

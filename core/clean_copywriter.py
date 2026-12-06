@@ -130,7 +130,7 @@ def spin_text(text: str) -> str:
     return text
 
 def sanitize_subject(raw_subject: str, company_name: str) -> str:
-    """Enforces short 2-4 word casual internal-looking subject (Aaron Shepherd 3-word rule), lowercase, no spam punctuation."""
+    """Enforces short 2-5 word casual internal-looking subject, lowercase, no spam punctuation, never slicing mid-word."""
     clean = raw_subject.strip().lower()
     clean = re.sub(r'["\'!?:;]', '', clean)
     clean = re.sub(r'\s+', ' ', clean)
@@ -139,12 +139,18 @@ def sanitize_subject(raw_subject: str, company_name: str) -> str:
     clean = re.sub(r'\b(quick question|partnership opportunity|quick inquiry|introduction)\b', '', clean).strip()
     clean = re.sub(r'\s+', ' ', clean)
 
-    if len(clean) > 36:
-        clean = clean[:36].rsplit(' ', 1)[0]
+    if len(clean) > 40:
+        clean = clean[:40].rsplit(' ', 1)[0].strip()
     
-    # If empty or 1 short word, build a crisp 2-3 word internal subject
+    # If empty or 1 short word, build a crisp 2-3 word internal subject without cutting words mid-token
     if len(clean) < 5 or len(clean.split()) < 2:
-        clean = f"emergency dispatch {company_name.lower()}"[:32]
+        co_words = [w for w in re.sub(r'[,.;:!&]+', ' ', company_name.lower()).split() if w not in ("llc", "inc", "corp", "co", "ltd")]
+        co_tag = " ".join(co_words[:2]) if co_words else "dispatch"
+        if len(co_tag) > 20 and co_words:
+            co_tag = co_words[0]
+        clean = f"emergency dispatch {co_tag}".strip()
+        if len(clean) > 38:
+            clean = clean[:38].rsplit(' ', 1)[0].strip()
         
     return clean
 
@@ -172,6 +178,11 @@ def sanitize_body(body: str, max_words: int = 100) -> str:
     # Strip any trailing personal sign-offs (e.g. Best,\nAnsh, Aaron, - Ansh) to prevent ESP fingerprinting & persona leaks
     text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|best|sincerely|cheers|regards)[\s,]*(-?\s*(?:ansh|aaron)|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
     text = re.sub(r'(?i)\n*(?:-\s*)?(?:ansh|aaron)\s*$', '', text).strip()
+
+    # Clean malformed plural possessives (e.g., "Crawlspaces's" -> "Crawlspaces'", "Props's" -> "Props'")
+    text = re.sub(r"([A-Za-z]+s)['’]s\b", r"\1'", text)
+    # Fix accidental capital after horizontal-space comma splice only (NEVER collapse \n\n after salutation!)
+    text = re.sub(r",[ \t]+(Our|We|When|Rather|Whenever|Instead)\b", lambda m: ", " + m.group(1).lower(), text)
 
     # Clean double spaces/blank lines
     text = re.sub(r'\n{3,}', '\n\n', text)
@@ -455,8 +466,14 @@ async def generate_dynamic_touch1(
         selected = named_hypotheses[lead_idx % len(named_hypotheses)]
     angle_tag, focus_angle = selected
 
-    city_short = (city or "local").lower()[:14].strip()
-    co_short = (clean_company.lower()[:16].strip() if has_real_brand else city_short)
+    city_short = (city or "local").split(",")[0].lower().strip() or "local"
+    if len(city_short) > 18:
+        city_short = city_short[:18].rsplit(" ", 1)[0].strip() or city_short[:18]
+    if has_real_brand:
+        co_words = [w for w in re.sub(r"[,.;:!&]+", " ", clean_company.lower()).split() if w not in ("llc", "inc", "corp", "co", "ltd")]
+        co_short = " ".join(co_words[:2]) if len(" ".join(co_words[:2])) <= 22 else (co_words[0] if co_words else city_short)
+    else:
+        co_short = city_short
     subj_hints = [
         f"{co_short} dispatch",
         f"quick q - {co_short}",
@@ -532,12 +549,14 @@ CRITICAL RULES FOR HIGH REPLY RATE & COMMERCIAL CLARITY:
         pass
 
     is_water_fb = (not icp) or any(k in (icp or "").lower() for k in ("water", "restoration", "flood", "mitigation"))
-    sig_clean = (pitch_angle or "").strip().rstrip(".")
+    sig_clean = re.sub(r"^(?:we\s+)?(?:provide|provides|offer|offers|specialize\s+in|specializes\s+in)\s+", "", (pitch_angle or "").strip().rstrip("."), flags=re.IGNORECASE).strip()
+    sig_ok = bool(sig_clean and len(sig_clean) <= 95 and has_real_brand and not any(b in sig_clean.lower() for b in ("since 18", "since 19", "flood", "riverside")))
     sig_hook = (
-        f"Noticing {prompt_company}'s {city} setup ({sig_clean.lower()}), "
-        if (sig_clean and len(sig_clean) <= 95 and has_real_brand and not any(b in sig_clean.lower() for b in ("since 18", "since 19", "flood", "riverside")))
+        f"{{Saw {prompt_company} covers {sig_clean.lower()} in {city}|Noticing {prompt_company}'s {sig_clean.lower()} setup in {city}}}. "
+        if sig_ok
         else ""
     )
+    calls_at = f"at {prompt_company} " if has_real_brand else ""
     if not is_water_fb and offer:
         fallbacks = [
             (
@@ -553,7 +572,7 @@ CRITICAL RULES FOR HIGH REPLY RATE & COMMERCIAL CLARITY:
             ),
             (
                 f"quick q - {co_short}",
-                f"{greeting}\n\n{sig_hook}{{When late or busy-hour water calls|When overflow calls}} at {prompt_company} roll past pickup, our service texts callers back {{off your existing number|from your current business line}} so they send their address and a photo {{before dialing elsewhere|before calling another crew}}.\n\n{{Worth checking a brief sample|Open to a quick walkthrough}} for {city}, or is every incoming call answered live?"
+                f"{greeting}\n\n{sig_hook}{{When late or busy-hour water calls|When overflow calls}} {calls_at}roll past pickup, our service texts callers back {{off your existing number|from your current business line}} so they send their address and a photo {{before dialing elsewhere|before calling another crew}}.\n\n{{Worth checking a brief sample|Open to a quick walkthrough}} for {city}, or is every incoming call answered live?"
             ),
             (
                 f"{city_short} after hours",
@@ -561,7 +580,7 @@ CRITICAL RULES FOR HIGH REPLY RATE & COMMERCIAL CLARITY:
             ),
             (
                 f"question for {co_short}",
-                f"{greeting}\n\n{sig_hook}{{Instead of losing|Rather than letting}} unanswered {city} calls {{hit voicemail|hang up on hold}}, we help crews capture the homeowner's street address and damage photo automatically by text so your team starts with {{ready-to-book|photo-verified}} job details.\n\n{{Open to seeing how it looks|Want me to share a quick sample}} with {prompt_company}'s info, or all set right now?"
+                f"{greeting}\n\n{sig_hook}{{Instead of letting|Rather than letting}} unanswered {city} calls {{hit voicemail|hang up on hold}}, we help crews capture the homeowner's street address and damage photo automatically by text so your team starts with {{ready-to-book|photo-verified}} job details.\n\n{{Open to seeing how it looks|Want me to share a quick sample}} with {prompt_company}'s info, or all set right now?"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]
