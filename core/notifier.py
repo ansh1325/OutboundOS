@@ -117,6 +117,9 @@ class RemoteNotifier:
         total_contacted = int(summary.get("total_contacted", 0) or 0)
         replied = int(summary.get("total_replied", 0) or 0)
         meetings = int(summary.get("meeting_booked", 0) or 0)
+        won_deals = int(summary.get("won_deals", 0) or 0)
+        rep_pct = round((replied / total_contacted) * 100.0, 2) if total_contacted else 0.0
+        demo_pct = round((meetings / replied) * 100.0, 1) if replied else 0.0
         warmups_today = int(summary.get("warmups_today", 0) or 0)
         discovered_ready = int(summary.get("discovered_ready", 0) or 0)
         active_accounts = int(summary.get("active_accounts", 0) or 0)
@@ -138,7 +141,7 @@ class RemoteNotifier:
             f"• <b>Lifetime Follow-ups Sent:</b> {followups_sent}",
             f"• <b>Total Contacted Leads:</b> {total_contacted}",
             f"• <b>Ready Lead Buffer:</b> {discovered_ready}",
-            f"• <b>Genuine Replies:</b> {replied} | <b>Meetings Ready:</b> {meetings}",
+            f"• <b>Genuine Replies:</b> {replied} ({rep_pct}% vs 5% YC goal) | <b>Meetings Ready:</b> {meetings} ({demo_pct}% vs 50% YC goal) | <b>Won:</b> {won_deals} (Goal: 2+ = $1k+/mo)",
             f"• <b>Warmups Today:</b> {warmups_today} | <b>Active Inboxes:</b> {active_accounts}" + (f" | <b>Auto-Retrying Inboxes:</b> {auth_retrying}" if auth_retrying else ""),
         ]
 
@@ -439,6 +442,9 @@ class RemoteNotifier:
             cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE status = 'meeting_booked'")
             meeting_booked = cur.fetchone()["cnt"]
 
+            cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE status = 'won'")
+            won_deals = cur.fetchone()["cnt"]
+
             cur.execute(
                 """
                 SELECT COUNT(*) as cnt FROM leads l
@@ -524,6 +530,7 @@ class RemoteNotifier:
                 "warmups_today": warmups_today,
                 "total_replied": total_replied,
                 "meeting_booked": meeting_booked,
+                "won_deals": won_deals,
                 "discovered_ready": discovered_ready,
                 "active_accounts": active_accounts,
                 "auth_retrying_inboxes": auth_retrying_inboxes,

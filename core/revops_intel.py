@@ -179,7 +179,7 @@ class RevOpsIntelligence:
             "recommendations": recommendations,
         }
 
-    def get_winning_angle(self, min_replies: int = 3) -> Optional[str]:
+    def get_winning_angle(self, min_replies: int = 2) -> Optional[str]:
         """Returns highest-converting angle_tag once empirical replies reach statistical floor."""
         try:
             conn = get_connection()

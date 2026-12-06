@@ -58,6 +58,8 @@ BAD_NAME_TOKENS = {
     "handles", "handle", "provides", "provide", "serves", "serve", "starts", "start",
     "runs", "run", "offers", "offer", "works", "work", "looks", "look", "takes",
     "take", "goes", "comes", "every", "someone", "anyone", "nobody", "people",
+    "locale", "request", "default", "homeowner", "resident", "wordpress", "elementor",
+    "theme", "widget", "schema", "estimates", "quote", "quotes", "general",
 }
 
 
@@ -104,9 +106,10 @@ def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
             "property damage", "free local", "#1 ", "iicrc", "global locator",
             "locator", "free ", "comprehensive ", "storm damage", "flood &",
             "flood and", "mitigation &", "emergency plumber", "waterproofing consultant",
-            "restoration in ", "plumbing in ", " office",
+            "drainage and", "mold inspection", "sewage backup",
+            "restoration in ", "plumbing in ", " office", "request an",
         )
-    ) or (low in ("macon", "peoria", "duluth", "akron", "chicago", "austin", "dallas", "atlanta", "about", "home", "contact", "services", "dry", "needs", "began", "stays"))
+    ) or (low in ("macon", "peoria", "duluth", "akron", "chicago", "austin", "dallas", "atlanta", "about", "home", "contact", "services", "dry", "needs", "began", "stays", "request an"))
     if clean and 3 <= len(clean) <= 28 and not bad_company:
         return f"Hey {clean} team,"
     return "Hi there,"
@@ -529,30 +532,36 @@ CRITICAL RULES FOR HIGH REPLY RATE & COMMERCIAL CLARITY:
         pass
 
     is_water_fb = (not icp) or any(k in (icp or "").lower() for k in ("water", "restoration", "flood", "mitigation"))
+    sig_clean = (pitch_angle or "").strip().rstrip(".")
+    sig_hook = (
+        f"Noticing {prompt_company}'s {city} setup ({sig_clean.lower()}), "
+        if (sig_clean and len(sig_clean) <= 95 and has_real_brand and not any(b in sig_clean.lower() for b in ("since 18", "since 19", "flood", "riverside")))
+        else ""
+    )
     if not is_water_fb and offer:
         fallbacks = [
             (
                 default_subj_hint,
-                f"{greeting}\n\nWe help teams turn missed inquiries into booked jobs through automated SMS follow-up right from your current business line. Worth seeing how this works for {prompt_company}, or already covered cleanly?"
+                f"{greeting}\n\n{sig_hook}{{We help|Our team helps}} businesses turn {{missed|unanswered}} calls into booked jobs via automated SMS follow-up off your existing line. {{Worth a quick look|Open to seeing how this fits}} for {prompt_company}, or already covered?"
             ),
         ]
     else:
         fallbacks = [
             (
                 f"{co_short} dispatch",
-                f"{greeting}\n\nWe run a missed-call recovery service for restoration teams—when an emergency call hits voicemail or hold, the homeowner immediately gets a text asking for their address and a damage photo straight to your dispatch phone.\n\nOpen to seeing a quick example for {prompt_company}, or is every call answered live?"
+                f"{greeting}\n\n{sig_hook}{{We run a|Our team provides a}} missed-call recovery service for restoration shops—{{when an emergency call|when an after-hours call}} hits voicemail or hold, the homeowner {{immediately gets a text|receives a fast text}} asking for their address and a damage photo {{straight to your dispatch phone|directly to your on-call cell}}.\n\n{{Open to seeing a quick example|Worth checking a brief preview}} for {prompt_company}, or is every call answered live?"
             ),
             (
                 f"quick q - {co_short}",
-                f"{greeting}\n\nWhen late or busy-hour water calls at {prompt_company} roll past pickup, our service texts callers back right away off your existing number so they send their address and a photo before moving on.\n\nWorth checking a brief sample for {city}, or is every incoming call answered live?"
+                f"{greeting}\n\n{sig_hook}{{When late or busy-hour water calls|When overflow calls}} at {prompt_company} roll past pickup, our service texts callers back {{off your existing number|from your current business line}} so they send their address and a photo {{before dialing elsewhere|before calling another crew}}.\n\n{{Worth checking a brief sample|Open to a quick walkthrough}} for {city}, or is every incoming call answered live?"
             ),
             (
                 f"{city_short} after hours",
-                f"{greeting}\n\nOur done-for-you missed-call intake acts strictly as an overflow backup alongside your existing office line and answering setup—zero new numbers for homeowners and nothing extra for your field crew.\n\nHelpful as backup on busy nights for {prompt_company}, or already airtight?"
+                f"{greeting}\n\n{sig_hook}{{Our done-for-you|Our automated}} missed-call intake {{works strictly as an overflow safety net|sits alongside your office phone and answering setup}}—zero number changes for homeowners and {{nothing extra|no new apps}} for your field crew.\n\n{{Helpful as backup on busy nights|Useful on slammed evenings}} for {prompt_company}, or already airtight?"
             ),
             (
                 f"question for {co_short}",
-                f"{greeting}\n\nRather than losing after-hours water callers to voicemail, we help crews capture the homeowner's street address and damage photo automatically by text so your team starts with ready-to-book job details.\n\nOpen to seeing how it looks with {prompt_company}'s info, or all set right now?"
+                f"{greeting}\n\n{sig_hook}{{Instead of losing|Rather than letting}} unanswered {city} calls {{hit voicemail|hang up on hold}}, we help crews capture the homeowner's street address and damage photo automatically by text so your team starts with {{ready-to-book|photo-verified}} job details.\n\n{{Open to seeing how it looks|Want me to share a quick sample}} with {prompt_company}'s info, or all set right now?"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

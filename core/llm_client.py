@@ -5,6 +5,7 @@ from typing import Dict, Any, Optional
 from config import settings
 
 _GROQ_TPD_EXHAUSTED_UNTIL: Dict[str, float] = {}
+_OLLAMA_UNAVAILABLE_UNTIL: float = 0.0
 
 class LLMClient:
     def __init__(self):
@@ -76,14 +77,17 @@ class LLMClient:
             except Exception as e:
                 print(f"[LLM] {name} call failed: {e}, falling back...")
 
-        # Local Ollama (Completely unlimited, 100% offline)
-        try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                resp = await client.get(f"{self.ollama_url}/api/tags")
-                if resp.status_code == 200:
-                    return await self._call_ollama(prompt, system_prompt)
-        except Exception:
-            pass
+        # Local Ollama (Completely unlimited, 100% offline — cache refusal for 5 mins to prevent 2-3s connect stalls)
+        global _OLLAMA_UNAVAILABLE_UNTIL
+        if time.monotonic() >= _OLLAMA_UNAVAILABLE_UNTIL:
+            try:
+                async with httpx.AsyncClient(timeout=0.8) as client:
+                    resp = await client.get(f"{self.ollama_url}/api/tags")
+                    if resp.status_code == 200:
+                        return await self._call_ollama(prompt, system_prompt)
+                _OLLAMA_UNAVAILABLE_UNTIL = time.monotonic() + 300.0
+            except Exception:
+                _OLLAMA_UNAVAILABLE_UNTIL = time.monotonic() + 300.0
 
         # Built-in Fail-Closed Offline Mock
         return await self._call_heuristic_mock(prompt, system_prompt)
@@ -127,7 +131,7 @@ class LLMClient:
         now_mono = time.monotonic()
         active_models = [m for m in candidate_models if _GROQ_TPD_EXHAUSTED_UNTIL.get(m, 0.0) <= now_mono]
         if not active_models:
-            active_models = candidate_models
+            raise Exception("All Groq models in daily TPD cooldown")
 
         async with httpx.AsyncClient(timeout=30.0) as client:
             for round_idx in range(2):

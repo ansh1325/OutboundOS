@@ -422,25 +422,29 @@ ANTI-SLOP & ZERO-LIE RULES:
                 else:
                     body = f"Closing the loop for {safe_company} — if missed call coverage ever comes up later this year, feel free to reply here."
             elif step == 2:
-                body = (
+                body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"Quick follow-up — most emergency callers hang up instead of waiting on hold or leaving a voicemail. Our missed-call text service responds right away so they send their property address and a damage photo before calling elsewhere.\n\n"
-                    f"Want to see a quick working sample for {safe_company}?"
+                    f"{{Quick follow-up|Checking back briefly}} — most emergency callers {{hang up|move on}} instead of waiting on hold or leaving a voicemail. Our missed-call text service {{responds automatically|replies within seconds}} so they send their property address and a damage photo before {{calling elsewhere|reaching another crew}}.\n\n"
+                    f"{{Want to see a quick working sample|Worth sharing a brief preview}} for {safe_company}?",
+                    max_words=100,
                 )
             elif step == 3:
-                body = (
+                body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"Everything runs done-for-you around your existing office line and answering setup—your customers call the same number and your field crew doesn't need any extra apps.\n\n"
-                    f"Helpful as overflow backup on busy nights, or already airtight?"
+                    f"{{Everything runs done-for-you|Our team handles setup completely}} around your existing office line and answering setup—your customers {{call the exact same number|keep dialing your main line}} and your field crew {{doesn't need any extra apps|learns zero new tools}}.\n\n"
+                    f"{{Helpful as overflow backup|Useful on busy nights}} for {safe_company}, or already airtight?",
+                    max_words=100,
                 )
             elif step == 4:
-                body = (
+                body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"Happy to send over a quick custom preview with {safe_company}'s info so you can see the exact homeowner experience firsthand over email. Fair to share that?"
+                    f"{{Happy to send over a quick custom preview|Can share a brief tailored sample}} with {safe_company}'s info so you can see the {{exact homeowner experience|caller text flow}} firsthand over email. {{Fair to share that|Want me to drop that here}}?",
+                    max_words=100,
                 )
             else:
-                body = (
-                    f"Haven't heard back so I'll leave it here for {safe_company}. If catching missed after-hours calls ever moves up the list, reply anytime."
+                body = sanitize_body(
+                    f"{{Haven't heard back so I'll leave it here|Closing the loop for now}} for {safe_company}. {{If capturing missed after-hours calls ever becomes a priority|If overflow call recovery moves up your list}}, {{reply anytime|feel free to reach back out}}.",
+                    max_words=100,
                 )
 
         cursor.execute("""

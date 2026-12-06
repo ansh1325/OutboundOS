@@ -36,7 +36,7 @@ class AutonomousReactivationAgent:
         WHERE l.status = 'replied'
           AND l.status NOT IN ('meeting_booked', 'call_booked', 'won', 'unsubscribed', 'bounced', 'not_interested')
           AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
-          AND o.sent_at <= datetime('now', '-5 days')
+          AND o.sent_at <= datetime('now', '-2 days')
           AND o.sent_at >= datetime('now', '-14 days')
           AND l.id NOT IN (
               SELECT lead_id FROM outreach WHERE sequence_step = 98
@@ -161,7 +161,7 @@ CRITICAL RULES:
 1. If the prospect already agreed to a call, confirmed a time, or clicked a link, return "should_reactivate": false, "detected_status": "meeting_booked".
 2. If the prospect explicitly asked not to be contacted or said no, return "should_reactivate": false, "detected_status": "unsubscribed".
 3. If the prospect asked to be contacted at a future date (e.g. "call me next month", "in 2 weeks"), return "should_reactivate": false, "reason": "deferred".
-4. ONLY return "should_reactivate": true if the prospect asked for info or showed curiosity, we answered, and then they went completely silent for 5+ days without booking.
+4. ONLY return "should_reactivate": true if the prospect asked for info or showed curiosity, we answered, and then they went completely silent for 48+ hours without booking.
 5. If eligible, write a 1-sentence, relaxed, zero-pressure check-in note in plain text (under 25 words). Never push for a call. Never say "just bumping this". Ask if they still wanted to review the visual or if things got too busy on job sites.
 
 Return valid JSON with:

@@ -197,6 +197,8 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
         'media@', 'feedback@', 'sales@', 'purchaseorder@', 'accounting@', 'invoices@',
         'payroll@', 'legal@', 'dmca@', 'compliance@', 'security@',
         'welcome@', 'help@', 'subscriptions@', 'customersupport@',
+        'confirmation@', 'appointments@', 'scheduling@', 'alerts@', 'notifications@',
+        'newsletter@', 'orders@', 'warranty@', 'do-not-reply@',
         'adminstration@', 'suport@', 'contac@', 'managment@', 'recption@', 'servcie@',
     )):
         return False
@@ -242,10 +244,14 @@ def _is_generic_brand(name: str) -> bool:
         return True
     if low in ("about us", "home", "contact", "contact us", "services", "iicrc", "same", "storm damage", "orlando office"):
         return True
-    if re.search(r"\b(?:restoration|plumbing|water damage|water mitigation|waterproofing|mold remediation)\s+(?:services\s+|companies\s+)?(?:in|of|near|for)\s+[a-z]", low):
+    if re.search(r"\b(?:restoration|plumbing|water damage|water mitigation|waterproofing|mold remediation|mold removal|mold inspection|sewage backup|drainage and waterproofing)\b", low) and (
+        " in " in low or " & " in low or " and " in low or low.endswith(("fl", "tx", "ga", "ca", "az", "in", "ri", "sc", "nc", "va", "md", "wa", "or", "st", "services", "clearwater")) or "fort myers" in low or "south bend" in low or "grand prairie" in low
+    ):
+        return True
+    if low in ("request an", "get a", "learn more", "schedule now"):
         return True
     return low.startswith(GENERIC_BRAND_TOKENS) or any(
-        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies")
+        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies", "request an")
     )
 
 
@@ -287,6 +293,62 @@ def _clean_brand(raw_title: str, dom_slug: str) -> str:
         else:
             result = dom_slug.title()
     return "" if _is_generic_brand(result) else result
+
+
+def _extract_json_ld_details(html: str) -> Dict[str, str]:
+    """Extracts authoritative business brand & founder name cleanly from Schema.org JSON-LD blocks (0ms, $0)."""
+    import json as _json
+    out = {"company_name": "", "founder": ""}
+    if not html or "application/ld+json" not in html.lower():
+        return out
+    from core.clean_copywriter import _safe_first_name
+    for block in re.findall(r'<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', html, re.I | re.S):
+        try:
+            data = _json.loads(block.strip())
+        except Exception:
+            continue
+        items = data if isinstance(data, list) else (data.get("@graph", [data]) if isinstance(data, dict) else [])
+        for obj in items:
+            if not isinstance(obj, dict):
+                continue
+            otype = str(obj.get("@type") or "").lower()
+            if any(k in otype for k in ("business", "organization", "plumber", "contractor", "homeandconstruction")):
+                nm = str(obj.get("name") or obj.get("legalName") or "").strip()
+                if nm and 3 <= len(nm) <= 42 and not _is_generic_brand(nm) and not out["company_name"]:
+                    out["company_name"] = nm
+                for key in ("founder", "employee", "author"):
+                    fobj = obj.get(key)
+                    if isinstance(fobj, list) and fobj:
+                        fobj = fobj[0]
+                    fnm = str(fobj.get("name") if isinstance(fobj, dict) else fobj or "").strip()
+                    if fnm and _safe_first_name(fnm) and not out["founder"]:
+                        out["founder"] = fnm
+            elif "person" in otype and not out["founder"]:
+                fnm = str(obj.get("name") or "").strip()
+                if fnm and _safe_first_name(fnm):
+                    out["founder"] = fnm
+    return out
+
+
+def _extract_factual_site_signal(text: str, domain: str = "", raw_html: str = "") -> str:
+    """Builds a short factual 0ms observation strictly from scraped website text/HTML (never invents stats or dates)."""
+    low = (text or "").lower()
+    html_low = (raw_html or "").lower()
+    notes: List[str] = []
+    if any(k in low for k in ("24/7", "24 hour", "24-hour", "after hours", "after-hours emergency")):
+        notes.append("24/7 emergency response")
+    if "family owned" in low or "family-owned" in low:
+        notes.append("family-owned service")
+    for spec in ("basement waterproofing", "crawl space", "mold remediation", "water damage", "fire and water", "sewage cleanup"):
+        if spec in low:
+            notes.append(spec)
+            break
+    if 'href="tel:' in html_low or "href='tel:" in html_low:
+        if 'type="file"' not in html_low and "type='file'" not in html_low:
+            notes.append("phone-first intake without photo upload")
+    if not notes:
+        return ""
+    return ", ".join(notes[:2])
 
 
 def _decode_cfemail(hex_str: str) -> str:
@@ -440,14 +502,21 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
             if _safe_first_name(cand_dm):
                 dm = cand_dm
 
+        jld = _extract_json_ld_details(html)
+        if not dm and jld.get("founder"):
+            dm = jld["founder"]
+        if jld.get("company_name") and not details.get("company_name"):
+            details["company_name"] = jld["company_name"]
+
         return chosen, phone, dm
 
     candidate_urls = [url]
-    for path in ("/contact", "/contact-us", "/about", "/team"):
+    for path in ("/contact", "/contact-us", "/about-us", "/about", "/team"):
         u = f"{root_url}{path}"
         if u.rstrip('/') != url.rstrip('/') and u not in candidate_urls:
             candidate_urls.append(u)
 
+    raw_html_chunks: List[str] = []
     try:
         async with httpx.AsyncClient(timeout=2.8, follow_redirects=True, headers=headers) as client:
             async def _get_and_extract(target_url: str) -> bool:
@@ -455,6 +524,8 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
                     resp = await client.get(target_url)
                     if resp.status_code == 200 and resp.text:
                         details['reachable'] = True
+                        if len(raw_html_chunks) < 2:
+                            raw_html_chunks.append(resp.text[:15000])
                         chosen, phone, dm = extract_from_html(resp.text)
                         if chosen:
                             is_curr_generic = (not details['email']) or any(
@@ -496,6 +567,9 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
         details['email'] = ''
         details['rejected_icp'] = True
         return details
+
+    if not details.get("pitch_angle"):
+        details["pitch_angle"] = _extract_factual_site_signal(joined_all, domain=site_host, raw_html=" ".join(raw_html_chunks))
 
     # Run LLM Intelligence only when multiple emails or personal owner lookup is needed (conserves daily LLM TPD quota)
     is_generic_email = (not details['email']) or any(
