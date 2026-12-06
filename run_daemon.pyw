@@ -13,6 +13,7 @@ LOG_FILE = LOG_DIR / "agent_daemon.log"
 LOCK_FILE = LOG_DIR / "daemon_start.lock"
 STOP_FLAG = LOG_DIR / "agent_stopped.flag"
 PID_FILE = LOG_DIR / "daemon.pid"
+PROMO_PID_FILE = LOG_DIR / "promo.pid"
 TASK_NAME = "GTM_Autonomous_Agent_Watchdog"
 
 
@@ -34,9 +35,32 @@ def _rotate_log_if_needed() -> None:
         pass
 
 
-def _write_pid(pid: int) -> None:
+def _write_pid(pid: int, path: Path = PID_FILE) -> None:
     try:
-        PID_FILE.write_text(str(pid), encoding="utf-8")
+        path.write_text(str(pid), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _kill_pid_file(path: Path) -> None:
+    if not path.exists():
+        return
+    raw_pid = path.read_text(encoding="utf-8", errors="ignore").strip()
+    if raw_pid.isdigit():
+        pid = int(raw_pid)
+        try:
+            if sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(pid)],
+                    capture_output=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            else:
+                os.kill(pid, 15)
+        except OSError:
+            pass
+    try:
+        path.unlink()
     except OSError:
         pass
 
@@ -53,25 +77,8 @@ def _stop_daemon() -> int:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
 
-    if PID_FILE.exists():
-        raw_pid = PID_FILE.read_text(encoding="utf-8", errors="ignore").strip()
-        if raw_pid.isdigit():
-            pid = int(raw_pid)
-            try:
-                if sys.platform == "win32":
-                    subprocess.run(
-                        ["taskkill", "/T", "/F", "/PID", str(pid)],
-                        capture_output=True,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
-                else:
-                    os.kill(pid, 15)
-            except OSError:
-                pass
-        try:
-            PID_FILE.unlink()
-        except OSError:
-            pass
+    _kill_pid_file(PID_FILE)
+    _kill_pid_file(PROMO_PID_FILE)
 
     with open(LOG_FILE, "a", encoding="utf-8") as log:
         log.write(f"\n=== [{time.strftime('%Y-%m-%d %H:%M:%S')}] GTM Agent explicitly stopped (--stop). ===\n")
@@ -235,11 +242,12 @@ def main() -> int:
             creationflags=base_flags,
             close_fds=True,
         )
-    _write_pid(proc.pid)
+    _write_pid(proc.pid, PID_FILE)
     promo_script = BASE_DIR / "scripts" / "promo_agent.py"
     if promo_script.exists():
         try:
-            subprocess.Popen(
+            _kill_pid_file(PROMO_PID_FILE)
+            promo_proc = subprocess.Popen(
                 [str(VENV_PYTHON), "-u", str(promo_script), "--daemon"],
                 cwd=str(BASE_DIR),
                 env=env,
@@ -249,6 +257,7 @@ def main() -> int:
                 creationflags=base_flags,
                 close_fds=True,
             )
+            _write_pid(promo_proc.pid, PROMO_PID_FILE)
         except Exception:
             pass
     return 0
