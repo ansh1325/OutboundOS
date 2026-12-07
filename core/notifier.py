@@ -338,7 +338,7 @@ class RemoteNotifier:
     def build_daily_digest_summary(self, window_hours: int = 6) -> dict:
         """Collects last-N-hours work + daily outreach, reply, pipeline, and inbox health telemetry."""
         from database import get_connection
-        from core.account_pool import get_pacific_day_start_utc_str
+        from core.account_pool import account_pool, get_pacific_day_start_utc_str
 
         pt_start_utc = get_pacific_day_start_utc_str()
         win_modifier = f"-{int(window_hours)} hours"
