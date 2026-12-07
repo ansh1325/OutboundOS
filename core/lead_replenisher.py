@@ -211,10 +211,13 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
             return False
         if len(local_part) >= 28:
             return False
-    # Exact-match rank-and-rent SEO farm domains frequently bounce on dead info@ mailboxes
+    # Exact-match rank-and-rent SEO farm domains frequently bounce on dead info@/contact@ mailboxes
     dom_slug = email_domain.split(".", 1)[0]
-    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service") if kw in dom_slug)
-    if len(dom_slug) >= 26 and kw_hits >= 3 and local_part in ("info", "hello", "contact", "quote", "estimates"):
+    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service", "mold", "removal", "remediation", "experts") if kw in dom_slug)
+    is_doorway_slug = (len(dom_slug) >= 18 and kw_hits >= 3) or any(
+        tok in dom_slug for tok in ("moldremoval", "moldexperts", "waterdamagepros", "remediationpros", "moldremediation")
+    )
+    if is_doorway_slug and local_part in ("info", "hello", "contact", "quote", "estimates", "team"):
         return False
     if website_domain and email_domain not in FREE_EMAIL_DOMAINS:
         site_root = _root_domain(website_domain)
@@ -243,7 +246,7 @@ def _is_generic_brand(name: str) -> bool:
         return True
     if re.match(r"^\d+\s+", low) or sum(1 for c in low if c.isdigit()) >= 4 or re.search(r"\(\d{3}\)|\d{3}[-.\s]\d{3}", low):
         return True
-    if low in ("about us", "home", "contact", "contact us", "services", "iicrc", "same", "storm damage", "orlando office"):
+    if low in ("about us", "home", "contact", "contact us", "services", "iicrc", "same", "storm damage", "orlando office", "my blog", "just another wordpress site", "home page", "welcome"):
         return True
     if re.search(r"\b(?:restoration|plumbing|water damage|water mitigation|waterproofing|mold remediation|mold removal|mold inspection|sewage backup|drainage and waterproofing)\b", low) and (
         " in " in low or " & " in low or " and " in low or low.endswith(("fl", "tx", "ga", "ca", "az", "in", "ri", "sc", "nc", "va", "md", "wa", "or", "st", "services", "clearwater")) or "fort myers" in low or "south bend" in low or "grand prairie" in low
@@ -252,7 +255,7 @@ def _is_generic_brand(name: str) -> bool:
     if low in ("request an", "get a", "learn more", "schedule now"):
         return True
     return low.startswith(GENERIC_BRAND_TOKENS) or any(
-        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies", "request an")
+        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies", "request an", "my blog", "wordpress")
     )
 
 
@@ -753,9 +756,9 @@ class LeadReplenisher:
         combined_metros = custom_metro_list + [m for m in TARGET_METROS if m[0].lower() not in seen_custom]
 
         attempts = 0
-        max_attempts_per_cycle = min(len(combined_metros), 15)
+        max_attempts_per_cycle = min(len(combined_metros), 24)
         start_mono = time.monotonic()
-        metro_deadline = start_mono + 65.0
+        metro_deadline = start_mono + 75.0
         while len(added_leads) < target_count and attempts < max_attempts_per_cycle:
             if time.monotonic() >= metro_deadline:
                 print(f"[LeadReplenisher] Soft metro budget reached ({int(time.monotonic() - start_mono)}s); wrapping cleanly at metro_idx={metro_idx}.")
@@ -769,7 +772,7 @@ class LeadReplenisher:
                 batch_metros.append((c0, s0, camp_loc, 0))
                 attempts += 1
             else:
-                for _ in range(2):
+                for _ in range(3):
                     if attempts >= max_attempts_per_cycle:
                         break
                     c_m, s_m = combined_metros[metro_idx % len(combined_metros)]
@@ -867,7 +870,7 @@ class LeadReplenisher:
                     if '?' in href_lower and any(tok in href_lower for tok in ('city=', 'state=', 'zip=', 'find=')):
                         continue
 
-                    domain = href.replace('https://', '').replace('http://', '').replace('www.', '').split('/')[0].lower()
+                    domain = href.replace('https://', '').replace('http://', '').split('/')[0].lower().removeprefix('www.')
                     if not domain or domain.endswith(('.org', '.gov', '.edu', '.mil')) or domain in existing_domains or domain in seen_batch_domains:
                         continue
 
@@ -917,9 +920,9 @@ class LeadReplenisher:
                 except asyncio.TimeoutError:
                     crawled_batch = []
 
+            from core.hunter_engine import verify_email_sync
+            pre_serp = []
             for href, domain, clean_name, city, state, full_loc, site_info in crawled_batch:
-                if len(added_leads) >= target_count:
-                    break
                 email = (site_info.get('email') or '').strip().lower()
                 if not email or '@' not in email or site_info.get('rejected_icp'):
                     continue
@@ -927,27 +930,35 @@ class LeadReplenisher:
                     continue
                 if email in existing_emails or is_email_suppressed(email):
                     continue
-
                 email_domain = email.split('@')[1].strip().lower()
                 if email_domain not in FREE_EMAIL_DOMAINS and email_domain in existing_domains:
                     continue
-
-                phone = site_info.get('phone') or ""
-                dm = site_info.get('decision_maker') or "Owner"
-                pitch_angle = site_info.get('pitch_angle') or ""
                 llm_co = (site_info.get('company_name') or "").strip()
                 if llm_co and 3 <= len(llm_co) <= 38 and not _is_generic_brand(llm_co):
                     clean_name = llm_co
+                if _is_generic_brand(clean_name):
+                    continue
+                pre_serp.append((href, domain, clean_name, city, state, full_loc, site_info, email, email_domain))
 
-                from core.hunter_engine import verify_email_sync
-                h_ver = await loop.run_in_executor(
-                    None,
-                    verify_email_sync,
-                    email,
-                    None,
-                    bool(site_info.get('reachable')),
-                    False,
-                )
+            serp_verifications = await asyncio.gather(
+                *[
+                    loop.run_in_executor(None, verify_email_sync, entry[7], None, bool(entry[6].get('reachable')), False)
+                    for entry in pre_serp
+                ],
+                return_exceptions=True,
+            ) if pre_serp else []
+
+            for entry, h_ver in zip(pre_serp, serp_verifications):
+                if len(added_leads) >= target_count:
+                    break
+                if not isinstance(h_ver, dict):
+                    continue
+                href, domain, clean_name, city, state, full_loc, site_info, email, email_domain = entry
+                if email in existing_emails or (email_domain not in FREE_EMAIL_DOMAINS and email_domain in existing_domains):
+                    continue
+                phone = site_info.get('phone') or ""
+                dm = site_info.get('decision_maker') or "Owner"
+                pitch_angle = site_info.get('pitch_angle') or ""
                 if not h_ver.get("mx_valid") or h_ver.get("status") == "invalid" or h_ver.get("confidence", 0) <= 0:
                     continue
 
@@ -1075,7 +1086,7 @@ class LeadReplenisher:
             seen_extra_doms = set()
             for cand in extra_candidates:
                 site_url = (cand.get("website") or "").strip()
-                dom = site_url.replace("https://", "").replace("http://", "").replace("www.", "").split("/")[0].lower()
+                dom = site_url.replace("https://", "").replace("http://", "").split("/")[0].lower().removeprefix("www.")
                 if dom and (dom in existing_domains or dom in seen_extra_doms):
                     continue
                 if any(b in site_url.lower() for b in BLOCKED_DOMAINS):
@@ -1107,9 +1118,9 @@ class LeadReplenisher:
 
             loop = asyncio.get_running_loop()
             fallback_loc = metros_searched[0] if metros_searched else (hunt_loc or "United States")
+            from core.hunter_engine import verify_email_sync
+            pre_extra = []
             for cand, dom, s_info in ready_extra:
-                if len(added_leads) >= target_count or time.monotonic() >= start_mono + 112.0:
-                    break
                 if s_info.get("rejected_icp"):
                     continue
                 site_url = (cand.get("website") or "").strip()
@@ -1127,23 +1138,32 @@ class LeadReplenisher:
                 email_dom = direct_email.split("@", 1)[1].strip().lower()
                 if email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains:
                     continue
-                from core.hunter_engine import verify_email_sync
-                h_ver = await loop.run_in_executor(
-                    None,
-                    verify_email_sync,
-                    direct_email,
-                    None,
-                    bool(s_info.get("reachable")),
-                    False,
-                )
-                if not h_ver.get("mx_valid") or h_ver.get("status") == "invalid" or h_ver.get("confidence", 0) <= 0:
-                    continue
 
                 cname = (s_info.get("company_name") or cand.get("company_name") or "").strip()[:45]
                 if _is_generic_brand(cname):
                     slug = (dom.split(".")[0] if dom else "").replace("-", " ").title()
                     cname = slug if slug and not _is_generic_brand(slug) else ""
                 if len(cname) < 3 or _is_generic_brand(cname):
+                    continue
+                pre_extra.append((cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname))
+
+            extra_verifications = await asyncio.gather(
+                *[
+                    loop.run_in_executor(None, verify_email_sync, item[4], None, bool(item[2].get("reachable")), False)
+                    for item in pre_extra
+                ],
+                return_exceptions=True,
+            ) if pre_extra else []
+
+            for item, h_ver in zip(pre_extra, extra_verifications):
+                if len(added_leads) >= target_count or time.monotonic() >= start_mono + 112.0:
+                    break
+                if not isinstance(h_ver, dict):
+                    continue
+                cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname = item
+                if direct_email in existing_emails or (email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains):
+                    continue
+                if not h_ver.get("mx_valid") or h_ver.get("status") == "invalid" or h_ver.get("confidence", 0) <= 0:
                     continue
 
                 base_score = _score_lead_priority(direct_email, dm_name, pitch_val, source=cand.get("source") or "web_serp")
