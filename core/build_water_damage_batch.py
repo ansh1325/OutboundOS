@@ -7,7 +7,7 @@ from bs4 import BeautifulSoup
 from database import save_campaign, save_lead, save_outreach, get_connection
 
 EMAIL_REGEX = re.compile(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+')
-PHONE_REGEX = re.compile(r'(\+?1?[-.\s]?\(?[0-9]{3}\)?[-.\s]?[0-9]{3}[-.\s]?[0-9]{4})')
+PHONE_REGEX = re.compile(r'(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)[-.\s]?\d{3}[-.\s]?\d{4}|\d{3}[-.\s]\d{3}[-.\s]\d{4})(?!\d)')
 OWNER_TITLE_REGEX = re.compile(r'\b(Owner|Founder|President|CEO|Master Restorer|Director)\s*[:\-–]?\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)', re.IGNORECASE)
 
 BLOCKED_DOMAINS = [

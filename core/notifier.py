@@ -146,6 +146,33 @@ class RemoteNotifier:
             f"• <b>Warmups Today:</b> {warmups_today} | <b>Active Inboxes:</b> {active_accounts}" + (f" | <b>Auto-Retrying Inboxes:</b> {auth_retrying}" if auth_retrying else ""),
         ]
 
+        hot_leads = summary.get("hot_pipeline_leads") or []
+        if hot_leads:
+            lines.append("")
+            lines.append("<b>🔥 Meetings Ready &amp; Active Warm Leads:</b>")
+            for hl in hot_leads[:6]:
+                co = _html.escape(str(hl.get("company_name") or "Lead"))
+                st_lbl = _html.escape(str(hl.get("status") or ""))
+                loc = _html.escape(str(hl.get("location") or ""))
+                em = _html.escape(str(hl.get("email") or ""))
+                web = _html.escape(str(hl.get("website") or ""))
+                inb = _html.escape(str(hl.get("assigned_inbox") or ""))
+                raw_ph = str(hl.get("phone") or "").strip()
+                digits_only = "".join(ch for ch in raw_ph if ch.isdigit())
+                # Filter out legacy scraped Unix timestamps (e.g. 1795898435)
+                valid_ph = raw_ph if (raw_ph and not digits_only.startswith(("16", "17", "18")) and any(sep in raw_ph for sep in ("-", "(", "+", " "))) else ""
+                snip_raw = str(hl.get("latest_reply") or "").splitlines()[0][:110] if hl.get("latest_reply") else ""
+                detail_bits = [f"<code>{em}</code>"]
+                if valid_ph:
+                    detail_bits.append(_html.escape(valid_ph))
+                if web:
+                    detail_bits.append(web)
+                if inb:
+                    detail_bits.append(f"via {inb}")
+                lines.append(f"  • <b>{co}</b> [{st_lbl}]" + (f" ({loc})" if loc else "") + ": " + " | ".join(detail_bits))
+                if snip_raw:
+                    lines.append(f"    <i>\"{_html.escape(snip_raw)}\"</i>")
+
         if inbox_rows:
             lines.append("")
             lines.append("<b>Per-Inbox Status:</b>")
@@ -513,6 +540,37 @@ class RemoteNotifier:
             cur.execute("SELECT COUNT(*) as cnt FROM email_accounts WHERE status = 'auth_required'")
             auth_retrying_inboxes = cur.fetchone()["cnt"]
 
+            cur.execute(
+                """
+                SELECT l.id, l.company_name, l.email, l.phone, l.website, l.location, l.status,
+                       l.decision_maker, ea.email AS assigned_inbox,
+                       (
+                           SELECT o.reply_snippet FROM outreach o
+                           WHERE o.lead_id = l.id AND o.status = 'replied'
+                           ORDER BY o.id DESC LIMIT 1
+                       ) AS latest_reply,
+                       (
+                           SELECT o.sent_at FROM outreach o
+                           WHERE o.lead_id = l.id AND o.status = 'replied'
+                           ORDER BY o.id DESC LIMIT 1
+                       ) AS replied_at
+                FROM leads l
+                LEFT JOIN email_accounts ea ON l.assigned_account_id = ea.id
+                WHERE l.status IN ('meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won', 'replied')
+                ORDER BY
+                    CASE l.status
+                        WHEN 'won' THEN 0
+                        WHEN 'hot_deal_in_progress' THEN 1
+                        WHEN 'meeting_booked' THEN 2
+                        WHEN 'call_booked' THEN 3
+                        ELSE 4
+                    END,
+                    l.id DESC
+                LIMIT 8
+                """
+            )
+            hot_pipeline_leads = [dict(r) for r in cur.fetchall()]
+
             return {
                 "window_hours": window_hours,
                 "emails_sent_window": emails_sent_window,
@@ -538,6 +596,7 @@ class RemoteNotifier:
                 "auth_retrying_inboxes": auth_retrying_inboxes,
                 "auto_rehab_accounts": auto_rehab_accounts,
                 "degraded_accounts": degraded_accounts,
+                "hot_pipeline_leads": hot_pipeline_leads,
             }
         finally:
             conn.close()

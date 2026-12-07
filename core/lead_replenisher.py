@@ -12,7 +12,7 @@ from database import get_connection, save_lead, save_outreach, get_system_state,
 from core.notifier import notifier
 
 EMAIL_REGEX = re.compile(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+')
-PHONE_REGEX = re.compile(r'(\+?1?[-.\s]?\(?[0-9]{3}\)?[-.\s]?[0-9]{3}[-.\s]?[0-9]{4})')
+PHONE_REGEX = re.compile(r'(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)[-.\s]?\d{3}[-.\s]?\d{4}|\d{3}[-.\s]\d{3}[-.\s]\d{4})(?!\d)')
 OWNER_TITLE_REGEX = re.compile(
     r'\b(?i:Owner|Founder|President|CEO|Master Restorer|Director|General Manager)\s*[:\-–]?\s*([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)'
     r'|([A-Z][a-z]{1,15}\s+[A-Z][a-z]{1,15})\s*,\s*(?i:Owner|Founder|President|CEO|Master Restorer|Director|General Manager)'
