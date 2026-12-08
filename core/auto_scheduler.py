@@ -238,14 +238,15 @@ class AutoScheduler:
                 camp_id = self._get_primary_active_campaign_id()
                 if camp_id is not None:
                     current_buf = lead_replenisher.get_uncontacted_lead_count(camp_id)
-                    low_threshold = max(25, int(daily_cap * 0.5))
+                    low_threshold = max(30, min(500, remaining_cap or daily_cap))
                     low_buffer = (current_buf < low_threshold) and remaining_cap > 0
                     should_replenish = self._hours_since_state("last_replenish_run", min_hours=20.0) or (
                         low_buffer and self._hours_since_state("last_replenish_run", min_hours=0.20)
                     )
                     if should_replenish:
-                        target_buffer = min(60, max(30, remaining_cap or 30))
-                        dynamic_batch = min(25, max(15, remaining_cap or 20))
+                        target_buffer = low_threshold
+                        deficit = max(15, target_buffer - current_buf)
+                        dynamic_batch = min(100, max(20, deficit))
                         replenish_res = await asyncio.wait_for(
                             lead_replenisher.ensure_lead_buffer(
                                 campaign_id=camp_id,
@@ -275,14 +276,15 @@ class AutoScheduler:
 
             sent_count = res.get("followups_sent", 0) + res.get("new_leads_contacted", 0)
             held_outside = res.get("held_outside_hours", 0)
+            held_cooldown = res.get("held_cooldown", 0)
             remaining_after = res.get("remaining_daily_capacity", 0)
 
             set_system_state("last_daily_cycle_run", now_str)
             set_system_state("last_cycle_stats", str(res))
-            if sent_count > 0 and remaining_after > 0:
-                # Active pool still has capacity: run next 4-min cooled inbox wave in 5 mins
-                self._held_retry_until = now_local + timedelta(minutes=5)
-                print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Remaining capacity: {remaining_after}). Next wave in 5 mins.")
+            if (sent_count > 0 or held_cooldown > 0) and remaining_after > 0:
+                # Active pool has cooled/pending sends left today: re-check rapidly every 60s until 100% finished
+                self._held_retry_until = now_local + timedelta(seconds=60)
+                print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Cooldown-queued: {held_cooldown}, Remaining capacity: {remaining_after}). Next wave in 60s.")
             elif held_outside > 0 and remaining_after > 0:
                 # Later US timezones still opening today; check again in 10 mins
                 self._held_retry_until = now_local + timedelta(minutes=10)
@@ -293,7 +295,20 @@ class AutoScheduler:
                 print(f"[AutoScheduler] Capacity remains today ({remaining_after}); retrying lead replenishment & dispatch in 12 mins.")
             else:
                 self._held_retry_until = None
-                print(f"[AutoScheduler] Daily cycle completed. Next run scheduled after Pacific midnight / 24h.")
+                print(f"[AutoScheduler] Daily cycle 100% completed! Next run scheduled after Pacific midnight / 24h.")
+                try:
+                    today_pt = datetime.now(PACIFIC_TZ).date().isoformat()
+                    if get_system_state("last_daily_complete_pt_date", "") != today_pt and res.get("total_sent_today", 0) > 0:
+                        from core.notifier import notifier
+                        done_msg = (
+                            f"✅ <b>Daily Quota 100% Completed ({today_pt})</b>\n\n"
+                            f"All <b>{res.get('total_sent_today', 0)}</b> outreach emails completed across "
+                            f"<b>{res.get('accounts_in_pool', 0)}</b> active inbox(es). Zero daily capacity left unused."
+                        )
+                        if await notifier.send_telegram_alert(done_msg):
+                            set_system_state("last_daily_complete_pt_date", today_pt)
+                except Exception as comp_err:
+                    print(f"[AutoScheduler] Completion Telegram notice: {comp_err}")
 
             # 3b. Autonomous 7-Day Ghosted Lead Reactivation Sweep
             try:
@@ -425,13 +440,32 @@ class AutoScheduler:
                 except Exception:
                     pass
 
+        from core.account_pool import account_pool
+        from core.lead_replenisher import lead_replenisher
+        pool_summary = account_pool.get_pool_summary()
+        total_cap = int(pool_summary.get("total_capacity_today", 0) or 0)
+        sent_today = int(pool_summary.get("total_sent_today", 0) or 0)
+        remaining_cap = int(pool_summary.get("remaining_capacity", 0) or 0)
+        active_accs = int(pool_summary.get("total_accounts", 0) or 0)
+        comp_pct = round((sent_today / total_cap) * 100.0, 1) if total_cap > 0 else 100.0
+        camp_id = self._get_primary_active_campaign_id()
+        ready_buf = lead_replenisher.get_uncontacted_lead_count(camp_id) if camp_id is not None else 0
+        waiting_hours = bool(self._held_retry_until and datetime.now() < self._held_retry_until)
+
         return {
             "daemon_running": self._is_active,
             "last_run": last_run,
             "next_scheduled_run": next_run,
             "check_interval_seconds": self._check_interval_seconds,
             "laptop_reboot_resilient": True,
-            "waiting_for_business_hours": bool(self._held_retry_until and datetime.now() < self._held_retry_until),
+            "waiting_for_business_hours": waiting_hours,
+            "active_accounts": active_accs,
+            "sent_today": sent_today,
+            "daily_quota_total": total_cap,
+            "remaining_daily_capacity": remaining_cap,
+            "daily_completion_pct": comp_pct,
+            "daily_work_complete": (total_cap > 0 and remaining_cap == 0),
+            "ready_leads_buffer": ready_buf,
             "last_cycle_summary": last_stats
         }
 

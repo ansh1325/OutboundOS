@@ -30,7 +30,24 @@ class SequenceManager:
         "leak response",
     )
 
-    async def process_active_cadence(self) -> Dict[str, Any]:
+    @staticmethod
+    def _compute_adaptive_cooldown_seconds(remaining_capacity: int, active_accounts: int) -> int:
+        """
+        Computes per-account cooldown so remaining daily quota finishes before US close,
+        even after mid-day shutdowns or when scaling across N accounts.
+        """
+        if remaining_capacity <= 0 or active_accounts <= 0:
+            return 180
+        from zoneinfo import ZoneInfo
+        now_pt = datetime.now(ZoneInfo("America/Los_Angeles"))
+        close_pt = now_pt.replace(hour=20, minute=30, second=0, microsecond=0)
+        secs_left = max(300.0, (close_pt - now_pt).total_seconds())
+        per_acc_remaining = max(1, (remaining_capacity + active_accounts - 1) // active_accounts)
+        if secs_left <= 4.5 * 3600.0:
+            return max(45, min(180, int((secs_left * 0.65) / per_acc_remaining)))
+        return 180
+
+    async def process_active_cadence(self, cooldown_seconds: Optional[int] = None) -> Dict[str, Any]:
         """Runs cadence check and sends due follow-ups based on optimal spacing."""
         conn = get_connection()
         cursor = conn.cursor()
@@ -51,7 +68,13 @@ class SequenceManager:
 
         sent_followups = 0
         held_outside_hours = 0
+        held_cooldown = 0
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        pool_pre = account_pool.get_pool_summary()
+        active_cnt = max(1, int(pool_pre.get("total_accounts", 1) or 1))
+        rem_cap_pre = int(pool_pre.get("remaining_capacity", 0) or 0)
+        eff_cooldown = cooldown_seconds if cooldown_seconds is not None else self._compute_adaptive_cooldown_seconds(rem_cap_pre, active_cnt)
+        is_catchup = eff_cooldown < 180
 
         # Group by lead ID to find the highest completed step
         lead_highest_step = {}
@@ -81,7 +104,8 @@ class SequenceManager:
             assigned_acc_id = latest.get("assigned_account_id")
             if not safe_mailer.can_send_today(account_id=assigned_acc_id):
                 continue
-            if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=240):
+            if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=eff_cooldown):
+                held_cooldown += 1
                 continue
 
             last_step = latest["sequence_step"]
@@ -173,7 +197,7 @@ class SequenceManager:
                             cursor.execute("UPDATE leads SET assigned_account_id = ? WHERE id = ?", (used_acc_id, lead_id))
                         conn.commit()
                         sent_followups += 1
-                        await safe_mailer.wait_human_delay()
+                        await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
                     elif res.get("limit_exceeded"):
                         print(f"[Cadence] ⏳ Account {assigned_acc_id} reached Google rolling daily limit. Preserving Touch {next_step} for next cycle.")
                         continue
@@ -199,20 +223,26 @@ class SequenceManager:
                         conn.commit()
 
         conn.close()
-        return {"followups_sent": sent_followups, "held_outside_hours": held_outside_hours}
+        return {"followups_sent": sent_followups, "held_outside_hours": held_outside_hours, "held_cooldown": held_cooldown}
 
     async def run_daily_outreach_cycle(self) -> Dict[str, Any]:
         """
         Master Daily Sending Controller:
         1. Priority 1: Dispatches due follow-up emails (Touch 2, 3, 4, 5).
-        2. Priority 2: Fills remaining daily quota (up to 30/day per account) with fresh Touch 1 emails.
+        2. Priority 2: Fills remaining daily quota across ALL N active accounts with fresh Touch 1 emails.
         3. Priority 3: Polls inboxes via IMAP for prospect replies and halts replied sequences.
-        Guarantees strict 30 emails/day cap per account across your inbox pool.
         """
+        pool_now = account_pool.get_pool_summary()
+        active_cnt = max(1, int(pool_now.get("total_accounts", 1) or 1))
+        rem_cap_now = int(pool_now.get("remaining_capacity", 0) or 0)
+        eff_cooldown = self._compute_adaptive_cooldown_seconds(rem_cap_now, active_cnt)
+        is_catchup = eff_cooldown < 180
+
         # Step 1: Send due follow-ups first
-        followup_results = await self.process_active_cadence()
+        followup_results = await self.process_active_cadence(cooldown_seconds=eff_cooldown)
         followups_sent = followup_results.get("followups_sent", 0)
         held_outside_hours = followup_results.get("held_outside_hours", 0)
+        held_cooldown = followup_results.get("held_cooldown", 0)
 
         # Step 2: Fill remaining quota with fresh Touch 1 leads
         new_leads_sent = 0
@@ -248,17 +278,17 @@ class SequenceManager:
                 held_outside_hours += 1
                 continue
 
-            # Ensure an account is available and cooled down (4-minute per-account pacing with round-robin interleaving)
-            account = account_pool.get_next_available_account(min_cooldown_seconds=240)
+            # Ensure an account is available and cooled down (adaptive per-account pacing across all N inboxes)
+            account = account_pool.get_next_available_account(min_cooldown_seconds=eff_cooldown)
             if not account:
-                wait_sec = account_pool.get_min_wait_for_available_account(min_cooldown_seconds=240)
+                wait_sec = account_pool.get_min_wait_for_available_account(min_cooldown_seconds=eff_cooldown)
                 if wait_sec is None:
                     print("[DailyCycle] All active inboxes have hit today's limit. Stopping fresh sends until next cycle.")
                     break
                 sleep_sec = min(max(wait_sec + 1.5, 5.0), 300.0)
                 print(f"[DailyCycle] Waiting {int(sleep_sec)}s for next account cooldown before dispatching {lead['company_name']}...")
                 await asyncio.sleep(sleep_sec)
-                account = account_pool.get_next_available_account(min_cooldown_seconds=240)
+                account = account_pool.get_next_available_account(min_cooldown_seconds=eff_cooldown)
                 if not account:
                     continue
 
@@ -290,7 +320,7 @@ class SequenceManager:
                                (acc_id, lead["id"]))
                 conn.commit()
                 new_leads_sent += 1
-                await safe_mailer.wait_human_delay()
+                await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
             elif res.get("limit_exceeded"):
                 print(f"[DailyCycle] ⏳ Account {account['email']} reached Google rolling daily limit. Preserving {lead['company_name']} for next cycle.")
                 continue
@@ -326,6 +356,7 @@ class SequenceManager:
             "followups_sent": followups_sent,
             "new_leads_contacted": new_leads_sent,
             "held_outside_hours": held_outside_hours,
+            "held_cooldown": held_cooldown,
             "total_sent_today": summary.get("total_sent_today", followups_sent + new_leads_sent),
             "remaining_daily_capacity": summary.get("remaining_capacity", 0),
             "replies_detected": poll_res.get("new_replies_found", 0),

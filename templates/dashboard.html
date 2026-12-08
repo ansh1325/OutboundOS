@@ -404,9 +404,28 @@
 
         async function updatePoolStats() {
             try {
-                const res = await fetch("/api/pool-stats");
+                const [res, schedRes] = await Promise.all([
+                    fetch("/api/pool-stats"),
+                    fetch("/api/scheduler/status").catch(() => null)
+                ]);
                 if (!res.ok) return;
                 const data = await res.json();
+                if (schedRes && schedRes.ok) {
+                    const sched = await schedRes.json().catch(() => null);
+                    const statusEl = document.getElementById("agentStatusText");
+                    if (sched && statusEl) {
+                        if (sched.daily_work_complete) {
+                            statusEl.innerText = `Daily Quota 100% Complete (${sched.sent_today}/${sched.daily_quota_total})`;
+                            statusEl.className = "text-emerald-400 font-bold";
+                        } else if (Number(sched.remaining_daily_capacity || 0) > 0) {
+                            statusEl.innerText = `Auto Catch-Up Active: ${sched.sent_today}/${sched.daily_quota_total} (${sched.remaining_daily_capacity} left • ${sched.active_accounts} inboxes)`;
+                            statusEl.className = "text-blue-400 font-semibold";
+                        } else {
+                            statusEl.innerText = sched.daemon_running ? "24/7 Watchdog Active" : "Idle";
+                            statusEl.className = "text-emerald-400 font-medium";
+                        }
+                    }
+                }
                 document.getElementById("navPoolCapacity").innerText = `${data.total_sent_today} / ${data.total_capacity_today} Today`;
                 const pausedCount = Number(data.paused_accounts || 0);
                 document.getElementById("statTotalAccounts").innerText = pausedCount > 0 ? `${data.total_accounts} active (${pausedCount} paused)` : `${data.total_accounts} active`;

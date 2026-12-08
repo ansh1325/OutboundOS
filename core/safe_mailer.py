@@ -430,10 +430,16 @@ class SafeMailer:
             "account_id": acc_id
         }
 
-    async def wait_human_delay(self):
-        """Random network buffer between rotating accounts (8 to 18s). Individual accounts rest 2-5m."""
-        delay = random.randint(self.min_delay_seconds, self.max_delay_seconds)
-        print(f"[SafeMailer] Network stagger: Waiting {delay}s before next send across accounts...")
+    async def wait_human_delay(self, active_accounts: int = 1, catchup_mode: bool = False):
+        """Adaptive network buffer scaled by active inbox count and remaining daily window."""
+        n_acc = max(1, int(active_accounts or 1))
+        if n_acc >= 20 or (catchup_mode and n_acc >= 4):
+            delay = round(random.uniform(0.6, 1.8), 1)
+        elif n_acc >= 4:
+            delay = round(random.uniform(2.0, 5.0), 1)
+        else:
+            delay = random.randint(self.min_delay_seconds, self.max_delay_seconds)
+        print(f"[SafeMailer] Network stagger: Waiting {delay}s before next send across {n_acc} account(s)...")
         await asyncio.sleep(delay)
 
 safe_mailer = SafeMailer()
