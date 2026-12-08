@@ -3,7 +3,7 @@ import json
 import uuid
 from typing import Dict, Any, List, Optional
 from core.llm_client import llm
-from database import save_campaign
+from database import save_campaign, get_system_state, set_system_state
 
 
 INITIAL_GREETING = (
@@ -69,6 +69,15 @@ class TargetingChatManager:
 
     def __init__(self):
         self._sessions: Dict[str, Dict[str, Any]] = {}
+        self._background_tasks: set = set()
+
+    def _save_session(self, session: Dict[str, Any]) -> None:
+        sid = session["session_id"]
+        self._sessions[sid] = session
+        try:
+            set_system_state(f"chat_session:{sid}", json.dumps(session))
+        except Exception:
+            pass
 
     def create_session(self, session_id: Optional[str] = None) -> Dict[str, Any]:
         sid = session_id or str(uuid.uuid4())
@@ -77,12 +86,22 @@ class TargetingChatManager:
             "messages": [{"role": "assistant", "content": INITIAL_GREETING}],
             "draft_plan": _default_plan(),
         }
-        self._sessions[sid] = session
+        self._save_session(session)
         return session
 
     def get_or_create_session(self, session_id: Optional[str] = None) -> Dict[str, Any]:
         if session_id and session_id in self._sessions:
             return self._sessions[session_id]
+        if session_id:
+            try:
+                raw = get_system_state(f"chat_session:{session_id}", "")
+                if raw:
+                    loaded = json.loads(raw)
+                    if isinstance(loaded, dict) and "messages" in loaded:
+                        self._sessions[session_id] = loaded
+                        return loaded
+            except Exception:
+                pass
         return self.create_session(session_id)
 
     async def process_message(
@@ -214,6 +233,7 @@ class TargetingChatManager:
             )
 
         session["messages"].append({"role": "assistant", "content": reply_text})
+        self._save_session(session)
         return {
             "session_id": sid,
             "reply": reply_text,
@@ -308,7 +328,9 @@ class TargetingChatManager:
                 print(f"[TargetingChat] Background kickoff notice for campaign #{campaign_id}: {e}")
 
         if run_in_background:
-            asyncio.create_task(_kickoff_pipeline())
+            t = asyncio.create_task(_kickoff_pipeline())
+            self._background_tasks.add(t)
+            t.add_done_callback(self._background_tasks.discard)
         else:
             await _kickoff_pipeline()
 

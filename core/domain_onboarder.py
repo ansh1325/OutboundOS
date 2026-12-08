@@ -52,10 +52,12 @@ def get_pool_warmup_math(account_count: Optional[int] = None) -> Dict[str, Any]:
     """
     if account_count is None:
         conn = get_connection()
-        cur = conn.cursor()
-        cur.execute("SELECT COUNT(*) as cnt FROM email_accounts WHERE status IN ('active', 'warmup_only')")
-        account_count = cur.fetchone()["cnt"]
-        conn.close()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*) as cnt FROM email_accounts WHERE status IN ('active', 'warmup_only')")
+            account_count = cur.fetchone()["cnt"]
+        finally:
+            conn.close()
 
     n = max(0, int(account_count))
     if n == 0:
@@ -141,8 +143,13 @@ def bulk_import_accounts_from_text(
             parsed_rows.append({"email": em, "password": pw, "host": host, "port": port, "name": dname})
     else:
         for ln in lines:
-            # Support email:password, email,password, email\tpassword, email;password
-            parts = [p.strip() for p in re.split(r"[,;\t]|:(?!//)", ln) if p.strip()]
+            # Support email,password,host,port,name (comma/semicolon/tab) and email:password
+            if any(sep in ln for sep in (",", ";", "\t")):
+                parts = [p.strip() for p in re.split(r"[,;\t]", ln, maxsplit=4) if p.strip()]
+            elif ":" in ln:
+                parts = [p.strip() for p in ln.split(":", 1) if p.strip()]
+            else:
+                parts = []
             if len(parts) < 2 or "@" not in parts[0]:
                 skipped.append(ln[:40])
                 continue
@@ -276,10 +283,12 @@ def check_sender_domains_dns_health() -> Dict[str, Any]:
     """Audits every unique sending domain in email_accounts for SPF and DMARC DNS records."""
     import dns.resolver
     conn = get_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT DISTINCT email FROM email_accounts WHERE status IN ('active', 'warmup_only')")
-    emails = [r["email"] for r in cur.fetchall()]
-    conn.close()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT DISTINCT email FROM email_accounts WHERE status IN ('active', 'warmup_only')")
+        emails = [r["email"] for r in cur.fetchall()]
+    finally:
+        conn.close()
 
     domains = sorted({e.split("@")[-1].strip().lower() for e in emails if "@" in e})
     results = []

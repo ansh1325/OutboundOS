@@ -447,7 +447,9 @@ class AutoScheduler:
         sent_today = int(pool_summary.get("total_sent_today", 0) or 0)
         remaining_cap = int(pool_summary.get("remaining_capacity", 0) or 0)
         active_accs = int(pool_summary.get("total_accounts", 0) or 0)
-        comp_pct = round((sent_today / total_cap) * 100.0, 1) if total_cap > 0 else 100.0
+        eff_quota = max(total_cap, sent_today + remaining_cap)
+        raw_pct = round((sent_today / eff_quota) * 100.0, 1) if eff_quota > 0 else 100.0
+        comp_pct = min(99.9, raw_pct) if remaining_cap > 0 else 100.0
         camp_id = self._get_primary_active_campaign_id()
         ready_buf = lead_replenisher.get_uncontacted_lead_count(camp_id) if camp_id is not None else 0
         waiting_hours = bool(self._held_retry_until and datetime.now() < self._held_retry_until)
@@ -461,10 +463,10 @@ class AutoScheduler:
             "waiting_for_business_hours": waiting_hours,
             "active_accounts": active_accs,
             "sent_today": sent_today,
-            "daily_quota_total": total_cap,
+            "daily_quota_total": eff_quota,
             "remaining_daily_capacity": remaining_cap,
             "daily_completion_pct": comp_pct,
-            "daily_work_complete": (total_cap > 0 and remaining_cap == 0),
+            "daily_work_complete": (eff_quota > 0 and remaining_cap == 0),
             "ready_leads_buffer": ready_buf,
             "last_cycle_summary": last_stats
         }

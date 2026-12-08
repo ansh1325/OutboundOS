@@ -403,12 +403,14 @@ class IMAPPoller:
                         print(f"[IMAPPoller] Error checking {user}: {err_txt}")
                         try:
                             c_err = get_connection()
-                            c_err.execute(
-                                "UPDATE email_accounts SET last_error_at = CURRENT_TIMESTAMP, last_error_message = ?, health_status = 'degraded', status = 'auth_required' WHERE id = ?",
-                                (f"IMAP auth failed: {err_txt[:220]}", account.get("id")),
-                            )
-                            c_err.commit()
-                            c_err.close()
+                            try:
+                                c_err.execute(
+                                    "UPDATE email_accounts SET last_error_at = CURRENT_TIMESTAMP, last_error_message = ?, health_status = 'degraded', status = 'auth_required' WHERE id = ?",
+                                    (f"IMAP auth failed: {err_txt[:220]}", account.get("id")),
+                                )
+                                c_err.commit()
+                            finally:
+                                c_err.close()
                         except Exception:
                             pass
                         return []
@@ -435,188 +437,185 @@ class IMAPPoller:
         processed_events = []
 
         conn = get_connection()
-        cursor = conn.cursor()
+        try:
+            cursor = conn.cursor()
 
-        for reply in detected_replies:
-            from_email = reply["from_email"]
+            for reply in detected_replies:
+                from_email = reply["from_email"]
 
-            # 0. INTERNAL PEER WARMUP CHECK ($0 Warmup Pool)
-            from core.peer_warmup_engine import peer_warmup_engine
-            if peer_warmup_engine.is_peer_account(from_email):
+                # 0. INTERNAL PEER WARMUP CHECK ($0 Warmup Pool)
+                from core.peer_warmup_engine import peer_warmup_engine
+                if peer_warmup_engine.is_peer_account(from_email):
+                    msg_id = reply["message_id"]
+                    cursor.execute("SELECT id FROM processed_inbox_messages WHERE LOWER(message_id) = LOWER(?)", (msg_id,))
+                    if not cursor.fetchone():
+                        cursor.execute("""
+                        INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
+                        VALUES (?, ?, ?, ?, 'WARMUP_PEER')
+                        """, (account.get("id"), msg_id, from_email, reply["subject"]))
+                        conn.commit()
+
+                        if not reply.get("flagged_inline"):
+                            loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen \\Flagged)")
+
+                        subj_lower = (reply.get("subject") or "").strip().lower()
+                        in_reply_to = (reply.get("in_reply_to") or "").strip()
+                        is_reply_thread = subj_lower.startswith("re:") or bool(in_reply_to)
+
+                        is_sender_new = peer_warmup_engine.is_in_first_7_days(from_email)
+                        if is_reply_thread:
+                            print(f"[PeerWarmup] ⭐ Marked peer warmup reply from {from_email} -> {account['email']} as Read & Starred (thread complete, no loop).")
+                        elif account.get("status", "active") not in ("active", "warmup_only"):
+                            print(f"[PeerWarmup] ⏸️ Skipping peer auto-reply from paused account {account['email']} (marked Read & Starred).")
+                        elif not is_sender_new and not peer_warmup_engine.can_send_warmup_reply(account["id"], sender_email=from_email):
+                            print(f"[PeerWarmup] 🛑 Daily warmup cap reached for {account['email']}; marked Read & Starred without extra reply.")
+                        else:
+                            tag = " (100% Guaranteed Priority Reply for Days 1-7 Inbox)" if is_sender_new else ""
+                            print(f"[PeerWarmup] 🤝 Inbound peer warmup from {from_email} to {account['email']}{tag}. Auto-starred & replying once to complete loop...")
+                            asyncio.create_task(peer_warmup_engine.auto_respond_to_warmup(
+                                receiver_acc=account,
+                                sender_email=from_email,
+                                subject=reply["subject"],
+                                message_id=msg_id,
+                                is_priority=is_sender_new
+                            ))
+                    continue
+
+                # 0.5 BOUNCE DAEMON & DELIVERY FAILURE NOTIFICATION CHECK
+                is_bounce_daemon = any(daemon in from_email for daemon in ["mailer-daemon", "postmaster", "mail-daemon", "daemon"]) or \
+                                   any(fail_word in reply["subject"].lower() for fail_word in ["delivery status notification", "failure", "undelivered", "returned to sender", "undeliverable"])
+
+                if is_bounce_daemon:
+                    msg_id = reply["message_id"]
+                    cursor.execute("SELECT id FROM processed_inbox_messages WHERE LOWER(message_id) = LOWER(?)", (msg_id,))
+                    if cursor.fetchone():
+                        continue
+
+                    found_emails = re.findall(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', reply["body"])
+                    matched_lead = None
+                    for candidate_email in found_emails:
+                        cand_clean = candidate_email.lower()
+                        if cand_clean == account.get("email", "").lower() or "google" in cand_clean or "microsoft" in cand_clean:
+                            continue
+                        cursor.execute("SELECT id, company_name, email FROM leads WHERE lower(email) = ?", (cand_clean,))
+                        row = cursor.fetchone()
+                        if row:
+                            matched_lead = dict(row)
+                            break
+
+                    if matched_lead:
+                        cursor.execute("""
+                        INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
+                        VALUES (?, ?, ?, ?, 'BOUNCE')
+                        """, (account.get("id"), msg_id, from_email, reply["subject"]))
+
+                        b_lead_id = matched_lead["id"]
+                        b_email = matched_lead["email"]
+                        print(f"[IMAPPoller] 🛑 Inbound Hard Bounce detected for {b_email} ({matched_lead['company_name']}).")
+
+                        cursor.execute("""
+                        INSERT OR IGNORE INTO suppression_list (email, reason)
+                        VALUES (LOWER(?), 'imap_bounce_daemon')
+                        """, (b_email.strip(),))
+                        cursor.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (b_lead_id,))
+                        cursor.execute("""
+                        UPDATE outreach SET status = 'bounced', error_message = 'Mailer-daemon delivery failure'
+                        WHERE id = (SELECT id FROM outreach WHERE lead_id = ? AND status = 'sent' ORDER BY id DESC LIMIT 1)
+                        """, (b_lead_id,))
+                        cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (b_lead_id,))
+                        conn.commit()
+
+                        loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
+                    continue
+
+                # 1. PERSONAL INBOX SAFETY CHECK
+                lead = self._resolve_lead_for_inbound(
+                    cursor=cursor,
+                    account_id=account.get("id"),
+                    from_email=from_email,
+                    subject=reply.get("subject", ""),
+                    in_reply_to=reply.get("in_reply_to", ""),
+                    references=reply.get("references", ""),
+                )
+
+                if not lead:
+                    continue
+
                 msg_id = reply["message_id"]
-                cursor.execute("SELECT id FROM processed_inbox_messages WHERE message_id = ?", (msg_id,))
-                if not cursor.fetchone():
-                    cursor.execute("""
-                    INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
-                    VALUES (?, ?, ?, ?, 'WARMUP_PEER')
-                    """, (account.get("id"), msg_id, from_email, reply["subject"]))
-                    conn.commit()
 
-                    # Avoid opening a redundant IMAP login if sync_fetch already applied (\Seen \Flagged) inline
-                    if not reply.get("flagged_inline"):
-                        loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen \\Flagged)")
-
-                    subj_lower = (reply.get("subject") or "").strip().lower()
-                    in_reply_to = (reply.get("in_reply_to") or "").strip()
-                    is_reply_thread = subj_lower.startswith("re:") or bool(in_reply_to)
-
-                    is_sender_new = peer_warmup_engine.is_in_first_7_days(from_email)
-                    if is_reply_thread:
-                        print(f"[PeerWarmup] ⭐ Marked peer warmup reply from {from_email} -> {account['email']} as Read & Starred (thread complete, no loop).")
-                    elif account.get("status", "active") not in ("active", "warmup_only"):
-                        print(f"[PeerWarmup] ⏸️ Skipping peer auto-reply from paused account {account['email']} (marked Read & Starred).")
-                    elif not is_sender_new and not peer_warmup_engine.can_send_warmup_reply(account["id"], sender_email=from_email):
-                        print(f"[PeerWarmup] 🛑 Daily warmup cap reached for {account['email']}; marked Read & Starred without extra reply.")
-                    else:
-                        tag = " (100% Guaranteed Priority Reply for Days 1-7 Inbox)" if is_sender_new else ""
-                        print(f"[PeerWarmup] 🤝 Inbound peer warmup from {from_email} to {account['email']}{tag}. Auto-starred & replying once to complete loop...")
-                        asyncio.create_task(peer_warmup_engine.auto_respond_to_warmup(
-                            receiver_acc=account,
-                            sender_email=from_email,
-                            subject=reply["subject"],
-                            message_id=msg_id,
-                            is_priority=is_sender_new
-                        ))
-                continue
-
-            # 0.5 BOUNCE DAEMON & DELIVERY FAILURE NOTIFICATION CHECK
-            is_bounce_daemon = any(daemon in from_email for daemon in ["mailer-daemon", "postmaster", "mail-daemon", "daemon"]) or \
-                               any(fail_word in reply["subject"].lower() for fail_word in ["delivery status notification", "failure", "undelivered", "returned to sender", "undeliverable"])
-
-            if is_bounce_daemon:
-                msg_id = reply["message_id"]
                 cursor.execute("SELECT id FROM processed_inbox_messages WHERE LOWER(message_id) = LOWER(?)", (msg_id,))
                 if cursor.fetchone():
                     continue
 
-                found_emails = re.findall(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', reply["body"])
-                matched_lead = None
-                for candidate_email in found_emails:
-                    cand_clean = candidate_email.lower()
-                    if cand_clean == account.get("email", "").lower() or "google" in cand_clean or "microsoft" in cand_clean:
-                        continue
-                    cursor.execute("SELECT id, company_name, email FROM leads WHERE lower(email) = ?", (cand_clean,))
-                    row = cursor.fetchone()
-                    if row:
-                        matched_lead = dict(row)
-                        break
-
-                if matched_lead:
-                    cursor.execute("""
-                    INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
-                    VALUES (?, ?, ?, ?, 'BOUNCE')
-                    """, (account.get("id"), msg_id, from_email, reply["subject"]))
-
-                    b_lead_id = matched_lead["id"]
-                    b_email = matched_lead["email"]
-                    print(f"[IMAPPoller] 🛑 Inbound Hard Bounce detected for {b_email} ({matched_lead['company_name']}).")
-
-                    cursor.execute("""
-                    INSERT OR IGNORE INTO suppression_list (email, reason)
-                    VALUES (LOWER(?), 'imap_bounce_daemon')
-                    """, (b_email.strip(),))
-                    cursor.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (b_lead_id,))
-                    cursor.execute("UPDATE outreach SET status = 'bounced', error_message = 'Mailer-daemon delivery failure' WHERE lead_id = ? AND status = 'sent'", (b_lead_id,))
-                    cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (b_lead_id,))
+                from database import is_email_suppressed
+                if is_email_suppressed(from_email) or is_email_suppressed(lead.get("email", "")):
+                    cursor.execute(
+                        """
+                        INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
+                        VALUES (?, ?, ?, ?, 'UNSUBSCRIBE')
+                        """,
+                        (account.get("id"), msg_id, from_email, reply["subject"]),
+                    )
                     conn.commit()
+                    if reply.get("folder") == "INBOX":
+                        loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
+                    continue
 
-                    # Clear handled CRM bounce notification from UNSEEN so it isn't re-scanned every 2.5 mins
-                    loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
-                continue
+                cursor.execute("""
+                INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
+                VALUES (?, ?, ?, ?, ?)
+                """, (account.get("id"), msg_id, from_email, reply["subject"], "PENDING"))
+                conn.commit()
 
-            # 1. PERSONAL INBOX SAFETY CHECK:
-            # Resolve via In-Reply-To / References, exact email, or same corporate domain
-            lead = self._resolve_lead_for_inbound(
-                cursor=cursor,
-                account_id=account.get("id"),
-                from_email=from_email,
-                subject=reply.get("subject", ""),
-                in_reply_to=reply.get("in_reply_to", ""),
-                references=reply.get("references", ""),
-            )
+                lead_id = lead["id"]
+                company = lead["company_name"]
+                print(f"[IMAPPoller] 🚨 NEW OUTREACH REPLY DETECTED from {company} ({from_email} -> {account.get('email')})!")
 
-            # If NOT an outreach lead, ignore completely and leave unread so personal mail is 100% untouched
-            if not lead:
-                continue
+                cursor.execute("""
+                UPDATE outreach 
+                SET status = 'cancelled' 
+                WHERE lead_id = ? AND status = 'drafted'
+                """, (lead_id,))
+                conn.commit()
+                conn.close()
+                conn = None
 
-            msg_id = reply["message_id"]
+                try:
+                    analysis = await reply_agent.analyze_and_respond(
+                        lead_id,
+                        reply["body"],
+                        receiving_inbox=account.get("email", ""),
+                        message_id=msg_id,
+                        reply_from_email=from_email,
+                        reply_date=reply.get("date", ""),
+                        reply_subject=reply.get("subject", ""),
+                    )
+                    detected_intent = analysis.get("intent", "QUESTION")
+                except Exception as err:
+                    print(f"[IMAPPoller] ReplyAgent analysis error for lead {lead_id}: {err}")
+                    analysis = {"intent": "NEEDS_HUMAN_REVIEW", "recommended_response": ""}
+                    detected_intent = "NEEDS_HUMAN_REVIEW"
 
-            # 2. DEDUPLICATION CHECK BEFORE suppression check so every unique message is logged once
-            cursor.execute("SELECT id FROM processed_inbox_messages WHERE LOWER(message_id) = LOWER(?)", (msg_id,))
-            if cursor.fetchone():
-                continue
-
-            from database import is_email_suppressed
-            if is_email_suppressed(from_email) or is_email_suppressed(lead.get("email", "")):
+                conn = get_connection()
+                cursor = conn.cursor()
                 cursor.execute(
-                    """
-                    INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
-                    VALUES (?, ?, ?, ?, 'UNSUBSCRIBE')
-                    """,
-                    (account.get("id"), msg_id, from_email, reply["subject"]),
+                    "UPDATE processed_inbox_messages SET detected_intent = ? WHERE LOWER(message_id) = LOWER(?)",
+                    (detected_intent, msg_id),
                 )
                 conn.commit()
-                if reply.get("folder") == "INBOX":
-                    loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
-                continue
 
-            # Record in processed messages table
-            cursor.execute("""
-            INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
-            VALUES (?, ?, ?, ?, ?)
-            """, (account.get("id"), msg_id, from_email, reply["subject"], "PENDING"))
-            conn.commit()
-
-            lead_id = lead["id"]
-            company = lead["company_name"]
-            print(f"[IMAPPoller] 🚨 NEW OUTREACH REPLY DETECTED from {company} ({from_email} -> {account.get('email')})!")
-
-            # Halt all remaining sequence steps immediately (Stop-On-Reply rule)
-            cursor.execute("""
-            UPDATE outreach 
-            SET status = 'cancelled' 
-            WHERE lead_id = ? AND status = 'drafted'
-            """, (lead_id,))
-            conn.commit()
-            conn.close()
-
-            # Analyze reply & draft careful human 1-on-1 response
-            try:
-                analysis = await reply_agent.analyze_and_respond(
-                    lead_id,
-                    reply["body"],
-                    receiving_inbox=account.get("email", ""),
-                    message_id=msg_id,
-                    reply_from_email=from_email,
-                    reply_date=reply.get("date", ""),
-                    reply_subject=reply.get("subject", ""),
-                )
-                detected_intent = analysis.get("intent", "QUESTION")
-            except Exception as err:
-                print(f"[IMAPPoller] ReplyAgent analysis error for lead {lead_id}: {err}")
-                analysis = {"intent": "NEEDS_HUMAN_REVIEW", "recommended_response": ""}
-                detected_intent = "NEEDS_HUMAN_REVIEW"
-
-            # Re-open connection to record final detected intent
-            conn = get_connection()
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE processed_inbox_messages SET detected_intent = ? WHERE LOWER(message_id) = LOWER(?)",
-                (detected_intent, msg_id),
-            )
-            conn.commit()
-
-            processed_events.append({
-                "lead_id": lead_id,
-                "company_name": company,
-                "from_email": from_email,
-                "subject": reply["subject"],
-                "body": reply["body"][:200],
-                "intent": detected_intent,
-                "suggested_response": analysis.get("recommended_response") or analysis.get("suggested_response", ""),
-            })
-
-        conn.close()
+                processed_events.append({
+                    "lead_id": lead_id,
+                    "company_name": company,
+                    "from_email": from_email,
+                    "subject": reply["subject"],
+                    "body": reply["body"][:200],
+                    "intent": detected_intent,
+                    "suggested_response": analysis.get("recommended_response") or analysis.get("suggested_response", ""),
+                })
+        finally:
+            if conn is not None:
+                conn.close()
         return processed_events
 
     async def poll_all_accounts(self, skip_if_recent_seconds: float = 0.0) -> Dict[str, Any]:
@@ -634,10 +633,12 @@ class IMAPPoller:
 
         async with self._poll_lock:
             conn = get_connection()
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM email_accounts WHERE status IN ('active', 'warmup_only')")
-            accounts = [dict(r) for r in cursor.fetchall()]
-            conn.close()
+            try:
+                cursor = conn.cursor()
+                cursor.execute("SELECT * FROM email_accounts WHERE status IN ('active', 'warmup_only')")
+                accounts = [dict(r) for r in cursor.fetchall()]
+            finally:
+                conn.close()
 
             if not accounts:
                 return {"accounts_checked": 0, "new_replies_found": 0, "replies": []}
