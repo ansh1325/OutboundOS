@@ -184,8 +184,9 @@ def sanitize_body(body: str, max_words: int = 100) -> str:
     text = re.sub(r'\b\d+\s+(fields|sub-?pages|screens)\b', 'the current intake', text, flags=re.IGNORECASE)
     text = re.sub(r'\ban\s+(caller|call|homeowner|missed|shop|crew|team)\b', r'a \1', text, flags=re.IGNORECASE)
 
-    # Strip any trailing personal sign-offs (e.g. Best,\nAnsh, Aaron, - Ansh) to prevent ESP fingerprinting & persona leaks
-    text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|best|sincerely|cheers|regards)[\s,]*(-?\s*(?:ansh|aaron)|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
+    # Strip any trailing personal sign-offs or unresolved LLM signature placeholders to prevent ESP fingerprinting
+    text = re.sub(r'(?im)\n*\[\s*(?:your|sender|my)?\s*name\s*\]\s*$', '', text).strip()
+    text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|best|sincerely|cheers|regards)[\s,]*(-?\s*(?:ansh|aaron|\[[^\]]+\])|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
     text = re.sub(r'(?i)\n*(?:-\s*)?(?:ansh|aaron)\s*$', '', text).strip()
 
     # Clean malformed plural possessives (e.g., "Crawlspaces's" -> "Crawlspaces'", "Props's" -> "Props'")

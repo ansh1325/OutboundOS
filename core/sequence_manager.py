@@ -456,11 +456,11 @@ ANTI-SLOP & ZERO-LIE RULES:
 - NEVER sign with any personal name ("Ansh", "Aaron", "Best,").
 - Return ONLY JSON with key "body".
 """
-            from core.sales_qa_gate import FAKE_EVENT_REGEX
+            from core.sales_qa_gate import FAKE_EVENT_REGEX, PLACEHOLDER_PATTERN
             llm_res = await llm.generate_json(prompt, "You write clear, brief, high-reply B2B follow-ups (30-65 words max) with zero spam phrases or invented events.")
             raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
             b_low = raw_body.lower()
-            has_bad = raw_body.count("?") > 1 or any(tok in b_low for tok in (
+            has_bad = raw_body.count("?") > 1 or bool(PLACEHOLDER_PATTERN.search(raw_body)) or any(tok in b_low for tok in (
                 "riverside st", "maple st", "main st", "aurora award", "water regs", "you posted",
                 "posted last week", "walking out the door", "no strings attached", "pain right now",
                 "$4,000-$8,000", "$4,000‑$8,000", "thought from my end", "before dialing the next",

@@ -261,10 +261,10 @@ def _is_generic_brand(name: str) -> bool:
         " in " in low or " & " in low or " and " in low or low.endswith(("fl", "tx", "ga", "ca", "az", "in", "ri", "sc", "nc", "va", "md", "wa", "or", "st", "services", "clearwater")) or "fort myers" in low or "south bend" in low or "grand prairie" in low
     ):
         return True
-    if low in ("request an", "get a", "learn more", "schedule now"):
+    if low in ("request an", "get a", "learn more", "schedule now", "on site in under 1 hr"):
         return True
     return low.startswith(GENERIC_BRAND_TOKENS) or any(
-        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies", "request an", "my blog", "wordpress")
+        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies", "request an", "my blog", "wordpress", "under 1 hr", "under an hour", "free estimate", "on site in")
     )
 
 
