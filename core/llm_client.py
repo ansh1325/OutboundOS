@@ -144,6 +144,7 @@ class LLMClient:
         async with httpx.AsyncClient(timeout=30.0) as client:
             for round_idx in range(2):
                 saw_rpm_limit = False
+                best_wait = 2.0
                 for model_name in active_models:
                     if _GROQ_TPD_EXHAUSTED_UNTIL.get(model_name, 0.0) > time.monotonic():
                         continue
@@ -153,7 +154,8 @@ class LLMClient:
                             {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
                             {"role": "user", "content": prompt}
                         ],
-                        "temperature": 0.4
+                        "temperature": 0.4,
+                        "max_tokens": 900,
                     }
                     resp = await client.post(url, headers=headers, json=payload)
                     if resp.status_code == 200:
@@ -166,15 +168,16 @@ class LLMClient:
                             continue
                         saw_rpm_limit = True
                         try:
-                            ra = float(resp.headers.get("retry-after", "1.5") or 1.5)
+                            ra = float(resp.headers.get("retry-after", "2.0") or 2.0)
                         except ValueError:
-                            ra = 1.5
-                        await _asyncio.sleep(min(max(ra, 0.8), 3.0))
+                            ra = 2.0
+                        best_wait = max(best_wait, min(max(ra, 1.5), 12.0))
                         continue
                     if resp.status_code not in (404, 503):
                         break
                 if not saw_rpm_limit or round_idx == 1:
                     break
+                await _asyncio.sleep(best_wait)
         raise Exception(last_err or "Groq API failed across all models")
 
     async def _call_openrouter(self, prompt: str, system_prompt: str) -> str:

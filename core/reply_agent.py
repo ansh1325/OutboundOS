@@ -452,15 +452,34 @@ Return a JSON object with keys:
             or not analysis.get("intent")
         )
         if llm_failed:
-            intent = "NEEDS_HUMAN_REVIEW"
-            is_hot = True
-            analysis = {
-                "intent": "NEEDS_HUMAN_REVIEW",
-                "is_hot_lead": True,
-                "chosen_actions": ["NONE"],
-                "recommended_response": "",
-                "reasoning": "LLM unavailable or unparsed; holding automated reply for human review.",
-            }
+            explicit_booking = bool(
+                re.search(
+                    r"\b(?:booked|scheduled\s+(?:on\s+)?calendly|calendar\s+invite|confirmed\s+(?:for|on)|see\s+you\s+(?:on|at)|locked\s+in)\b"
+                    r"|(?:monday|tuesday|wednesday|thursday|friday|tomorrow)\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?",
+                    fresh_reply,
+                    re.IGNORECASE,
+                )
+            )
+            if explicit_booking:
+                intent = "MEETING_READY"
+                is_hot = True
+                analysis = {
+                    "intent": "MEETING_READY",
+                    "is_hot_lead": True,
+                    "chosen_actions": ["NONE"],
+                    "recommended_response": "Got that locked in on the calendar—look forward to connecting soon.\n\n- Ansh",
+                    "reasoning": "Explicit Calendly/time confirmation preserved cleanly while LLM was unavailable.",
+                }
+            else:
+                intent = "NEEDS_HUMAN_REVIEW"
+                is_hot = True
+                analysis = {
+                    "intent": "NEEDS_HUMAN_REVIEW",
+                    "is_hot_lead": True,
+                    "chosen_actions": ["NONE"],
+                    "recommended_response": "",
+                    "reasoning": "LLM unavailable or unparsed; holding automated reply for human review.",
+                }
         else:
             intent = str(analysis.get("intent", "QUESTION")).upper()
             if intent not in {
