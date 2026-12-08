@@ -1375,11 +1375,29 @@ async def crm_send_manual_reply(lead_id: int, req: ManualReplyRequest):
             """,
             (lead_id, send_res.get("account_id") or acc_id, subj, body, send_res.get("message_id"), act_tag),
         )
+        conn.execute("UPDATE leads SET human_handoff = 1 WHERE id = ?", (lead_id,))
+        conn.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
         conn.commit()
     finally:
         conn.close()
     crm_engine.log_lead_activity(lead_id, f"Sent manual email ({act_tag}): {body[:140]}", note_type="email_sent")
     return {"success": True, "send_result": send_res}
+
+
+@app.post("/api/crm/lead/{lead_id}/human-handoff")
+async def crm_lock_human_handoff(lead_id: int):
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        row = cur.execute("SELECT id, company_name FROM leads WHERE id = ?", (lead_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Lead not found")
+        cur.execute("UPDATE leads SET human_handoff = 1 WHERE id = ?", (lead_id,))
+        cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"success": True, "lead_id": lead_id, "human_handoff": True}
 
 
 @app.post("/api/hunter/domain-search")

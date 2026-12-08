@@ -35,6 +35,7 @@ class AutonomousReactivationAgent:
                 WHERE o2.lead_id = l.id AND o2.status IN ('sent', 'replied')
             )
             WHERE l.status = 'replied'
+              AND COALESCE(l.human_handoff, 0) = 0
               AND l.status NOT IN ('meeting_booked', 'call_booked', 'won', 'unsubscribed', 'bounced', 'not_interested')
               AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
               AND o.sent_at <= datetime('now', '-2 days')
@@ -153,6 +154,7 @@ class AutonomousReactivationAgent:
                 WHERE o2.lead_id = l.id AND o2.status IN ('sent', 'replied')
             )
             WHERE l.status IN ('hot_deal_in_progress', 'meeting_booked')
+              AND COALESCE(l.human_handoff, 0) = 0
               AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
               AND o.sent_at <= datetime('now', '-48 hours')
               AND o.sent_at >= datetime('now', '-14 days')

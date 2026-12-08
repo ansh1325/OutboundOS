@@ -61,7 +61,7 @@ class SequenceManager:
         FROM leads l
         JOIN campaigns c ON l.campaign_id = c.id
         JOIN outreach o ON l.id = o.lead_id
-        WHERE l.status = 'contacted' AND o.status = 'sent' AND c.status = 'active'
+        WHERE l.status = 'contacted' AND o.status = 'sent' AND c.status = 'active' AND COALESCE(l.human_handoff, 0) = 0
         ORDER BY COALESCE(l.lead_score, 0) DESC, o.sequence_step DESC, o.sent_at DESC
         """)
         active_leads = [dict(r) for r in cursor.fetchall()]
@@ -279,6 +279,7 @@ class SequenceManager:
           AND l.email != '' AND l.email IS NOT NULL
           AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
           AND c.status = 'active'
+          AND COALESCE(l.human_handoff, 0) = 0
         ORDER BY l.lead_score DESC, l.id ASC
         """)
         pending_new_leads = [dict(r) for r in cursor.fetchall()]

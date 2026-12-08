@@ -561,6 +561,37 @@ class IMAPPoller:
                         loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
                     continue
 
+                if int(lead.get("human_handoff") or 0) == 1:
+                    cursor.execute(
+                        """
+                        INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
+                        VALUES (?, ?, ?, ?, 'HUMAN_HANDOFF')
+                        """,
+                        (account.get("id"), msg_id, from_email, reply["subject"]),
+                    )
+                    cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead["id"],))
+                    conn.commit()
+                    if reply.get("folder") == "INBOX":
+                        loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
+                    try:
+                        from core.notifier import notifier
+                        await notifier.dispatch_hot_lead_alert(
+                            company_name=lead.get("company_name", "Prospective Client"),
+                            prospect_email=from_email,
+                            intent="NEEDS_HUMAN_REVIEW",
+                            prospect_reply=reply.get("body", "")[:500],
+                            recommended_reply="",
+                            website=lead.get("website", ""),
+                            location=lead.get("location", ""),
+                            inbox_email=account.get("email", ""),
+                            conversation_summary="Human handoff lock active — agent stayed completely silent so you can reply 1-on-1.",
+                            dedup_key=msg_id,
+                        )
+                    except Exception:
+                        pass
+                    print(f"[IMAPPoller] 🙋 Human-handoff reply received from {lead.get('company_name')} ({from_email}); agent stayed silent.")
+                    continue
+
                 cursor.execute("""
                 INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
                 VALUES (?, ?, ?, ?, ?)

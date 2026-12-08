@@ -197,6 +197,10 @@ def init_db():
         cursor.execute("ALTER TABLE leads ADD COLUMN site_signal TEXT")
     except Exception:
         pass
+    try:
+        cursor.execute("ALTER TABLE leads ADD COLUMN human_handoff INTEGER DEFAULT 0")
+    except Exception:
+        pass
 
     # =========================================================================
     # HIGH-SCALE PERFORMANCE INDEXES (Optimized for 100,000+ leads & 20+ inboxes)
