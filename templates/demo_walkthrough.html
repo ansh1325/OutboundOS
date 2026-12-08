@@ -67,7 +67,6 @@
             <button type="button" onclick="playMissedCallSimulation()" class="ml-1 px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white border border-blue-400/50 transition shadow-sm shadow-blue-500/25">&#9654; Simulate Missed Call</button>
             <button type="button" onclick="quickFillDemoForm()" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">Auto-Fill Test</button>
             <button type="button" onclick="replayDemo()" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">&#8635; Replay</button>
-            <a id="downloadVideoBtn" href="/demo-video" class="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 hidden">Download .webm</a>
         </div>
     </header>
 
@@ -172,7 +171,7 @@
                 <div class="dynamic-island"></div>
 
                 <!-- Standby Screen -->
-                <div id="contractorStandby" class="absolute inset-0 pt-12 px-5 pb-6 flex flex-col items-center justify-between bg-slate-950 transition-opacity duration-500">
+                <div id="contractorStandby" class="absolute inset-0 z-10 pt-12 px-5 pb-6 flex flex-col items-center justify-between bg-slate-950 transition-opacity duration-200">
                     <div class="text-center mt-6 space-y-1">
                         <div class="text-4xl font-extrabold tracking-tight text-slate-300">10:42</div>
                         <div class="text-xs text-slate-500 font-medium">On-Call Line Forwarded</div>
@@ -189,7 +188,7 @@
                 </div>
 
                 <!-- Dispatched Job Alert Screen -->
-                <div id="contractorAlert" class="absolute inset-0 pt-10 px-3.5 pb-4 flex flex-col justify-between bg-gradient-to-b from-slate-950 via-slate-900 to-emerald-950/30 opacity-0 pointer-events-none transition-opacity duration-500">
+                <div id="contractorAlert" class="absolute inset-0 z-20 pt-10 px-3.5 pb-4 flex flex-col justify-between bg-gradient-to-b from-slate-950 via-slate-900 to-emerald-950/30 opacity-0 pointer-events-none transition-opacity duration-200">
                     <div class="space-y-2.5">
                         <div class="flex items-center justify-between text-[11px] text-slate-300 px-1 font-medium">
                             <span>10:43 PM</span>
