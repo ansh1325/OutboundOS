@@ -553,6 +553,8 @@ CRITICAL RULES FOR HIGH REPLY RATE & COMMERCIAL CLARITY:
                 "currently live for", "live for a few", "helping crews in",
                 "software builder", "i am a developer", "i'm a developer", "early test spots", "small tool", "tiny tool",
                 "custom demo", "demo video", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
+                "ask one", "short conversational question", "your team's phone /", "crisp business-to-business note",
+                "strict zero-lie", "for high reply rate", "straight to our team's dispatch",
             ))
         )
         has_fake_event = bool(FAKE_EVENT_REGEX.search(body))

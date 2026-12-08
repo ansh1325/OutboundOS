@@ -76,6 +76,9 @@ PUSHY_SALES_PHRASES = (
     "visual capture",
     "visual workflow",
     "visual walkthrough",
+    "ask one",
+    "conversational question:",
+    "your team's phone /",
 )
 
 BAD_GREETING_TOKENS = (

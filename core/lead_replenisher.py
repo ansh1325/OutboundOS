@@ -351,19 +351,13 @@ def _extract_json_ld_details(html: str) -> Dict[str, str]:
 def _extract_factual_site_signal(text: str, domain: str = "", raw_html: str = "") -> str:
     """Builds a short factual 0ms observation strictly from scraped website text/HTML (never invents stats or dates)."""
     low = (text or "").lower()
-    html_low = (raw_html or "").lower()
     notes: List[str] = []
-    if any(k in low for k in ("24/7", "24 hour", "24-hour", "after hours", "after-hours emergency")):
-        notes.append("24/7 emergency response")
-    if "family owned" in low or "family-owned" in low:
-        notes.append("family-owned service")
-    for spec in ("basement waterproofing", "crawl space", "mold remediation", "water damage", "fire and water", "sewage cleanup"):
+    for spec in ("basement waterproofing", "crawl space encapsulation", "mold remediation", "water damage restoration", "fire and water restoration", "sewage cleanup"):
         if spec in low:
             notes.append(spec)
             break
-    if 'href="tel:' in html_low or "href='tel:" in html_low:
-        if 'type="file"' not in html_low and "type='file'" not in html_low:
-            notes.append("phone-first intake without photo upload")
+    if any(k in low for k in ("24/7", "24 hour", "24-hour", "after hours", "after-hours emergency")):
+        notes.append("24/7 emergency dispatch")
     if not notes:
         return ""
     return ", ".join(notes[:2])
