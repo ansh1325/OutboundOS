@@ -6,6 +6,18 @@ from config import settings
 
 _GROQ_TPD_EXHAUSTED_UNTIL: Dict[str, float] = {}
 _OLLAMA_UNAVAILABLE_UNTIL: float = 0.0
+_GROQ_LOOP_LOCKS: Dict[int, Any] = {}
+
+
+def _get_groq_lock():
+    import asyncio as _asyncio
+    loop = _asyncio.get_running_loop()
+    key = id(loop)
+    lock = _GROQ_LOOP_LOCKS.get(key)
+    if lock is None:
+        lock = _asyncio.Lock()
+        _GROQ_LOOP_LOCKS[key] = lock
+    return lock
 
 class LLMClient:
     def __init__(self):
@@ -28,7 +40,8 @@ class LLMClient:
         """Generates a structured JSON response from the chosen LLM provider."""
         text_resp = await self.generate_text(
             prompt=f"{prompt}\n\nIMPORTANT: Return ONLY a valid JSON object. Do not include markdown code block syntax if possible, just raw JSON.",
-            system_prompt=system_prompt
+            system_prompt=system_prompt,
+            json_mode=True,
         )
         try:
             clean_text = text_resp.strip()
@@ -55,7 +68,7 @@ class LLMClient:
                 pass
             return {"raw_response": text_resp}
 
-    async def generate_text(self, prompt: str, system_prompt: str = "") -> str:
+    async def generate_text(self, prompt: str, system_prompt: str = "", json_mode: bool = False) -> str:
         prov = (self.provider or "auto").lower().strip()
         # Try explicit preferred provider first, then fall back across any configured real providers cleanly
         providers_ordered = []
@@ -86,15 +99,16 @@ class LLMClient:
         global _OLLAMA_UNAVAILABLE_UNTIL
         if time.monotonic() >= _OLLAMA_UNAVAILABLE_UNTIL:
             try:
-                async with httpx.AsyncClient(timeout=0.8) as client:
+                async with httpx.AsyncClient(timeout=2.0) as client:
                     resp = await client.get(f"{self.ollama_url}/api/tags")
                     if resp.status_code == 200:
                         models = [m.get("name") for m in (resp.json().get("models") or []) if m.get("name")]
                         if models:
                             chosen = self.ollama_model if self.ollama_model in models else models[0]
-                            return await self._call_ollama(prompt, system_prompt, model_override=chosen)
+                            return await self._call_ollama(prompt, system_prompt, model_override=chosen, json_mode=json_mode)
                 _OLLAMA_UNAVAILABLE_UNTIL = time.monotonic() + 300.0
-            except Exception:
+            except Exception as oe:
+                print(f"[LLM] Ollama fallback notice: {oe}")
                 _OLLAMA_UNAVAILABLE_UNTIL = time.monotonic() + 300.0
 
         # Built-in Fail-Closed Offline Mock
@@ -141,43 +155,45 @@ class LLMClient:
         if not active_models:
             raise Exception("All Groq models in daily TPD cooldown")
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            for round_idx in range(2):
-                saw_rpm_limit = False
-                best_wait = 2.0
-                for model_name in active_models:
-                    if _GROQ_TPD_EXHAUSTED_UNTIL.get(model_name, 0.0) > time.monotonic():
-                        continue
-                    payload = {
-                        "model": model_name,
-                        "messages": [
-                            {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
-                            {"role": "user", "content": prompt}
-                        ],
-                        "temperature": 0.4,
-                        "max_tokens": 900,
-                    }
-                    resp = await client.post(url, headers=headers, json=payload)
-                    if resp.status_code == 200:
-                        return resp.json()["choices"][0]["message"]["content"]
-                    last_err = f"Groq API error {resp.status_code} ({model_name}): {resp.text[:220]}"
-                    if resp.status_code == 429:
-                        body_low = resp.text.lower()
-                        if "tokens per day" in body_low or "tpd" in body_low:
-                            _GROQ_TPD_EXHAUSTED_UNTIL[model_name] = time.monotonic() + 1800.0
+        # Serializing Groq calls prevents parallel web crawls from bursting past the 8,000 TPM cap at once
+        async with _get_groq_lock():
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                for round_idx in range(2):
+                    saw_rpm_limit = False
+                    best_wait = 2.0
+                    for model_name in active_models:
+                        if _GROQ_TPD_EXHAUSTED_UNTIL.get(model_name, 0.0) > time.monotonic():
                             continue
-                        saw_rpm_limit = True
-                        try:
-                            ra = float(resp.headers.get("retry-after", "2.0") or 2.0)
-                        except ValueError:
-                            ra = 2.0
-                        best_wait = max(best_wait, min(max(ra, 1.5), 12.0))
-                        continue
-                    if resp.status_code not in (404, 503):
+                        payload = {
+                            "model": model_name,
+                            "messages": [
+                                {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
+                                {"role": "user", "content": prompt}
+                            ],
+                            "temperature": 0.4,
+                            "max_tokens": 700,
+                        }
+                        resp = await client.post(url, headers=headers, json=payload)
+                        if resp.status_code == 200:
+                            return resp.json()["choices"][0]["message"]["content"]
+                        last_err = f"Groq API error {resp.status_code} ({model_name}): {resp.text[:220]}"
+                        if resp.status_code == 429:
+                            body_low = resp.text.lower()
+                            try:
+                                ra = float(resp.headers.get("retry-after", "2.0") or 2.0)
+                            except ValueError:
+                                ra = 2.0
+                            if "tokens per day" in body_low or "tpd" in body_low:
+                                _GROQ_TPD_EXHAUSTED_UNTIL[model_name] = time.monotonic() + min(max(ra, 45.0), 180.0)
+                                continue
+                            saw_rpm_limit = True
+                            best_wait = max(best_wait, min(max(ra, 1.5), 12.0))
+                            continue
+                        if resp.status_code not in (404, 503):
+                            break
+                    if not saw_rpm_limit or round_idx == 1:
                         break
-                if not saw_rpm_limit or round_idx == 1:
-                    break
-                await _asyncio.sleep(best_wait)
+                    await _asyncio.sleep(best_wait)
         raise Exception(last_err or "Groq API failed across all models")
 
     async def _call_openrouter(self, prompt: str, system_prompt: str) -> str:
@@ -250,7 +266,7 @@ class LLMClient:
                 return resp.json()["content"][0]["text"]
             raise Exception(f"Anthropic API error {resp.status_code}: {resp.text}")
 
-    async def _call_ollama(self, prompt: str, system_prompt: str, model_override: Optional[str] = None) -> str:
+    async def _call_ollama(self, prompt: str, system_prompt: str, model_override: Optional[str] = None, json_mode: bool = False) -> str:
         url = f"{self.ollama_url}/api/chat"
         payload = {
             "model": model_override or self.ollama_model,
@@ -260,6 +276,8 @@ class LLMClient:
             ],
             "stream": False
         }
+        if json_mode:
+            payload["format"] = "json"
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(url, json=payload)
             if resp.status_code == 200:

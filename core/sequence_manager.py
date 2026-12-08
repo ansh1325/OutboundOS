@@ -501,7 +501,7 @@ ANTI-SLOP & ZERO-LIE RULES:
             elif step == 2:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"{{Quick follow-up|Checking back briefly}} — when water's pooling on a floor, homeowners rarely leave a voicemail. Our missed-call text {{replies off your current number|texts them automatically from your existing line}} so they send their street address and a damage photo before calling another crew.\n\n"
+                    f"{{Quick follow-up|Checking back briefly}} — when water's pooling on a floor, homeowners rarely leave a voicemail. An automatic message {{replies off your current number|texts them back from your existing line}} so they send their street address and a damage photo before calling another crew.\n\n"
                     f"{{How do you catch unanswered calls right now|Worth seeing how this runs on your line}}?",
                     max_words=80,
                 )
