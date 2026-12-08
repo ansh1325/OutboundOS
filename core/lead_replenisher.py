@@ -213,9 +213,9 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
             return False
     # Exact-match rank-and-rent SEO farm domains frequently bounce on dead info@/contact@ mailboxes
     dom_slug = email_domain.split(".", 1)[0]
-    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service", "mold", "removal", "remediation", "experts") if kw in dom_slug)
+    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service", "mold", "removal", "remediation", "experts", "rapid") if kw in dom_slug)
     is_doorway_slug = (len(dom_slug) >= 18 and kw_hits >= 3) or any(
-        tok in dom_slug for tok in ("moldremoval", "moldexperts", "waterdamagepros", "remediationpros", "moldremediation")
+        tok in dom_slug for tok in ("moldremoval", "moldexperts", "waterdamagepros", "remediationpros", "moldremediation", "rapidrestoration", "flood-cleanup", "floodcleanup", "watercleanup", "water-cleanup", "waterdamage")
     )
     if is_doorway_slug and local_part in ("info", "hello", "contact", "quote", "estimates", "team"):
         return False

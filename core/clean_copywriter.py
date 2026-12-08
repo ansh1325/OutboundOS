@@ -34,6 +34,10 @@ JARGON_PHRASES = (
     "capture flow",
     "our system works quietly",
     "already extracted on a job",
+    "i've been following your",
+    "i have been following your",
+    "dispatcher is the bottleneck",
+    "the bottleneck for photo",
 )
 
 BAD_NAME_TOKENS = {
@@ -110,7 +114,9 @@ def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
             "restoration in ", "plumbing in ", " office", "request an",
         )
     ) or (low in ("macon", "peoria", "duluth", "akron", "chicago", "austin", "dallas", "atlanta", "about", "home", "contact", "services", "dry", "needs", "began", "stays", "request an"))
-    if clean and 3 <= len(clean) <= 28 and not bad_company:
+    is_domain_like = any(tld in low for tld in (".com", ".net", ".org", ".io", ".co", ".us"))
+    is_unspaced_slug = len(clean) >= 18 and " " not in clean
+    if clean and 3 <= len(clean) <= 28 and not bad_company and not is_domain_like and not is_unspaced_slug:
         return f"Hey {clean} team,"
     return "Hi there,"
 

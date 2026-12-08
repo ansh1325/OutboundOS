@@ -843,8 +843,136 @@ async def stripe_auto_onboard(request: Request):
         )
     except Exception:
         pass
-
     return {"success": True, "provisioned": prov["client"], "deal_value": deal_value}
+
+
+@app.get("/activate/{slug}", response_class=HTMLResponse)
+async def serve_activation_page(slug: str, company: str = "", city: str = ""):
+    import html as _html
+    import re
+    clean_slug = re.sub(r"[^a-z0-9-]", "", (slug or "").lower()) or "partner"
+    co_display = (company or clean_slug.replace("-", " ").title()).strip()
+    city_display = (city or "Your Service Area").strip()
+    safe_co = _html.escape(co_display, quote=True)
+    safe_city = _html.escape(city_display, quote=True)
+    safe_slug = _html.escape(clean_slug, quote=True)
+    stripe_link = (getattr(settings, "STRIPE_PAYMENT_LINK", "") or "").strip()
+    cta_label = "Activate & Continue to Secure Checkout →" if stripe_link else "Activate 30-Day Guaranteed Launch →"
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+  <title>Launch 24/7 Missed-Call Rescue — {safe_co}</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center p-4">
+  <div class="max-w-lg w-full bg-slate-900 border border-slate-800 rounded-3xl p-7 space-y-5 shadow-2xl">
+    <div>
+      <div class="text-xs font-bold uppercase tracking-widest text-emerald-400">24/7 Revenue Rescue • Fast Onboarding</div>
+      <h1 class="text-2xl font-extrabold text-white mt-1">Activate Missed-Call Capture for {safe_co}</h1>
+      <p class="text-xs text-slate-400 mt-1">Serving {safe_city} • Runs behind your existing dispatch number with zero app installs for techs.</p>
+    </div>
+    <div class="p-4 rounded-2xl bg-slate-950 border border-slate-800 text-xs space-y-1.5 text-slate-300">
+      <div>✅ <strong class="text-white">$497 One-Time Setup + $99/mo</strong> (Month-to-Month, zero annual contract)</div>
+      <div>✅ <strong class="text-emerald-400">30-Day Unconditional Money-Back Guarantee</strong> — pay nothing if it misses the mark</div>
+      <div>✅ Instant missed-call SMS + homeowner damage photo intake forwarded straight to your cell</div>
+    </div>
+    <form method="post" action="/api/activate/{safe_slug}" class="space-y-3 text-sm">
+      <input type="hidden" name="company_name" value="{safe_co}">
+      <input type="hidden" name="city" value="{safe_city}">
+      <div>
+        <label class="block text-xs font-semibold text-slate-300 mb-1">Your Name</label>
+        <input name="owner_name" required placeholder="Owner / Dispatch Manager" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white">
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-300 mb-1">Dispatch Mobile Number (Where Alerts Go)</label>
+        <input name="contractor_cell" required placeholder="(555) 234-5678" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white">
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-300 mb-1">Work Email</label>
+        <input type="email" name="email" required placeholder="owner@company.com" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white">
+      </div>
+      <button type="submit" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow-lg shadow-emerald-600/20">{cta_label}</button>
+    </form>
+    <p class="text-[11px] text-center text-slate-500">Live in ~48 hours • Keep your current phone number &amp; answering service.</p>
+  </div>
+</body>
+</html>"""
+
+
+@app.post("/api/activate/{slug}", response_class=HTMLResponse)
+async def submit_activation_page(
+    slug: str,
+    company_name: str = Form("Partner"),
+    city: str = Form("USA"),
+    owner_name: str = Form("Owner"),
+    contractor_cell: str = Form(...),
+    email: str = Form(...),
+):
+    import html as _html
+    import re
+    clean_slug = re.sub(r"[^a-z0-9-]", "", (slug or "").lower()) or "partner"
+    co_clean = (company_name or clean_slug.replace("-", " ").title()).strip()
+    em_clean = (email or "").strip().lower()
+    cell_clean = (contractor_cell or "").strip()
+    city_clean = (city or "USA").strip()
+    owner_clean = (owner_name or "Owner").strip()
+
+    from service_delivery.provisioning_agent import ClientProvisioningAgent
+    prov = ClientProvisioningAgent().provision_client(
+        company_name=co_clean,
+        owner_name=owner_clean,
+        contractor_cell=cell_clean,
+        city=city_clean,
+        email=em_clean,
+        domain_base=getattr(settings, "PUBLIC_BASE_URL", "http://localhost:8000"),
+    )
+
+    if em_clean:
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            row = cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (em_clean,)).fetchone()
+            if row:
+                lid = row["id"]
+                cur.execute("UPDATE leads SET status = 'won' WHERE id = ?", (lid,))
+                cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lid,))
+                cur.execute("UPDATE dossiers SET deal_outcome = 'won', deal_value = 596.0 WHERE lead_id = ?", (lid,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    try:
+        from core.notifier import notifier
+        await notifier.send_telegram_alert(
+            f"💰 <b>SELF-SERVE LAUNCH ACTIVATED!</b>\n\n"
+            f"🏢 <b>{_html.escape(co_clean)}</b> ({_html.escape(city_clean)})\n"
+            f"👤 {_html.escape(owner_clean)} | 📱 {_html.escape(cell_clean)}\n"
+            f"📧 <code>{_html.escape(em_clean)}</code>\n"
+            f"🔗 Intake URL: <code>{_html.escape(prov['client']['live_intake_url'])}</code>"
+        )
+    except Exception:
+        pass
+
+    stripe_link = (getattr(settings, "STRIPE_PAYMENT_LINK", "") or "").strip()
+    if stripe_link:
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(url=stripe_link, status_code=303)
+
+    safe_co = _html.escape(co_clean)
+    safe_url = _html.escape(prov["client"]["live_intake_url"])
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Onboarding Reserved — {safe_co}</title><script src="https://cdn.tailwindcss.com"></script></head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex items-center justify-center p-4">
+  <div class="max-w-lg w-full bg-slate-900 border border-emerald-500/40 rounded-3xl p-7 space-y-4 text-center">
+    <div class="text-3xl">🚀</div>
+    <h1 class="text-2xl font-extrabold text-white">You're Reserved, {safe_co}!</h1>
+    <p class="text-xs text-slate-300">Your custom emergency photo-intake portal is provisioned and Ansh has been notified right now to finish call-forwarding setup (~48h go-live, 30-day money-back guarantee).</p>
+    <a href="/intake/{_html.escape(clean_slug)}" class="inline-block px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold">Preview Your Live Homeowner Intake Page →</a>
+    <div class="text-[11px] text-slate-500 font-mono">Portal URL: {safe_url}</div>
+  </div>
+</body></html>"""
 
 @app.post("/api/second-brain/evolve")
 async def trigger_second_brain_evolution(campaign_id: Optional[int] = None):

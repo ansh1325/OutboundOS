@@ -146,6 +146,91 @@ class AutonomousReactivationAgent:
                     reactivated_count += 1
                     await safe_mailer.wait_human_delay()
 
+            # Phase 2: One-shot follow-up for stalled unbooked 'meeting_booked' leads (> 60h silent, no step 97 yet)
+            cursor.execute("""
+            SELECT l.id, l.company_name, l.email, l.status, l.location, l.phone, l.assigned_account_id,
+                   o.subject, o.message_id, o.action_taken
+            FROM leads l
+            JOIN outreach o ON o.id = (
+                SELECT MAX(o2.id) FROM outreach o2
+                WHERE o2.lead_id = l.id AND o2.status IN ('sent', 'replied')
+            )
+            WHERE l.status = 'meeting_booked'
+              AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
+              AND o.sent_at <= datetime('now', '-60 hours')
+              AND o.sent_at >= datetime('now', '-14 days')
+              AND l.id NOT IN (SELECT lead_id FROM outreach WHERE sequence_step = 97)
+            ORDER BY o.sent_at ASC
+            LIMIT 10
+            """)
+            stalled_meetings = [dict(r) for r in cursor.fetchall()]
+
+            for sm in stalled_meetings:
+                lead_id = sm["id"]
+                assigned_acc_id = sm.get("assigned_account_id")
+                if not safe_mailer.can_send_today(account_id=assigned_acc_id):
+                    continue
+                if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=180):
+                    continue
+
+                from core.timezone_helper import is_within_prospect_business_hours
+                in_win, _ = is_within_prospect_business_hours(sm.get("location", ""))
+                if not in_win:
+                    continue
+
+                from config import settings
+                from core.prospect_actions import prospect_actions
+                import re
+                attachments = []
+                action_label = "NONE"
+                try:
+                    vid_res = await prospect_actions.prepare_demo_video(lead=sm)
+                    if vid_res.get("success") and vid_res.get("attachment"):
+                        attachments.append(vid_res["attachment"])
+                        action_label = "ATTACH_DEMO_VIDEO"
+                except Exception:
+                    pass
+
+                clean_slug = re.sub(r"[^a-z0-9]+", "-", (sm.get("company_name") or "partner").lower()).strip("-") or "partner"
+                pub_base = (getattr(settings, "PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
+                activate_line = f"\nDirect setup link (30-day money-back guarantee): {pub_base}/activate/{clean_slug}\n" if (pub_base and "localhost" not in pub_base and "127.0.0.1" not in pub_base) else ""
+
+                co_name = sm.get("company_name") or "your team"
+                subject = (sm.get("subject") or "quick custom demo").strip()
+                if not subject.lower().startswith("re:"):
+                    subject = f"Re: {subject}"
+
+                video_note = f"I went ahead and recorded a short custom demo walkthrough tailored for {co_name} (attached) so you can see exactly how unanswered emergency calls turn into address + damage photo leads straight to dispatch.\n\n" if attachments else f"I can send over a tailored 20-second demo made for {co_name} anytime so you can see the caller text + photo flow firsthand.\n\n"
+                nudge_body = (
+                    f"Hi there,\n\n"
+                    f"Wanted to share one quick resource before things got busy on jobs this week. "
+                    f"{video_note}"
+                    f"If getting after-hours calls captured month-to-month (backed by our 30-day money-back guarantee) looks useful, grab any 15-minute slot here: {settings.CALCOM_LINK}\n"
+                    f"{activate_line}"
+                    f"\nOr just reply with two times that work and I'll send an invite right over.\n\n- Ansh"
+                )
+
+                res = await safe_mailer.send_plain_email(
+                    to_email=sm["email"],
+                    subject=subject,
+                    body=nudge_body,
+                    in_reply_to=sm.get("message_id"),
+                    preferred_account_id=assigned_acc_id,
+                    attachments=attachments or None,
+                    is_reply=True,
+                )
+                if res.get("success"):
+                    used_acc_id = res.get("account_id") or assigned_acc_id
+                    msg_id = res.get("message_id")
+                    cursor.execute("""
+                    INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, action_taken, sent_at)
+                    VALUES (?, ?, 'email', ?, ?, 97, 'sent', 0, ?, ?, CURRENT_TIMESTAMP)
+                    """, (lead_id, used_acc_id, subject, nudge_body, msg_id, action_label))
+                    conn.commit()
+                    reactivated_count += 1
+                    print(f"[Reactivation] Sent stalled meeting demo closer to {co_name} ({sm['email']}).")
+                    await safe_mailer.wait_human_delay()
+
             return {"status": "completed", "reactivated_count": reactivated_count}
         finally:
             conn.close()
