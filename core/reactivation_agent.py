@@ -163,10 +163,11 @@ class AutonomousReactivationAgent:
             stalled_meetings = [dict(r) for r in cursor.fetchall()]
 
             for sm in stalled_meetings:
+                from database import get_kill_switch_status
+                if get_kill_switch_status():
+                    break
                 lead_id = sm["id"]
                 assigned_acc_id = sm.get("assigned_account_id")
-                if not safe_mailer.can_send_today(account_id=assigned_acc_id):
-                    continue
                 if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=180):
                     continue
 
