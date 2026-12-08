@@ -918,15 +918,20 @@ async def submit_activation_page(
     city_clean = (city or "USA").strip()
     owner_clean = (owner_name or "Owner").strip()
 
+    if "@" not in em_clean or len(re.sub(r"\D", "", cell_clean)) < 7:
+        raise HTTPException(status_code=400, detail="Valid work email and dispatch phone number required.")
+
     from service_delivery.provisioning_agent import ClientProvisioningAgent
+    domain_base = (getattr(settings, "PUBLIC_BASE_URL", "http://localhost:8000") or "http://localhost:8000").rstrip("/")
     prov = ClientProvisioningAgent().provision_client(
         company_name=co_clean,
         owner_name=owner_clean,
         contractor_cell=cell_clean,
         city=city_clean,
         email=em_clean,
-        domain_base=getattr(settings, "PUBLIC_BASE_URL", "http://localhost:8000"),
+        domain_base=domain_base,
     )
+    prov_slug = prov["client"].get("slug") or clean_slug
 
     if em_clean:
         conn = get_connection()
@@ -969,7 +974,7 @@ async def submit_activation_page(
     <div class="text-3xl">🚀</div>
     <h1 class="text-2xl font-extrabold text-white">You're Reserved, {safe_co}!</h1>
     <p class="text-xs text-slate-300">Your custom emergency photo-intake portal is provisioned and Ansh has been notified right now to finish call-forwarding setup (~48h go-live, 30-day money-back guarantee).</p>
-    <a href="/intake/{_html.escape(clean_slug)}" class="inline-block px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold">Preview Your Live Homeowner Intake Page →</a>
+    <a href="/intake/{_html.escape(prov_slug)}" class="inline-block px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold">Preview Your Live Homeowner Intake Page →</a>
     <div class="text-[11px] text-slate-500 font-mono">Portal URL: {safe_url}</div>
   </div>
 </body></html>"""

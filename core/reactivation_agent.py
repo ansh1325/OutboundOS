@@ -46,9 +46,6 @@ class AutonomousReactivationAgent:
             """)
             candidates = [dict(r) for r in cursor.fetchall()]
 
-            if not candidates:
-                return {"status": "no_stalled_leads", "reactivated_count": 0}
-
             reactivated_count = 0
 
             for cand in candidates:
@@ -171,6 +168,20 @@ class AutonomousReactivationAgent:
                 if not safe_mailer.can_send_today(account_id=assigned_acc_id):
                     continue
                 if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=180):
+                    continue
+
+                cursor.execute("SELECT reply_snippet FROM outreach WHERE lead_id = ? AND reply_snippet IS NOT NULL", (lead_id,))
+                sm_replies = [r["reply_snippet"] for r in cursor.fetchall()]
+                from core.reply_agent import is_explicit_opt_out, is_wrong_recipient_reply, is_polite_decline_reply
+                if any(is_explicit_opt_out(rep) for rep in sm_replies):
+                    cursor.execute("UPDATE leads SET status = 'unsubscribed' WHERE id = ?", (lead_id,))
+                    from database import add_to_suppression_list
+                    add_to_suppression_list(sm.get("email", ""), reason="prospect_unsubscribed", conn=conn)
+                    conn.commit()
+                    continue
+                if any(is_wrong_recipient_reply(rep) or is_polite_decline_reply(rep) for rep in sm_replies):
+                    cursor.execute("UPDATE leads SET status = 'not_interested' WHERE id = ?", (lead_id,))
+                    conn.commit()
                     continue
 
                 from core.timezone_helper import is_within_prospect_business_hours
