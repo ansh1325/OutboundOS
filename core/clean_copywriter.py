@@ -186,7 +186,7 @@ def sanitize_body(body: str, max_words: int = 100) -> str:
 
     # Strip any trailing personal sign-offs or unresolved LLM signature placeholders to prevent ESP fingerprinting
     text = re.sub(r'(?im)\n*\[\s*(?:your|sender|my)?\s*name\s*\]\s*$', '', text).strip()
-    text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|best|sincerely|cheers|regards)[\s,]*(-?\s*(?:ansh|aaron|\[[^\]]+\])|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
+    text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|thanks|thank\s+you|best|sincerely|cheers|regards)[\s,.:]*(-?\s*(?:ansh|aaron|\[[^\]]+\])|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
     text = re.sub(r'(?i)\n*(?:-\s*)?(?:ansh|aaron)\s*$', '', text).strip()
 
     # Clean malformed plural possessives (e.g., "Crawlspaces's" -> "Crawlspaces'", "Props's" -> "Props'")

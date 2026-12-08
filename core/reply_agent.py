@@ -460,6 +460,13 @@ Return a JSON object with keys:
                     re.IGNORECASE,
                 )
             )
+            explicit_sched_ask = bool(
+                re.search(
+                    r"\b(?:calendar\s+link|calendly|contact\s+(?:detail|info)|send\s+(?:me\s+)?(?:the\s+)?link|when\s+can\s+we\s+(?:talk|chat|call)|what\s+times?\s+work|hop\s+on\s+a\s+call|schedule\s+a\s+call|let'?s\s+(?:talk|chat|meet|connect))\b",
+                    fresh_reply,
+                    re.IGNORECASE,
+                )
+            ) and not any(tok in fresh_reply.lower() for tok in ("no thanks", "not interested", "stop", "unsubscribe", "video", "recorded"))
             if explicit_booking:
                 intent = "MEETING_READY"
                 is_hot = True
@@ -469,6 +476,20 @@ Return a JSON object with keys:
                     "chosen_actions": ["NONE"],
                     "recommended_response": "Got that locked in on the calendar—look forward to connecting soon.\n\n- Ansh",
                     "reasoning": "Explicit Calendly/time confirmation preserved cleanly while LLM was unavailable.",
+                }
+            elif explicit_sched_ask and cal_link.startswith("http") and "your-agency" not in cal_link.lower():
+                intent = "MEETING_READY"
+                is_hot = True
+                direct_em = inbox_email or "this email"
+                analysis = {
+                    "intent": "MEETING_READY",
+                    "is_hot_lead": True,
+                    "chosen_actions": ["NONE"],
+                    "recommended_response": (
+                        f"Happy to connect. You can grab a 15-minute slot directly here: {cal_link}\n\n"
+                        f"If you'd prefer, just reply with two windows that work this week and I'll send an invite over (my direct email is {direct_em}).\n\nThanks,\nAnsh"
+                    ),
+                    "reasoning": "Explicit scheduling/contact request handled directly with Calendly link while LLM was unavailable.",
                 }
             else:
                 intent = "NEEDS_HUMAN_REVIEW"

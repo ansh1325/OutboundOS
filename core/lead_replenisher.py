@@ -427,7 +427,7 @@ def verify_mx(email: str) -> bool:
 
 async def _extract_site_intelligence_with_llm(site_text: str, url: str, candidate_emails: Optional[List[str]] = None) -> Dict[str, Any]:
     """Uses AI to score ICP fit, pick the highest-value decision-maker email, extract true brand & owner name, and find a factual pitch angle."""
-    snippet = (site_text or "").strip()[:1800]
+    snippet = (site_text or "").strip()[:1000]
     if len(snippet) < 80:
         return {}
     try:
