@@ -192,7 +192,6 @@ class AutonomousReactivationAgent:
 
                 from config import settings
                 from core.prospect_actions import prospect_actions
-                import re
                 attachments = []
                 action_label = "NONE"
                 try:
@@ -202,10 +201,6 @@ class AutonomousReactivationAgent:
                         action_label = "ATTACH_DEMO_VIDEO"
                 except Exception:
                     pass
-
-                clean_slug = re.sub(r"[^a-z0-9]+", "-", (sm.get("company_name") or "partner").lower()).strip("-") or "partner"
-                pub_base = (getattr(settings, "PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
-                activate_line = f"\nDirect setup link (30-day money-back guarantee): {pub_base}/activate/{clean_slug}\n" if (pub_base and "localhost" not in pub_base and "127.0.0.1" not in pub_base) else ""
 
                 co_name = sm.get("company_name") or "your team"
                 subject = (sm.get("subject") or "quick custom demo").strip()
@@ -217,9 +212,8 @@ class AutonomousReactivationAgent:
                     f"Hi there,\n\n"
                     f"Wanted to share one quick resource before things got busy on jobs this week. "
                     f"{video_note}"
-                    f"If getting after-hours calls captured month-to-month (backed by our 30-day money-back guarantee) looks useful, grab any 15-minute slot here: {settings.CALCOM_LINK}\n"
-                    f"{activate_line}"
-                    f"\nOr just reply with two times that work and I'll send an invite right over.\n\n- Ansh"
+                    f"Whenever you're ready for a quick 15-minute walkthrough (backed month-to-month by our 30-day money-back guarantee), grab any slot on Calendly here: {settings.CALCOM_LINK}\n\n"
+                    f"Or just reply with two times that work and I'll send an invite right over.\n\n- Ansh"
                 )
 
                 res = await safe_mailer.send_plain_email(
