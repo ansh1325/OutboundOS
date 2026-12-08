@@ -262,6 +262,7 @@ class SequenceManager:
         held_cooldown = followup_results.get("held_cooldown", 0)
 
         # Step 2: Fill remaining quota with fresh Touch 1 leads
+        from core.lead_replenisher import FREE_EMAIL_DOMAINS, is_clean_lead_email
         new_leads_sent = 0
         conn = get_connection()
         cursor = conn.cursor()

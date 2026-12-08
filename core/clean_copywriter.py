@@ -194,7 +194,8 @@ def sanitize_body(body: str, max_words: int = 100) -> str:
     # Fix accidental capital after horizontal-space comma splice only (NEVER collapse \n\n after salutation!)
     text = re.sub(r",[ \t]+(Our|We|When|Rather|Whenever|Instead)\b", lambda m: ", " + m.group(1).lower(), text)
 
-    # Clean double spaces/blank lines
+    # Clean double spaces/blank lines and punctuation artifacts
+    text = re.sub(r'\s*,\s*\.', '.', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
     text = re.sub(r'[ \t]+', ' ', text).strip()
     

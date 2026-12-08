@@ -746,10 +746,20 @@ Return JSON: {{"recommended_response": string}}
                 response_draft = ""
                 attachments = []
 
-        if response_draft and intent == "MEETING_READY" and cal_link.startswith("http") and "your-agency" not in cal_link.lower():
+        confirmed_booking = bool(
+            intent == "MEETING_READY"
+            and re.search(
+                r"\b(?:booked|scheduled\s+(?:on\s+)?calendly|calendar\s+invite|confirmed\s+(?:for|on)|see\s+you\s+(?:on|at)|locked\s+in)\b"
+                r"|(?:monday|tuesday|wednesday|thursday|friday|tomorrow)\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?",
+                fresh_reply,
+                re.IGNORECASE,
+            )
+        )
+
+        if response_draft and intent == "MEETING_READY" and (not confirmed_booking) and cal_link.startswith("http") and "your-agency" not in cal_link.lower():
             if cal_link.lower() not in response_draft.lower():
                 cal_sentence = f"If it's easiest to grab a 15-minute slot directly, feel free to pick a time here: {cal_link} (or just reply with a day and time that works for you)."
-                signoff_match = re.search(r"(\r?\n\s*(?:Thanks,?\s*\r?\n\s*)?(?:-\s*)?Ansh\s*)$", response_draft, re.IGNORECASE)
+                signoff_match = re.search(r"(\r?\n\s*(?:(?:Thanks|Talk\s+soon|Cheers),?\s*\r?\n\s*)?(?:-\s*)?Ansh\s*)$", response_draft, re.IGNORECASE)
                 if signoff_match:
                     prefix = response_draft[:signoff_match.start()].rstrip()
                     response_draft = f"{prefix}\n\n{cal_sentence}{signoff_match.group(1)}"
@@ -781,14 +791,6 @@ Return JSON: {{"recommended_response": string}}
             elif intent == "ASYNC_DEAL_READY":
                 cursor.execute("UPDATE leads SET status = 'hot_deal_in_progress' WHERE id = ?", (lead_id,))
             elif intent == "MEETING_READY":
-                confirmed_booking = bool(
-                    re.search(
-                        r"\b(?:booked|scheduled\s+(?:on\s+)?calendly|calendar\s+invite|confirmed\s+(?:for|on)|see\s+you\s+(?:on|at)|locked\s+in)\b"
-                        r"|(?:monday|tuesday|wednesday|thursday|friday|tomorrow)\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?",
-                        fresh_reply,
-                        re.IGNORECASE,
-                    )
-                )
                 cursor.execute(
                     "UPDATE leads SET status = ? WHERE id = ?",
                     ("meeting_booked" if confirmed_booking else "hot_deal_in_progress", lead_id),
