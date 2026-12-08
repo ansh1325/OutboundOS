@@ -347,11 +347,11 @@ class ReplyAgent:
             for tok in ("contact detail", "contact info", "reach out", "schedule", "calendly", "calendar", "meet", "zoom", "google meet", "talk", "call", "chat")
         )
         sender_contact_block = (
-            f"VERIFIED SENDER CONTACT INFO (Use across ALL warm replies — QUESTION, OBJECTION, ACKNOWLEDGEMENT, MEETING_READY — after directly answering them; NEVER include links on POLITE_DECLINE/WRONG_PERSON/UNSUBSCRIBE, and NEVER invent a phone number!):\n"
+            f"VERIFIED SENDER CONTACT INFO (Use ONLY when intent == MEETING_READY or prospect explicitly asked to talk/connect; NEVER shove {cal_link} uninvited into QUESTION/OBJECTION/ACKNOWLEDGEMENT replies, and NEVER invent a phone number!):\n"
             f"- Name: Ansh\n"
             f"- Direct Email: {inbox_email or 'this Gmail address'}\n"
-            f"- Primary Calendly Booking Link: {cal_link}\n"
-            f"- Phone Number: None configured—make picking a 15-minute slot on {cal_link} (or replying with two times that work) the primary path to connect.\n"
+            + (f"- Primary Scheduling Link (Use ONLY for MEETING_READY / explicit request to connect): {cal_link}\n" if asks_contact_or_call else "- Scheduling Link: Do NOT drop a raw Calendly URL uninvited unless they asked to talk/schedule; earn the conversation naturally first.\n")
+            + "- Phone Number: None configured—when MEETING_READY, offer the Calendly link or ask for two open times.\n"
         )
 
         prompt = f"""
@@ -397,9 +397,10 @@ HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 1. "UNSUBSCRIBE": They asked to stop, remove them, said "no thanks" / "not interested", sounded irritated, called it spam/automated AI, or already told us no before -> chosen_actions=["NONE"], recommended_response="". Never argue or send a last word.
 2. "WRONG_PERSON": They said wrong company, wrong number, "didn't do a job on Riverside St", or we don't do that work -> chosen_actions=["NONE"]. If polite, write ONE warm 1-sentence apology with ZERO sales pitch and ZERO question mark (e.g., "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."). If annoyed/hostile, leave recommended_response="".
 3. "POLITE_DECLINE": They clearly let us know they already have live 24/7 phone coverage, are happy with their setup, or don't need help right now -> chosen_actions=["NONE"]. Respect them immediately! Do NOT challenge their process, do NOT say "just curious about tiny friction points", and do NOT ask a follow-up sales question. Write 1 brief, warm, kind closing sentence wishing them well with ZERO question marks and ZERO product pitch (or "" if terse).
-4. "ACKNOWLEDGEMENT": They politely explained how they handle calls or photos today ("The caller gives us cross streets and techs take photos", "We text on our iPhone") without asking to stop -> Thank them briefly in 1 natural sentence WITHOUT parroting their words back verbatim. Position clearly as a commercial partner for missed/after-hours calls, and invite them warmly to grab a quick 15-minute walkthrough slot on {cal_link} (or tell us two times that work) so we can show it live for {lead.get('company_name') or 'their team'}.
-5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, demo ask, or workflow question -> Answer directly, clearly, and thoroughly like an experienced operator, mention the 30-day money-back guarantee & month-to-month flexibility when reassuring risk, proactively offer/attach their custom tailored demo ("ATTACH_DEMO_VIDEO"), AND close warmly with a clear invitation to pick a 15-minute Calendly slot at {cal_link} so we can walk through their line and get it running cleanly.
-6. "MEETING_READY": Asked for contact details, asked to talk, expressed clear interest, or asked for a link -> Reply warmly and decisively as Ansh. Include "ATTACH_DEMO_VIDEO" in chosen_actions if not already completed so they also receive a custom video walkthrough tailored to {lead.get('company_name') or 'their team'}. Only clarify our service briefly if an intake rep mistook Touch 1 for a homeowner inquiry. Share {inbox_email} and put {cal_link} front-and-center as the easiest 1-click way to lock in a 15-minute slot (or reply with two times). Never promise unscheduled cold calls and never invent a phone number!
+        - Wait: NEVER attach AI-generated demo videos automatically! If a prospect asks for a demo video, NEVER send one autonomously—the system alerts Ansh to record a real video himself.
+4. "ACKNOWLEDGEMENT": They politely explained how they handle calls or photos today ("The caller gives us cross streets and techs take photos", "We text on our iPhone") without asking to stop -> Thank them briefly in 1 natural sentence WITHOUT parroting their words back verbatim. Position clearly as a commercial partner for missed/after-hours calls, share NO links, and ask one light conversational question (e.g., if they'd like to see how a real call recovers on a brief 10–15 minute walkthrough).
+5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, or workflow question -> Answer directly, clearly, and warmly like an experienced human operator, mention the 30-day money-back guarantee & month-to-month flexibility when reassuring risk, do NOT shove a Calendly URL uninvited unless they asked to talk/book, and end with one natural, low-pressure conversation question inviting a brief call.
+6. "MEETING_READY": Asked for contact details, asked to talk, expressed clear interest, or explicitly asked for a link -> Reply warmly and decisively as Ansh. Only clarify our service briefly if an intake rep mistook Touch 1 for a homeowner inquiry. Share {inbox_email} and {cal_link} cleanly alongside inviting two times that work for them. Never promise unscheduled cold calls and never invent a phone number!
 7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, thorough setup details + baseline pricing/checkout link.
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
@@ -483,30 +484,29 @@ Return a JSON object with keys:
         if isinstance(raw_actions, str):
             raw_actions = [raw_actions]
 
-        # Enforce hard safety & deduplication rules on actions
-        if intent in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
-            valid_actions: List[str] = []
+        # Respect creator policy: never auto-send AI-generated .webm demo videos!
+        # When a prospect explicitly asks for a video/demo, hold for Ansh's personal custom video & alert immediately.
+        wants_video_demo = any(
+            kw in fresh_reply.lower()
+            for kw in ("demo", "video", "sample", "preview", "walkthrough", "show me", "see it")
+        )
+        if wants_video_demo and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "ACKNOWLEDGEMENT"):
+            intent = "NEEDS_HUMAN_REVIEW"
+            is_hot = True
+            valid_actions = []
+            analysis["reasoning"] = "Prospect asked for a demo/video — held so Ansh can record and send a real tailored video personally."
+        elif intent in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
+            valid_actions = []
         else:
             valid_actions = []
             for act in raw_actions:
                 a_clean = str(act).strip().upper()
+                if a_clean == "ATTACH_DEMO_VIDEO":
+                    continue
                 if a_clean in VALID_PROSPECT_ACTIONS and a_clean not in prior_actions_taken and a_clean not in valid_actions:
                     valid_actions.append(a_clean)
                 if len(valid_actions) >= 2:
                     break
-            # Deterministically build & attach tailored custom demo video whenever an engaged prospect asks to see a demo/example/how it works
-            wants_demo = any(
-                kw in fresh_reply.lower()
-                for kw in ("demo", "video", "example", "sample", "preview", "walkthrough", "how it works", "how does it work", "show me", "see it", "send info", "send it")
-            )
-            if (
-                wants_demo
-                and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY")
-                and "ATTACH_DEMO_VIDEO" not in prior_actions_taken
-                and "ATTACH_DEMO_VIDEO" not in valid_actions
-                and len(valid_actions) < 2
-            ):
-                valid_actions.append("ATTACH_DEMO_VIDEO")
 
         executed_actions: List[str] = []
         attachments: List[Dict[str, Any]] = []
@@ -549,7 +549,7 @@ RULES:
 - Write like a sharp, helpful commercial partner getting things done—NEVER introduce yourself as a "developer" or "software builder", never say "small tool", and never lecture on forwarding/backend plumbing unasked.
 - Answer thoughtfully and clearly as long as needed to address everything they asked (never robotic, zero clichés like "I hear you—" or "capture flow", no semicolons).
 - NEVER invent stats or phone numbers.
-- Reference the resource naturally and invite warm prospects to book a 15-minute Calendly slot at {cal_link} (or reply with two open times).
+- Reference the resource naturally and stay low-pressure (ONLY paste {cal_link} if intent == MEETING_READY or prospect explicitly asked to talk/connect).
 - Enforce PRICING STAGE strictly (write ZERO dollar figures on FIRST_TIME_ASK or NOT_ASKED unless ASYNC_DEAL_READY).
 - End naturally (casual "- Ansh" only if they greeted Ansh / asked for details; never "Warm regards" / "Growth Partner").
 

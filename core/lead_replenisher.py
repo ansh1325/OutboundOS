@@ -14,9 +14,9 @@ from core.notifier import notifier
 EMAIL_REGEX = re.compile(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+')
 PHONE_REGEX = re.compile(r'(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)[-.\s]?\d{3}[-.\s]?\d{4}|\d{3}[-.\s]\d{3}[-.\s]\d{4})(?!\d)')
 OWNER_TITLE_REGEX = re.compile(
-    r'\b(?i:Owner|Founder|President|CEO|Master Restorer|Director|General Manager)\s*[:\-–]?\s*([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)'
-    r'|([A-Z][a-z]{1,15}\s+[A-Z][a-z]{1,15})\s*,\s*(?i:Owner|Founder|President|CEO|Master Restorer|Director|General Manager)'
-    r'|(?i:founded|started)\s+by\s+([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)'
+    r'\b(?i:Owner|Founder|Co-?Founder|President|CEO|Master Restorer|Managing Partner|Director|General Manager)\s*[:\-–]?\s*([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)'
+    r'|([A-Z][a-z]{1,15}\s+[A-Z][a-z]{1,15})\s*,\s*(?i:Owner|Founder|Co-?Founder|President|CEO|Master Restorer|Managing Partner|Director|General Manager)'
+    r'|(?i:owned and operated|locally owned|owned|founded|started|operated|run)\s+by\s+([A-Z][a-z]{1,15}\s+[A-Z][a-z]{1,15})'
 )
 
 FREE_EMAIL_DOMAINS = {
@@ -515,7 +515,7 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
         return chosen, phone, dm
 
     candidate_urls = [url]
-    for path in ("/contact", "/contact-us", "/about-us", "/about", "/team"):
+    for path in ("/contact", "/contact-us", "/about-us", "/about", "/team", "/our-team", "/meet-the-team", "/leadership", "/company", "/our-story"):
         u = f"{root_url}{path}"
         if u.rstrip('/') != url.rstrip('/') and u not in candidate_urls:
             candidate_urls.append(u)
@@ -575,11 +575,11 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
     if not details.get("pitch_angle"):
         details["pitch_angle"] = _extract_factual_site_signal(joined_all, domain=site_host, raw_html=" ".join(raw_html_chunks))
 
-    # Run LLM Intelligence only when multiple emails or personal owner lookup is needed (conserves daily LLM TPD quota)
+    # Run LLM Intelligence whenever candidates exist and either multiple emails OR owner name hasn't been extracted yet
     is_generic_email = (not details['email']) or any(
         details['email'].startswith(p + "@") for p in ("info", "contact", "admin", "office", "service", "sales", "hello")
     )
-    need_llm_intel = (len(all_clean_candidates) > 1) or (not details['decision_maker'] and len(all_clean_candidates) == 1 and not is_generic_email)
+    need_llm_intel = (len(all_clean_candidates) > 1) or (not details['decision_maker'] and bool(all_clean_candidates))
     if all_clean_candidates and need_llm_intel and collected_text_chunks:
         try:
             intel = await asyncio.wait_for(

@@ -191,28 +191,15 @@ class AutonomousReactivationAgent:
                     continue
 
                 from config import settings
-                from core.prospect_actions import prospect_actions
-                attachments = []
-                action_label = "NONE"
-                try:
-                    vid_res = await prospect_actions.prepare_demo_video(lead=sm)
-                    if vid_res.get("success") and vid_res.get("attachment"):
-                        attachments.append(vid_res["attachment"])
-                        action_label = "ATTACH_DEMO_VIDEO"
-                except Exception:
-                    pass
-
                 co_name = sm.get("company_name") or "your team"
-                subject = (sm.get("subject") or "quick custom demo").strip()
+                subject = (sm.get("subject") or "quick follow up").strip()
                 if not subject.lower().startswith("re:"):
                     subject = f"Re: {subject}"
 
-                video_note = f"I went ahead and recorded a short custom demo walkthrough tailored for {co_name} (attached) so you can see exactly how unanswered emergency calls turn into address + damage photo leads straight to dispatch.\n\n" if attachments else f"I can send over a tailored 20-second demo made for {co_name} anytime so you can see the caller text + photo flow firsthand.\n\n"
                 nudge_body = (
                     f"Hi there,\n\n"
-                    f"Wanted to share one quick resource before things got busy on jobs this week. "
-                    f"{video_note}"
-                    f"Whenever you're ready for a quick 15-minute walkthrough (backed month-to-month by our 30-day money-back guarantee), grab any slot on Calendly here: {settings.CALCOM_LINK}\n\n"
+                    f"Just following up briefly on my note below for {co_name} in case things got busy on job sites this week.\n\n"
+                    f"If you'd still like to connect for a quick 15-minute walkthrough, feel free to grab any time on Calendly here: {settings.CALCOM_LINK}\n\n"
                     f"Or just reply with two times that work and I'll send an invite right over.\n\n- Ansh"
                 )
 
@@ -222,7 +209,6 @@ class AutonomousReactivationAgent:
                     body=nudge_body,
                     in_reply_to=sm.get("message_id"),
                     preferred_account_id=assigned_acc_id,
-                    attachments=attachments or None,
                     is_reply=True,
                 )
                 if res.get("success"):
@@ -230,8 +216,8 @@ class AutonomousReactivationAgent:
                     msg_id = res.get("message_id")
                     cursor.execute("""
                     INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, action_taken, sent_at)
-                    VALUES (?, ?, 'email', ?, ?, 97, 'sent', 0, ?, ?, CURRENT_TIMESTAMP)
-                    """, (lead_id, used_acc_id, subject, nudge_body, msg_id, action_label))
+                    VALUES (?, ?, 'email', ?, ?, 97, 'sent', 0, ?, 'NONE', CURRENT_TIMESTAMP)
+                    """, (lead_id, used_acc_id, subject, nudge_body, msg_id))
                     conn.commit()
                     reactivated_count += 1
                     print(f"[Reactivation] Sent stalled meeting demo closer to {co_name} ({sm['email']}).")
