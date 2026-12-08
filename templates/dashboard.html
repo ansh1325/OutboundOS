@@ -426,10 +426,11 @@
                         }
                     }
                 }
-                document.getElementById("navPoolCapacity").innerText = `${data.total_sent_today} / ${data.total_capacity_today} Today`;
+                const effCap = Math.max(Number(data.total_capacity_today || 0), Number(data.total_sent_today || 0) + Number(data.remaining_capacity || 0));
+                document.getElementById("navPoolCapacity").innerText = `${data.total_sent_today} / ${effCap} Today`;
                 const pausedCount = Number(data.paused_accounts || 0);
                 document.getElementById("statTotalAccounts").innerText = pausedCount > 0 ? `${data.total_accounts} active (${pausedCount} paused)` : `${data.total_accounts} active`;
-                document.getElementById("statTotalCapacity").innerText = `${data.total_capacity_today} / day`;
+                document.getElementById("statTotalCapacity").innerText = `${effCap} / day`;
                 document.getElementById("statSentToday").innerText = data.total_sent_today;
                 document.getElementById("statRemainingCapacity").innerText = data.remaining_capacity;
 

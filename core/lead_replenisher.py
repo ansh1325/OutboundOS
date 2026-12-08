@@ -180,7 +180,7 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
         return False
     if email_domain.endswith(('.org', '.gov', '.edu', '.mil')):
         return False
-    if any(b in email_domain for b in ('211info', 'conservice')) or any(b in email_domain for b in BLOCKED_DOMAINS):
+    if any(b in email_domain for b in ('211info', 'conservice', 'calidadent', 'dental', 'dentistry', 'orthodont', 'chiropract', 'veterinar', 'realtor', 'lawfirm')) or any(b in email_domain for b in BLOCKED_DOMAINS):
         return False
     if any(bad in email_domain for bad in (
         'domain.com', 'example.com', 'email.com', 'test.com', 'website.com', 'mailservice.com',
@@ -207,17 +207,22 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
     if local_part in ('po', 'ap', 'ar', 'hr'):
         return False
     if email_domain in FREE_EMAIL_DOMAINS:
-        if local_part in ('info', 'contact', 'support', 'admin', 'sales', 'office', 'test', 'mail', 'hello', 'user', 'name', 'email', 'inquiry'):
+        if local_part in ('info', 'contact', 'support', 'admin', 'sales', 'office', 'test', 'mail', 'hello', 'user', 'name', 'email', 'inquiry', 'impallari'):
             return False
         if len(local_part) >= 28:
             return False
-    # Exact-match rank-and-rent SEO farm domains frequently bounce on dead info@/contact@ mailboxes
+    # Exact-match rank-and-rent SEO farm domains frequently bounce on dead generic mailboxes
     dom_slug = email_domain.split(".", 1)[0]
-    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service", "mold", "removal", "remediation", "experts", "rapid") if kw in dom_slug)
+    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service", "mold", "removal", "remediation", "experts", "rapid", "drain") if kw in dom_slug)
     is_doorway_slug = (len(dom_slug) >= 18 and kw_hits >= 3) or any(
-        tok in dom_slug for tok in ("moldremoval", "moldexperts", "waterdamagepros", "remediationpros", "moldremediation", "rapidrestoration", "flood-cleanup", "floodcleanup", "watercleanup", "water-cleanup", "waterdamage")
+        tok in dom_slug for tok in (
+            "moldremoval", "moldexperts", "moldguys", "waterdamagepros", "remediationpros",
+            "moldremediation", "rapidrestoration", "flood-cleanup", "floodcleanup",
+            "watercleanup", "water-cleanup", "waterdamage", "waterrestoration",
+            "floodrestoration", "damagecleanup", "disasterrestoration", "puremaintenance", "frenchdrain",
+        )
     )
-    if is_doorway_slug and local_part in ("info", "hello", "contact", "quote", "estimates", "team"):
+    if is_doorway_slug and local_part in ("info", "hello", "contact", "quote", "quotes", "estimates", "team", "admin", "office", "service", "sales", "help"):
         return False
     if website_domain and email_domain not in FREE_EMAIL_DOMAINS:
         site_root = _root_domain(website_domain)
@@ -248,6 +253,10 @@ def _is_generic_brand(name: str) -> bool:
         return True
     if low in ("about us", "home", "contact", "contact us", "services", "iicrc", "same", "storm damage", "orlando office", "my blog", "just another wordpress site", "home page", "welcome"):
         return True
+    if re.match(r"^[a-z .'-]+,\s*[a-z]{2}$", low):
+        return True
+    if " " not in low and len(low) >= 14 and any(k in low for k in ("water", "flood", "mold", "restoration", "damage", "cleanup", "frenchdrain")):
+        return True
     if re.search(r"\b(?:restoration|plumbing|water damage|water mitigation|waterproofing|mold remediation|mold removal|mold inspection|sewage backup|drainage and waterproofing)\b", low) and (
         " in " in low or " & " in low or " and " in low or low.endswith(("fl", "tx", "ga", "ca", "az", "in", "ri", "sc", "nc", "va", "md", "wa", "or", "st", "services", "clearwater")) or "fort myers" in low or "south bend" in low or "grand prairie" in low
     ):
@@ -271,6 +280,11 @@ def _is_relevant_trade_site(site_text: str, domain: str = "", title: str = "") -
     blob = f"{title} {domain} {site_text}".lower()
     if len((site_text or "").strip()) < 100 and not domain:
         return True
+    non_trade = ("dentist", "dental", "orthodont", "veterinar", "chiropract", "attorney", "law firm", "realtor", "real estate", "church", "restaurant", "beauty salon", "auto repair", "calidadent")
+    if any(nt in blob for nt in non_trade):
+        core_hits = sum(1 for kw in ("water damage", "restoration", "mold remediation", "flood cleanup", "water mitigation") if kw in blob)
+        if core_hits < 2:
+            return False
     return any(kw in blob for kw in WATER_TRADE_KEYWORDS)
 
 
@@ -471,7 +485,8 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
         cf_emails = [_decode_cfemail(hx) for hx in re.findall(r'data-cfemail=["\']([0-9a-fA-F]{6,})["\']', decoded)]
         cf_emails = [e for e in cf_emails if e]
         mailto_emails = re.findall(r'mailto:([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)', decoded, re.I)
-        body_emails = EMAIL_REGEX.findall(decoded)
+        visible_decoded = re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>|<!--.*?-->", " ", decoded, flags=re.IGNORECASE | re.DOTALL)
+        body_emails = EMAIL_REGEX.findall(visible_decoded)
         raw_emails = cf_emails + mailto_emails + [e for e in body_emails if e not in mailto_emails]
 
         clean_emails = []
@@ -862,7 +877,8 @@ class LeadReplenisher:
                     if any(p in url_path for p in [
                         '/location/', '/locations/', '/lp-', '/lp/', '/landing/', '/city/',
                         '/cities/', '/near-me/', '/service-area/', '/services/flooded-basement',
-                        '/burst-pipe', '/flooded-basement', '/burst-pipes'
+                        '/burst-pipe', '/flooded-basement', '/burst-pipes',
+                        '/water-mitigation-', '/mold-remediation-', '/water-damage-restoration-',
                     ]):
                         continue
                     if url_path.count('/') > 4:
@@ -879,6 +895,7 @@ class LeadReplenisher:
                         'restorelocal', 'repairnearme', 'plumbingnearme', 'plumbernearme',
                         'expressplumber', '247plumber', 'plumbers911', 'firstcallplumbing',
                         'waterdamagecall', 'waterdamagea', 'restorationpros',
+                        'rapidrestoration', 'puremaintenance', 'notyouraverage',
                     ]):
                         continue
 
@@ -959,7 +976,7 @@ class LeadReplenisher:
                 phone = site_info.get('phone') or ""
                 dm = site_info.get('decision_maker') or "Owner"
                 pitch_angle = site_info.get('pitch_angle') or ""
-                if not h_ver.get("mx_valid") or h_ver.get("status") == "invalid" or h_ver.get("confidence", 0) <= 0:
+                if not h_ver.get("mx_valid") or h_ver.get("status") in ("invalid", "risky_unverified") or h_ver.get("high_bounce_risk") or h_ver.get("confidence", 0) <= 0:
                     continue
 
                 base_score = _score_lead_priority(email, dm, pitch_angle, source="web_serp")
@@ -1163,7 +1180,7 @@ class LeadReplenisher:
                 cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname = item
                 if direct_email in existing_emails or (email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains):
                     continue
-                if not h_ver.get("mx_valid") or h_ver.get("status") == "invalid" or h_ver.get("confidence", 0) <= 0:
+                if not h_ver.get("mx_valid") or h_ver.get("status") in ("invalid", "risky_unverified") or h_ver.get("high_bounce_risk") or h_ver.get("confidence", 0) <= 0:
                     continue
 
                 base_score = _score_lead_priority(direct_email, dm_name, pitch_val, source=cand.get("source") or "web_serp")

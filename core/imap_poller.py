@@ -414,7 +414,7 @@ class IMAPPoller:
                         except Exception:
                             pass
                         return []
-                    is_transient = any(tok in err_low for tok in ("timed out", "timeout", "eof", "reset", "handshake", "temporarily"))
+                    is_transient = any(tok in err_low for tok in ("timed out", "timeout", "eof", "reset", "handshake", "temporarily", "11001", "getaddrinfo", "name resolution"))
                     if is_transient and attempt < max_tries:
                         time.sleep(1.5)
                         new_replies = []

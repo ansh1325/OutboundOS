@@ -70,6 +70,12 @@ PUSHY_SALES_PHRASES = (
     "dialing the next shop on google",
     "smooth process for this",
     "thought from my end",
+    "custom demo",
+    "demo video",
+    "recorded walkthrough",
+    "visual capture",
+    "visual workflow",
+    "visual walkthrough",
 )
 
 BAD_GREETING_TOKENS = (
@@ -199,10 +205,9 @@ class SalesQAGate:
             issues.append("uninvited_pricing_in_cold_touch")
             score -= 40
 
-        # 3. Spam trigger words (allow plain factual 30-day money-back guarantee while catching hype claims)
-        low_for_spam = re.sub(r"\b(?:30-day\s+)?money[- ]back\s+guarantee\b", "", low_all)
+        # 3. Spam trigger words in cold emails
         for sp in SPAM_TRIGGER_PHRASES:
-            if sp in low_for_spam:
+            if sp in low_all:
                 issues.append(f"spam_phrase:{sp}")
                 score -= 20
 
@@ -285,7 +290,7 @@ class SalesQAGate:
                 f"Original Body:\n{txt}\n\n"
                 f"Rules:\n"
                 f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks.\n"
-                f"- Keep it clear and natural (up to 100 words max — no artificial cramping): speak as a done-for-you B2B missed-call recovery service provider helping restoration teams capture unanswered callers' addresses & damage photos straight to dispatch. Never say 'developer'/'software builder'/'small tool', never explain forwarding wiring, and end with ONE simple yes/no question.\n"
+                f"- Keep it crisp and conversational (35 to 85 words max): speak as a done-for-you B2B missed-call recovery service helping local teams catch unanswered callers' street addresses & damage photos straight to dispatch. Never say 'developer'/'software builder'/'small tool', NEVER mention 'custom demo', 'demo video', or 'money-back guarantee', and end with ONE simple question inviting a reply or quick 10-minute look.\n"
                 f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly').\n"
                 f"- STRICT ZERO-LIE RULE: NEVER invent floods, storms, cleanups, dates, streets, or awards.\n"
                 f'Return ONLY JSON: {{"subject": "...", "body": "..."}}'

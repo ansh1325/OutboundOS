@@ -60,10 +60,12 @@ def extract_emails_from_html(html_text: str, domain_filter: str = "") -> List[st
     for mt in re.findall(r'mailto:([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})', unescaped, re.IGNORECASE):
         found.append(mt.lower().strip())
 
-    for raw_em in EMAIL_REGEX.findall(unescaped):
+    # Strip <script>, <style>, and HTML comments before body regex so CSS font/plugin author emails never leak in
+    visible_html = re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>|<!--.*?-->", " ", unescaped, flags=re.IGNORECASE | re.DOTALL)
+    for raw_em in EMAIL_REGEX.findall(visible_html):
         found.append(raw_em.lower().strip())
 
-    for local_p, dom_p in OBFUSCATED_AT_RE.findall(re.sub(r"<[^>]+>", " ", unescaped)):
+    for local_p, dom_p in OBFUSCATED_AT_RE.findall(re.sub(r"<[^>]+>", " ", visible_html)):
         clean_dom = re.sub(r"\s*(?:\[dot\]|\(dot\))\s*", ".", dom_p, flags=re.IGNORECASE).replace(" ", "")
         found.append(f"{local_p.strip()}@{clean_dom}".lower())
 
@@ -107,6 +109,8 @@ def inspect_domain_dns(domain_or_url: str) -> Dict[str, Any]:
         "provider": "None",
         "has_spf": False,
         "has_dmarc": False,
+        "self_hosted_mx": False,
+        "forwarding_mx": False,
     }
     if not domain or "." not in domain:
         return res
@@ -119,9 +123,12 @@ def inspect_domain_dns(domain_or_url: str) -> Dict[str, Any]:
     if any(tok in mx_host.lower() for tok in bad_mx_tokens):
         return res
 
+    mx_low = mx_host.lower()
     res["mx_valid"] = True
     res["mx_host"] = mx_host
     res["provider"] = _classify_mx_provider(mx_host)
+    res["self_hosted_mx"] = (mx_low == domain or mx_low == f"mail.{domain}" or mx_low == f"smtp.{domain}")
+    res["forwarding_mx"] = any(tok in mx_low for tok in ("registrar-servers.com", "forwardemail.net", "improvmx.com"))
 
     try:
         txt_answers = dns.resolver.resolve(domain, "TXT", lifetime=2.0)
@@ -222,7 +229,12 @@ def score_email_confidence(
         signals.append("Domain accepts catch-all addresses")
         return min(72, score), "risky_catch_all", signals
 
-    # Port 25 blocked or unprobed fallback: rely strictly on live website evidence + pattern + SPF/DMARC
+    # Port 25 blocked or unprobed fallback: reject weak generic prefixes on no-SPF / self-hosted / forwarding MX
+    if is_generic and smtp_state != "smtp_verified":
+        if not domain_dns.get("has_spf") or domain_dns.get("self_hosted_mx") or domain_dns.get("forwarding_mx"):
+            signals.append("High bounce risk: generic role address without SPF or hosted mail provider")
+            return 38, "risky_unverified", signals
+
     if on_site:
         score = 78 + (8 if domain_dns.get("has_spf") else 0) + (5 if domain_dns.get("has_dmarc") else 0) + (3 if not is_generic else 0)
         status = "verified" if score >= 85 else "likely_valid"
@@ -271,6 +283,7 @@ def verify_email_sync(
         "confidence": conf,
         "status": status,
         "mx_valid": bool(dns_info.get("mx_valid")),
+        "high_bounce_risk": status in ("invalid", "risky_unverified"),
         "provider": dns_info.get("provider", "None"),
         "has_spf": bool(dns_info.get("has_spf")),
         "has_dmarc": bool(dns_info.get("has_dmarc")),

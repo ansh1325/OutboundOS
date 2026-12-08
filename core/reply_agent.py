@@ -329,16 +329,11 @@ class ReplyAgent:
         already_done_str = ", ".join(sorted(prior_actions_taken)) if prior_actions_taken else "None yet"
 
         timing_notes = []
-        if had_subsequent_followup:
-            timing_notes.append(
-                "IMPORTANT HUMAN HONESTY NOTE: An automated follow-up accidentally went out after the prospect had already replied. "
-                "For any active reply (QUESTION, OBJECTION, ACKNOWLEDGEMENT, MEETING_READY, ASYNC_DEAL_READY), open briefly with a warm human apology for the overlap/late reply (e.g., 'Sorry for the slow reply—and my bad if an automated follow-up hit your inbox after you wrote back.')."
-            )
-        elif reply_age_hours >= 24.0:
+        if reply_age_hours >= 36.0:
             days_late = max(1, int(round(reply_age_hours / 24.0)))
             timing_notes.append(
                 f"IMPORTANT HUMAN HONESTY NOTE: This email arrived ~{days_late} day(s) ago. "
-                "Open briefly with a natural, casual apology for the delay (e.g., 'Sorry for the delayed reply—just seeing your note now.') when sending an active reply."
+                "Open briefly with a casual human note (e.g., 'Thanks for your patience—just catching up on emails now.') without mentioning automation."
             )
         timing_block = ("\n" + "\n".join(timing_notes) + "\n") if timing_notes else ""
 
@@ -365,7 +360,7 @@ EXACT SERVICE FACTS (never invent stats or features):
 - Done-for-you missed-call recovery & emergency job intake around your existing business number (zero number changes, nothing extra for field crews).
 - When a call goes unanswered, the homeowner receives an immediate text for their address and a damage photo, sent directly to your dispatch team ready to book.
 - Live deployment takes ~48 hours once confirmed (mention onboarding timing ONLY if they ask how fast/how setup works—do NOT dump backend setup details unasked).
-- Every account runs month-to-month (zero annual lock-in) backed by a full 30-day money-back guarantee, and we can record/send a custom demo video tailored specifically for {lead.get('company_name') or 'their team'} anytime they want to see it firsthand.
+- Every account runs month-to-month (zero annual lock-in) backed by a 30-day money-back guarantee (mention ONLY if they specifically ask about risk, pricing, or contract terms—never volunteer unasked), and the cleanest way to judge fit is a quick 10-15 minute live call where we test the text flow directly on their phone.
 
 {pricing_guidance}
 {timing_block}
@@ -387,8 +382,7 @@ INCOMING PROSPECT MESSAGE (READ CAREFULLY—RESPOND TO WHAT THEY ACTUALLY SAID):
 
 AUTONOMOUS RESOURCES & SMALL TASKS YOU CAN EXECUTE BEFORE REPLYING:
 Choose up to 2 from this exact list ONLY when genuinely helpful and welcome (NEVER on declines, wrong company, simple polite answers, OOO, or UNSUBSCRIBE):
-- "ATTACH_DEMO_VIDEO": Generates and attaches a custom video walkthrough tailored specifically for {lead.get('company_name') or 'their business'} whenever they ask to "see how it works", ask for a video/demo/example/preview, express interest, or ask to try/see it before paying.
-- "BUILD_CUSTOM_INTAKE_MOCKUP": Generates an interactive mobile preview tailored specifically for their company whenever they ask for an example/demo/mockup for their shop.
+- "BUILD_CUSTOM_INTAKE_MOCKUP": Generates an interactive mobile preview tailored specifically for their company ONLY when they explicitly asked for a visual mockup/example page.
 - "RUN_SITE_INTAKE_AUDIT": Inspects their site ONLY when they asked you to check their website/form.
 - "CREATE_ONEPAGER_WORKFLOW_BRIEF": Generates a 1-page written overview ONLY when they explicitly asked for written info/details to review or share.
 - "NONE": Pure human conversation (Best 90% of the time!).
@@ -397,10 +391,10 @@ HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 1. "UNSUBSCRIBE": They asked to stop, remove them, said "no thanks" / "not interested", sounded irritated, called it spam/automated AI, or already told us no before -> chosen_actions=["NONE"], recommended_response="". Never argue or send a last word.
 2. "WRONG_PERSON": They said wrong company, wrong number, "didn't do a job on Riverside St", or we don't do that work -> chosen_actions=["NONE"]. If polite, write ONE warm 1-sentence apology with ZERO sales pitch and ZERO question mark (e.g., "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."). If annoyed/hostile, leave recommended_response="".
 3. "POLITE_DECLINE": They clearly let us know they already have live 24/7 phone coverage, are happy with their setup, or don't need help right now -> chosen_actions=["NONE"]. Respect them immediately! Do NOT challenge their process, do NOT say "just curious about tiny friction points", and do NOT ask a follow-up sales question. Write 1 brief, warm, kind closing sentence wishing them well with ZERO question marks and ZERO product pitch (or "" if terse).
-        - Wait: NEVER attach AI-generated demo videos automatically! If a prospect asks for a demo video, NEVER send one autonomously—the system alerts Ansh to record a real video himself.
-4. "ACKNOWLEDGEMENT": They politely explained how they handle calls or photos today ("The caller gives us cross streets and techs take photos", "We text on our iPhone") without asking to stop -> Thank them briefly in 1 natural sentence WITHOUT parroting their words back verbatim. Position clearly as a commercial partner for missed/after-hours calls, share NO links, and ask one light conversational question (e.g., if they'd like to see how a real call recovers on a brief 10–15 minute walkthrough).
-5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, or workflow question -> Answer directly, clearly, and warmly like an experienced human operator, mention the 30-day money-back guarantee & month-to-month flexibility when reassuring risk, do NOT shove a Calendly URL uninvited unless they asked to talk/book, and end with one natural, low-pressure conversation question inviting a brief call.
-6. "MEETING_READY": Asked for contact details, asked to talk, expressed clear interest, or explicitly asked for a link -> Reply warmly and decisively as Ansh. Only clarify our service briefly if an intake rep mistook Touch 1 for a homeowner inquiry. Share {inbox_email} and {cal_link} cleanly alongside inviting two times that work for them. Never promise unscheduled cold calls and never invent a phone number!
+        - Wait: NEVER attach AI-generated demo videos automatically! If a prospect explicitly asks for a recorded video/demo, hold as NEEDS_HUMAN_REVIEW so Ansh records a real custom video himself.
+4. "ACKNOWLEDGEMENT": They politely explained how they handle calls or photos today ("The caller gives us cross streets and techs take photos", "We text on our iPhone") without asking to stop -> Thank them briefly in 1 natural sentence WITHOUT parroting their words back verbatim. Position clearly for when crews are busy/after hours and callers hang up before leaving a voicemail, share NO URLs yet, and ask one crisp question inviting a quick 10-15 minute live call ("Open to hopping on a brief 10-minute call this week so I can fire a live test straight to your phone?").
+5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, or "show me / how does it work" reply -> Answer directly, clearly, and warmly like an experienced operator (do NOT volunteer unasked pricing numbers on FIRST_TIME_ASK), share NO raw Calendly URL unless intent == MEETING_READY, and close cleanly by inviting a quick 10-15 minute call or asking for two open times this week!
+6. "MEETING_READY": Asked for contact details, asked to talk/meet, said "send times/link", or confirmed interest in talking -> Reply warmly and decisively as Ansh. Only clarify our service briefly if an intake rep mistook Touch 1 for a homeowner inquiry. Share {inbox_email} and {cal_link} cleanly alongside inviting two times that work for them. Never promise unscheduled cold calls and never invent a phone number!
 7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, thorough setup details + baseline pricing/checkout link.
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
@@ -485,10 +479,12 @@ Return a JSON object with keys:
             raw_actions = [raw_actions]
 
         # Respect creator policy: never auto-send AI-generated .webm demo videos!
-        # When a prospect explicitly asks for a video/demo, hold for Ansh's personal custom video & alert immediately.
-        wants_video_demo = any(
-            kw in fresh_reply.lower()
-            for kw in ("demo", "video", "sample", "preview", "walkthrough", "show me", "see it")
+        # Hold only when a prospect explicitly asks for a recorded video/demo/Loom so Ansh can create it personally.
+        wants_video_demo = bool(
+            re.search(
+                r"\b(?:video|recording|record\s+(?:a|one)|loom|clip|send\s+(?:me\s+|over\s+)?(?:a\s+)?demo|watch\s+(?:a\s+)?demo)\b",
+                fresh_reply.lower(),
+            )
         )
         if wants_video_demo and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "ACKNOWLEDGEMENT"):
             intent = "NEEDS_HUMAN_REVIEW"
@@ -785,7 +781,18 @@ Return JSON: {{"recommended_response": string}}
             elif intent == "ASYNC_DEAL_READY":
                 cursor.execute("UPDATE leads SET status = 'hot_deal_in_progress' WHERE id = ?", (lead_id,))
             elif intent == "MEETING_READY":
-                cursor.execute("UPDATE leads SET status = 'meeting_booked' WHERE id = ?", (lead_id,))
+                confirmed_booking = bool(
+                    re.search(
+                        r"\b(?:booked|scheduled\s+(?:on\s+)?calendly|calendar\s+invite|confirmed\s+(?:for|on)|see\s+you\s+(?:on|at)|locked\s+in)\b"
+                        r"|(?:monday|tuesday|wednesday|thursday|friday|tomorrow)\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm)?",
+                        fresh_reply,
+                        re.IGNORECASE,
+                    )
+                )
+                cursor.execute(
+                    "UPDATE leads SET status = ? WHERE id = ?",
+                    ("meeting_booked" if confirmed_booking else "hot_deal_in_progress", lead_id),
+                )
             else:
                 cursor.execute("UPDATE leads SET status = 'replied' WHERE id = ?", (lead_id,))
 

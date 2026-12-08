@@ -100,7 +100,24 @@ class SequenceManager:
                 break
             idx_rr += 1
 
+        # Build set of custom domains that already hard-bounced so sibling aliases never re-bounce
+        from core.lead_replenisher import FREE_EMAIL_DOMAINS, is_clean_lead_email
+        cursor.execute("SELECT email FROM leads WHERE status = 'bounced' AND email LIKE '%@%'")
+        bounced_domains = {
+            r["email"].split("@", 1)[1].strip().lower()
+            for r in cursor.fetchall()
+            if "@" in (r["email"] or "") and r["email"].split("@", 1)[1].strip().lower() not in FREE_EMAIL_DOMAINS
+        }
+
         for lead_id, latest in interleaved_leads:
+            em_low = (latest.get("email") or "").strip().lower()
+            em_dom = em_low.split("@", 1)[1] if "@" in em_low else ""
+            if (em_dom in bounced_domains) or (not is_clean_lead_email(em_low)):
+                new_status = "bounced" if (em_dom in bounced_domains) else "skipped_low_quality"
+                cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (new_status, lead_id))
+                cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
+                conn.commit()
+                continue
             assigned_acc_id = latest.get("assigned_account_id")
             if not safe_mailer.can_send_today(account_id=assigned_acc_id):
                 continue
@@ -265,7 +282,23 @@ class SequenceManager:
         """)
         pending_new_leads = [dict(r) for r in cursor.fetchall()]
 
+        cursor.execute("SELECT email FROM leads WHERE status = 'bounced' AND email LIKE '%@%'")
+        bounced_domains = {
+            r["email"].split("@", 1)[1].strip().lower()
+            for r in cursor.fetchall()
+            if "@" in (r["email"] or "") and r["email"].split("@", 1)[1].strip().lower() not in FREE_EMAIL_DOMAINS
+        }
+
         for lead in pending_new_leads:
+            # Skip already-bounced domains or newly blocked doorway/junk emails cleanly before sending
+            em_low = (lead.get("email") or "").strip().lower()
+            em_dom = em_low.split("@", 1)[1] if "@" in em_low else ""
+            if (em_dom in bounced_domains) or (not is_clean_lead_email(em_low)):
+                cursor.execute("UPDATE leads SET status = 'skipped_low_quality' WHERE id = ?", (lead["id"],))
+                cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead["id"],))
+                conn.commit()
+                continue
+
             # Check if accounts in pool still have capacity today (< 30/day limit)
             if not safe_mailer.can_send_today():
                 print(f"[DailyCycle] Daily sending capacity reached across active inboxes. Pausing.")
@@ -392,17 +425,17 @@ class SequenceManager:
         site_signal = (lead.get("site_signal") or "").strip()
 
         step_goals = {
-            2: f"Touch 2 (Day 3): Clear 45-85 word business follow-up (up to 100 words max) without repeating Touch 1—show why missed-call text follow-up turns voicemail hang-ups into ready-to-book address + damage photo leads directly to dispatch, and explicitly offer to send a quick demo tailored specifically for {safe_company} with ONE question: 'Want me to send over a custom demo built specifically for {safe_company}?'",
-            3: f"Touch 3 (Day 7): Practical 45-85 word follow-up removing friction—done-for-you around their existing office line & answering setup, zero number changes, nothing extra for field crews, and backed by a full 30-day money-back guarantee. Ask ONE question offering a custom demo tailored specifically for {safe_company}.",
-            4: f"Touch 4 (Day 11): Crisp 40-80 word offer to record and send a short demo video specifically tailored with {safe_company}'s branding + full 30-day money-back guarantee so they can judge the caller flow effortlessly—no pressure.",
-            5: "Touch 5 (Day 15): Brief 25-45 word polite closing note releasing any pressure."
+            2: f"Touch 2 (Day 3): Concise 35-55 word B2B follow-up without repeating Touch 1—explain why emergency homeowners hang up on hold/voicemail and call another shop, while an automatic text off your current line secures the address and photo for dispatch. Ask ONE simple question ('How do you catch missed after-hours calls today?' or 'Worth testing on your current number?').",
+            3: f"Touch 3 (Day 7): Practical 35-55 word follow-up—zero new phone numbers or apps for crews, and instead of guessing from a slide deck, invite a quick 10-minute call to fire a real test text straight to {safe_company}'s phone. Ask ONE clean question ('Open to a brief 10-minute look this week, or already covered?').",
+            4: f"Touch 4 (Day 11): Ultra-short 20-32 word natural check-in—simply ask whether missed-call recovery should stay on your radar for {safe_company} or every ring is already answered live.",
+            5: f"Touch 5 (Day 15): Brief 18-28 word polite closing note letting {safe_company} know you're closing the file cleanly so you don't crowd their inbox."
         }
         goal = step_goals.get(step, step_goals[5])
 
         body = ""
         try:
             prompt = f"""
-Write a clear, natural, human follow-up email (45 to 90 words, strictly 100 words max) in the same thread to {safe_company} in {city}.
+Write a clear, natural, human follow-up email (30 to 65 words max) in the same thread to {safe_company} in {city}.
 
 START WITH GREETING: "{greeting}"
 
@@ -415,18 +448,16 @@ STEP GOAL:
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY WINNERS, AVOID PRUNED):\n{heuristics}" if heuristics else ""}
 
 ANTI-SLOP & ZERO-LIE RULES:
-- Sound like an experienced commercial partner texting/emailing a shop owner — NEVER call yourself a developer or software builder, and NEVER lecture them on forwarding wiring or backend mechanics unasked!
-- STRICT ZERO-LIE RULE: NEVER invent recent local storms, recent floods, river road cleanups, or social media posts!
-- FORBIDDEN CLICHES: NEVER write "Just a quick thought from my end", "when a line goes unanswered", "dial the next shop on Google", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "i'd love to", "pain right now", "$4,000-$8,000", "how our line works", or any jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
-- Keep to ONE single clear question at the end (never stack 2 separate questions).
-- Prospect has NOT replied yet: DO NOT push calls, meetings, or calendar links.
+- Sound like an experienced commercial operator emailing a business owner—NEVER call yourself a developer/software builder, NEVER offer a "custom demo", "demo video", or "money-back guarantee", and NEVER lecture on wiring mechanics unasked.
+- STRICT ZERO-LIE RULE: NEVER invent recent local storms, floods, cleanups, or social media posts!
+- FORBIDDEN CLICHES: NEVER write "Just a quick thought from my end", "when a line goes unanswered", "dial the next shop on Google", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "i'd love to", "pain right now", "$4,000-$8,000", "how our line works", "visual capture", "visual workflow", or jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
+- Keep to ONE single clear question at the end (no calendar URLs yet).
 - FORBIDDEN CLONES: NEVER write "slips through the cracks", "while a crew is already on site", "How do you capture a homeowner's address", or "dial the next".
-- Stay at or under 100 words MAX (use natural 45-90 words when clarity helps reply rate).
 - NEVER sign with any personal name ("Ansh", "Aaron", "Best,").
 - Return ONLY JSON with key "body".
 """
             from core.sales_qa_gate import FAKE_EVENT_REGEX
-            llm_res = await llm.generate_json(prompt, "You write clear, natural B2B follow-ups (up to 100 words max) that sound completely human with zero invented emergencies.")
+            llm_res = await llm.generate_json(prompt, "You write clear, brief, high-reply B2B follow-ups (30-65 words max) with zero spam phrases or invented events.")
             raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
             b_low = raw_body.lower()
             has_bad = raw_body.count("?") > 1 or any(tok in b_low for tok in (
@@ -437,11 +468,12 @@ ANTI-SLOP & ZERO-LIE RULES:
                 "recent flood", "flood response", "river road", "storm that flooded", "how our line works",
                 "slips through the cracks", "slip through the cracks", "while a crew is already on site",
                 "software builder", "i am a developer", "i'm a developer", "early test spots", "small tool",
+                "custom demo", "demo video", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
             ))
             has_fake_event = bool(FAKE_EVENT_REGEX.search(raw_body))
             has_jargon = any(j in b_low for j in JARGON_PHRASES)
-            if raw_body and len(raw_body.split()) >= 15 and "calendly" not in b_low and not has_bad and not has_fake_event and not has_jargon:
-                body = sanitize_body(raw_body, max_words=100)
+            if raw_body and len(raw_body.split()) >= 14 and "calendly" not in b_low and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
+                body = sanitize_body(raw_body, max_words=80)
         except Exception:
             body = ""
 
@@ -453,34 +485,33 @@ ANTI-SLOP & ZERO-LIE RULES:
                 if step in (2, 3):
                     body = f"{greeting}\n\nQuick check-in — do busy-hour or late calls at {safe_company} ever roll to voicemail, or does staff answer every ring live?"
                 elif step == 4:
-                    body = f"{greeting}\n\nWant me to reply in 2 lines showing how teams catch missed calls off their current number, or are you all set?"
+                    body = f"{greeting}\n\nWorth hopping on a quick 10-minute call this week to see how missed calls get captured off your current line, or are you all set?"
                 else:
                     body = f"Closing the loop for {safe_company} — if missed call coverage ever comes up later this year, feel free to reply here."
             elif step == 2:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"{{Quick follow-up|Checking back briefly}} — most emergency callers {{hang up|move on}} instead of waiting on hold or leaving a voicemail. Our missed-call text service {{responds automatically|replies within seconds}} so they send their property address and a damage photo before {{calling elsewhere|reaching another crew}}.\n\n"
-                    f"{{Want me to send a quick custom demo tailored specifically for|Open to me recording a brief demo video built specifically for}} {safe_company}?",
-                    max_words=100,
+                    f"{{Quick follow-up|Checking back briefly}} — when water's pooling on a floor, homeowners rarely leave a voicemail. Our missed-call text {{replies off your current number|texts them automatically from your existing line}} so they send their street address and a damage photo before calling another crew.\n\n"
+                    f"{{How do you catch unanswered calls right now|Worth seeing how this runs on your line}}?",
+                    max_words=80,
                 )
             elif step == 3:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"{{Everything runs done-for-you|Our team handles setup completely}} around your existing office line and answering setup—your customers {{call the exact same number|keep dialing your main line}}, your crew {{learns zero new tools|keeps their normal routine}}, and we back every launch with a 30-day money-back guarantee.\n\n"
-                    f"{{Want to see a custom demo tailored for|Helpful on busy nights for}} {safe_company}, or already airtight?",
-                    max_words=100,
+                    f"Everything wraps around your existing office line with zero new phone numbers or field apps. Instead of guessing, we can jump on a quick 10-minute call and send a live test text straight to your cell.\n\n"
+                    f"{{Open to a quick look later this week|Or is every after-hours call handled live}}?",
+                    max_words=80,
                 )
             elif step == 4:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"{{Happy to send over a short demo video tailored specifically for|Can record a quick custom walkthrough made specifically for}} {safe_company} so you can see the {{exact homeowner experience|caller text and photo alert flow}} yourself—plus everything starts month-to-month with a 30-day money-back guarantee.\n\n"
-                    f"{{Want me to send that custom demo over|Fair to drop that custom demo here}}?",
-                    max_words=100,
+                    f"Should I keep missed-call coverage on my radar for {safe_company}, or {{is every after-hours call already answered live|are you completely set on incoming calls right now}}?",
+                    max_words=80,
                 )
             else:
                 body = sanitize_body(
-                    f"{{Haven't heard back so I'll leave it here|Closing the loop for now}} for {safe_company}. {{If capturing missed after-hours calls ever becomes a priority|If overflow call recovery moves up your list}}, {{reply anytime|feel free to reach back out}}.",
-                    max_words=100,
+                    f"{{Closing my notes for|Leaving things here for}} {safe_company} so I don't crowd your inbox. {{If catching missed emergency calls after hours moves up your list later|If overflow call recovery ever becomes a priority}}, {{just reply anytime|feel free to reach back out}}.",
+                    max_words=80,
                 )
 
         cursor.execute("""
