@@ -450,7 +450,7 @@ STEP GOAL:
 ANTI-SLOP & ZERO-LIE RULES:
 - Sound like an experienced commercial operator emailing a business owner—NEVER call yourself a developer/software builder, NEVER offer a "custom demo", "demo video", or "money-back guarantee", and NEVER lecture on wiring mechanics unasked.
 - STRICT ZERO-LIE RULE: NEVER invent recent local storms, floods, cleanups, or social media posts!
-- FORBIDDEN CLICHES: NEVER write "Just a quick thought from my end", "when a line goes unanswered", "dial the next shop on Google", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "i'd love to", "pain right now", "$4,000-$8,000", "how our line works", "visual capture", "visual workflow", or jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
+- FORBIDDEN CLICHES: NEVER write "Just a quick thought from my end", "since we last spoke", "our system", "when a line goes unanswered", "dial the next shop on Google", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "i'd love to", "pain right now", "$4,000-$8,000", "how our line works", "visual capture", "visual workflow", or jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
 - Keep to ONE single clear question at the end (no calendar URLs yet).
 - FORBIDDEN CLONES: NEVER write "slips through the cracks", "while a crew is already on site", "How do you capture a homeowner's address", or "dial the next".
 - NEVER sign with any personal name ("Ansh", "Aaron", "Best,").
@@ -469,7 +469,16 @@ ANTI-SLOP & ZERO-LIE RULES:
                 "slips through the cracks", "slip through the cracks", "while a crew is already on site",
                 "software builder", "i am a developer", "i'm a developer", "early test spots", "small tool",
                 "custom demo", "demo video", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
+                "since we last spoke", "our system",
             ))
+            import re as _re
+            g_fix = _re.match(r"^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s+(.+)$", raw_body, _re.IGNORECASE | _re.DOTALL)
+            if g_fix and "\n\n" not in raw_body[:60]:
+                sal_line = raw_body.split(",", 1)[0].strip() + ","
+                rem_txt = g_fix.group(2).strip()
+                if rem_txt and rem_txt[0].islower():
+                    rem_txt = rem_txt[0].upper() + rem_txt[1:]
+                raw_body = f"{sal_line}\n\n{rem_txt}"
             has_fake_event = bool(FAKE_EVENT_REGEX.search(raw_body))
             has_jargon = any(j in b_low for j in JARGON_PHRASES)
             if raw_body and len(raw_body.split()) >= 14 and "calendly" not in b_low and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:

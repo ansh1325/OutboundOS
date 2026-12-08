@@ -138,8 +138,9 @@ def _find_bad_greeting(first_line: str) -> Optional[str]:
         return None
     if CORRUPT_SINGLE_SALUTATION_RE.match(low):
         return "corrupt_first_name"
+    salutation = low.split(",", 1)[0] if "," in low else low[:50]
     for bg in BAD_GREETING_TOKENS:
-        if bg in low:
+        if bg in salutation:
             return bg
     return None
 

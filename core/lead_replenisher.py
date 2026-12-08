@@ -784,7 +784,7 @@ class LeadReplenisher:
             batch_metros = []
             if single_city_mode:
                 c0, s0 = camp_loc.split(",")[0].strip(), (camp_loc.split(",")[1].strip() if "," in camp_loc else "")
-                batch_metros.append((c0, s0, camp_loc, 0))
+                batch_metros.append((c0, s0, camp_loc, attempts % 8))
                 attempts += 1
             else:
                 for _ in range(3):
