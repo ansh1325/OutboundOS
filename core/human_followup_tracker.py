@@ -1,0 +1,219 @@
+import html as _html
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from database import get_connection
+
+
+# Progressive human deal-closing cadence (hours after previous outbound/reminder):
+# #1: +2 days, #2: +3 days, #3: +4 days, #4: +5 days, #5: +6 days -> then stop reminding permanently
+HUMAN_FOLLOWUP_INTERVALS_HOURS: Dict[int, float] = {
+    1: 48.0,
+    2: 72.0,
+    3: 96.0,
+    4: 120.0,
+    5: 144.0,
+}
+MAX_HUMAN_FOLLOWUPS = 5
+
+
+def _parse_utc(ts_str: Optional[str]) -> Optional[datetime]:
+    if not ts_str:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(ts_str).strip().replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt
+    except Exception:
+        return None
+
+
+def _build_suggested_followup(company_name: str, step_num: int, prospect_name_hint: str = "") -> str:
+    target = prospect_name_hint.strip() or "there"
+    co = company_name or "your team"
+    templates = {
+        1: f"Hey {target}, just checking if you had a minute to look at that walkthrough for {co}—curious what you thought.",
+        2: f"Hi {target}, keeping this brief—any thoughts on how that missed-call text flow would fit what {co} already runs?",
+        3: f"Hey {target}, happy to walk through getting it set up on your line whenever you're free this week if you'd like to test it.",
+        4: f"Hi {target}, should I keep this on your radar for {co}, or are you all covered on after-hours calls right now?",
+        5: f"Hey {target}, I won't keep crowding your inbox—if catching missed after-hours calls ever comes back up for {co}, feel free to reply anytime.",
+    }
+    return templates.get(step_num, templates[5])
+
+
+class HumanFollowupTracker:
+    """
+    Tracks active 1-on-1 human-handoff conversations (`human_handoff = 1`):
+    - Reminds the user via Telegram up to 5 times at spaced multi-day intervals (+2d, +3d, +4d, +5d, +6d).
+    - Automatically respects manual emails sent directly from Gmail (via IMAPPoller Sent Mail sync).
+    - Stops all follow-up reminders permanently after 5 touches; inbound replies still alert immediately.
+    """
+
+    async def check_and_notify_due_followups(self, respect_quiet_hours: bool = True) -> Dict[str, Any]:
+        # Avoid waking the user between midnight and 8:00 AM local desktop time
+        if respect_quiet_hours and datetime.now().hour < 8:
+            return {"notified": 0, "skipped_quiet_hours": True}
+
+        from core.notifier import notifier
+
+        conn = get_connection()
+        due_items: List[Dict[str, Any]] = []
+        try:
+            cur = conn.cursor()
+            rows = cur.execute(
+                """
+                SELECT l.id, l.company_name, l.email, l.location, l.status,
+                       l.assigned_account_id, l.decision_maker, l.created_at,
+                       COALESCE(l.human_followup_count, 0) AS human_followup_count,
+                       l.human_last_outbound_at, l.human_last_nudge_at,
+                       ea.email AS inbox_email,
+                       (
+                           SELECT o.subject FROM outreach o
+                           WHERE o.lead_id = l.id AND o.subject IS NOT NULL AND o.subject != ''
+                           ORDER BY o.id DESC LIMIT 1
+                       ) AS latest_subject,
+                       (
+                           SELECT COALESCE(o.sent_at, o.created_at) FROM outreach o
+                           WHERE o.lead_id = l.id AND o.status IN ('sent', 'replied')
+                           ORDER BY COALESCE(o.sent_at, o.created_at) DESC, o.id DESC LIMIT 1
+                       ) AS latest_touch_at,
+                       (
+                           SELECT o.reply_snippet FROM outreach o
+                           WHERE o.lead_id = l.id AND o.reply_snippet IS NOT NULL AND o.reply_snippet != ''
+                           ORDER BY o.id DESC LIMIT 1
+                       ) AS latest_reply,
+                       (
+                           SELECT pm.sender_email FROM processed_inbox_messages pm
+                           WHERE pm.sender_email IS NOT NULL AND pm.sender_email != ''
+                             AND (
+                                 LOWER(TRIM(pm.sender_email)) = LOWER(TRIM(l.email))
+                                 OR EXISTS (
+                                     SELECT 1 FROM outreach o2
+                                     WHERE o2.lead_id = l.id AND LOWER(TRIM(o2.message_id)) = LOWER(TRIM(pm.message_id))
+                                 )
+                                 OR (
+                                     pm.account_id = l.assigned_account_id
+                                     AND EXISTS (
+                                         SELECT 1 FROM outreach o3
+                                         WHERE o3.lead_id = l.id
+                                           AND LOWER(TRIM(REPLACE(REPLACE(COALESCE(o3.subject,''), 'Re: ', ''), 're: ', ''))) =
+                                               LOWER(TRIM(REPLACE(REPLACE(COALESCE(pm.subject,''), 'Re: ', ''), 're: ', '')))
+                                     )
+                                 )
+                             )
+                           ORDER BY pm.id DESC LIMIT 1
+                       ) AS reply_sender_email
+                FROM leads l
+                LEFT JOIN email_accounts ea ON l.assigned_account_id = ea.id
+                WHERE COALESCE(l.human_handoff, 0) = 1
+                  AND COALESCE(l.human_followup_count, 0) < ?
+                  AND l.status NOT IN ('won', 'unsubscribed', 'bounced', 'not_interested', 'meeting_booked', 'call_booked', 'skipped_low_quality')
+                """,
+                (MAX_HUMAN_FOLLOWUPS,),
+            ).fetchall()
+
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            for row in rows:
+                d = dict(row)
+                curr_cnt = int(d["human_followup_count"] or 0)
+                next_step = curr_cnt + 1
+                req_hours = HUMAN_FOLLOWUP_INTERVALS_HOURS.get(next_step, 144.0)
+
+                candidates_dt = [
+                    _parse_utc(d.get("human_last_outbound_at")),
+                    _parse_utc(d.get("human_last_nudge_at")),
+                    _parse_utc(d.get("latest_touch_at")),
+                ]
+                valid_dts = [dt for dt in candidates_dt if dt is not None]
+                if not valid_dts:
+                    fallback_created = _parse_utc(d.get("created_at"))
+                    if fallback_created is not None:
+                        valid_dts = [fallback_created]
+                if not valid_dts:
+                    continue
+                anchor_dt = max(valid_dts)
+                elapsed_hours = (now_utc - anchor_dt).total_seconds() / 3600.0
+                if elapsed_hours < req_hours:
+                    continue
+
+                d["next_step"] = next_step
+                d["elapsed_days"] = max(1, int(round(elapsed_hours / 24.0)))
+                due_items.append(d)
+        finally:
+            conn.close()
+
+        notified = 0
+        for item in due_items:
+            lead_id = item["id"]
+            next_step = item["next_step"]
+            company = item.get("company_name") or "Prospective Client"
+            to_email = item.get("reply_sender_email") or item.get("email") or ""
+            inbox = item.get("inbox_email") or "Assigned Gmail inbox"
+            subj = item.get("latest_subject") or "Re: Follow-up"
+            if not subj.lower().startswith("re:"):
+                subj = f"Re: {subj}"
+
+            first_hint = ""
+            dm = (item.get("decision_maker") or "").strip()
+            if dm and dm.lower() not in ("owner", "team", "unknown", "manager"):
+                first_hint = dm.split()[0]
+            suggested = _build_suggested_followup(company, next_step, prospect_name_hint=first_hint)
+
+            final_note = (
+                "\n\n<i>This is reminder 5/5—after this I won't prompt you to follow up again unless they reply.</i>"
+                if next_step >= MAX_HUMAN_FOLLOWUPS
+                else ""
+            )
+            header = (
+                f"🙋 <b>FINAL HUMAN FOLLOW-UP ({next_step}/{MAX_HUMAN_FOLLOWUPS}) — {_html.escape(company)}</b>"
+                if next_step >= MAX_HUMAN_FOLLOWUPS
+                else f"🙋 <b>HUMAN FOLLOW-UP ({next_step}/{MAX_HUMAN_FOLLOWUPS}) — {_html.escape(company)}</b>"
+            )
+            msg = (
+                f"{header}\n\n"
+                f"📥 <b>Send From:</b> <code>{_html.escape(inbox)}</code>\n"
+                f"👤 <b>To:</b> {_html.escape(to_email)}\n"
+                f"🧵 <b>Thread:</b> {_html.escape(subj)}\n"
+                f"⏳ <b>Quiet For:</b> ~{item['elapsed_days']} day(s)\n\n"
+                f"💬 <b>Quick Suggested Note:</b>\n<code>{_html.escape(suggested)}</code>"
+                f"{final_note}"
+            )
+
+            dedup_key = f"human_fup_{lead_id}_{next_step}"
+            sent_ok = await notifier.send_telegram_alert(msg)
+            conn_u = get_connection()
+            try:
+                cur_u = conn_u.cursor()
+                if sent_ok:
+                    cur_u.execute(
+                        """
+                        UPDATE leads
+                        SET human_followup_count = ?,
+                            human_last_nudge_at = CURRENT_TIMESTAMP
+                        WHERE id = ? AND COALESCE(human_followup_count, 0) < ?
+                        """,
+                        (next_step, lead_id, next_step),
+                    )
+                    cur_u.execute(
+                        """
+                        INSERT OR IGNORE INTO system_notifications (title, message, channel, dedup_key)
+                        VALUES (?, ?, 'human_followup', ?)
+                        """,
+                        (
+                            f"Human Follow-Up ({next_step}/{MAX_HUMAN_FOLLOWUPS}): {company}",
+                            f"Send from {inbox} to {to_email} ({subj}): {suggested}",
+                            dedup_key,
+                        ),
+                    )
+                    conn_u.commit()
+                    notified += 1
+                    print(f"[HumanFollowup] Reminded Ansh ({next_step}/{MAX_HUMAN_FOLLOWUPS}) for {company} ({to_email}).")
+            except Exception as db_err:
+                print(f"[HumanFollowup] DB update error for lead {lead_id}: {db_err}")
+            finally:
+                conn_u.close()
+
+        return {"notified": notified, "due_checked": len(due_items)}
+
+
+human_followup_tracker = HumanFollowupTracker()

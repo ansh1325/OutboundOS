@@ -1375,7 +1375,7 @@ async def crm_send_manual_reply(lead_id: int, req: ManualReplyRequest):
             """,
             (lead_id, send_res.get("account_id") or acc_id, subj, body, send_res.get("message_id"), act_tag),
         )
-        conn.execute("UPDATE leads SET human_handoff = 1 WHERE id = ?", (lead_id,))
+        conn.execute("UPDATE leads SET human_handoff = 1, human_last_outbound_at = CURRENT_TIMESTAMP WHERE id = ?", (lead_id,))
         conn.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
         conn.commit()
     finally:

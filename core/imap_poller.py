@@ -1,10 +1,11 @@
 import imaplib
 import email
+import email.utils
 import re
 from email.header import decode_header
 import asyncio
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 from database import get_connection
 from core.reply_agent import reply_agent
@@ -126,6 +127,76 @@ class IMAPPoller:
         finally:
             conn.close()
 
+    def _load_handoff_targets(self, account_id: Optional[int]) -> List[Dict[str, Any]]:
+        """Loads active human_handoff leads and thread identifiers for Sent Mail synchronization."""
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            leads = cur.execute(
+                """
+                SELECT id, company_name, LOWER(TRIM(COALESCE(email, ''))) AS email, assigned_account_id
+                FROM leads
+                WHERE COALESCE(human_handoff, 0) = 1
+                  AND status NOT IN ('won', 'unsubscribed', 'bounced', 'skipped_low_quality')
+                  AND (assigned_account_id = ? OR assigned_account_id IS NULL)
+                """,
+                (account_id,),
+            ).fetchall()
+            targets: List[Dict[str, Any]] = []
+            for row in leads:
+                d = dict(row)
+                lid = d["id"]
+                mids = {
+                    (r["message_id"] or "").strip().lower()
+                    for r in cur.execute(
+                        "SELECT message_id FROM outreach WHERE lead_id = ? AND message_id IS NOT NULL",
+                        (lid,),
+                    ).fetchall()
+                    if (r["message_id"] or "").strip()
+                }
+                pm_emails = {
+                    (r["sender_email"] or "").strip().lower()
+                    for r in cur.execute(
+                        """
+                        SELECT pm.sender_email FROM processed_inbox_messages pm
+                        WHERE pm.account_id = ? AND pm.sender_email IS NOT NULL AND pm.sender_email != ''
+                          AND (
+                              LOWER(TRIM(pm.sender_email)) = ?
+                              OR EXISTS (SELECT 1 FROM outreach o2 WHERE o2.lead_id = ? AND LOWER(TRIM(o2.message_id)) = LOWER(TRIM(pm.message_id)))
+                              OR EXISTS (
+                                  SELECT 1 FROM outreach o3
+                                  WHERE o3.lead_id = ?
+                                    AND LOWER(TRIM(REPLACE(REPLACE(COALESCE(o3.subject,''), 'Re: ', ''), 're: ', ''))) =
+                                        LOWER(TRIM(REPLACE(REPLACE(COALESCE(pm.subject,''), 'Re: ', ''), 're: ', '')))
+                              )
+                          )
+                        """,
+                        (account_id, d["email"], lid, lid),
+                    ).fetchall()
+                    if "@" in (r["sender_email"] or "")
+                }
+                rec_emails = ({d["email"]} if "@" in d["email"] else set()) | pm_emails
+                subjs = {
+                    re.sub(r"^(?:re|fwd?)\s*:\s*", "", (r["subject"] or "").strip().lower()).strip()
+                    for r in cur.execute(
+                        "SELECT subject FROM outreach WHERE lead_id = ? AND subject IS NOT NULL AND subject != ''",
+                        (lid,),
+                    ).fetchall()
+                }
+                subjs.discard("")
+                dom = d["email"].split("@", 1)[1] if "@" in d["email"] else ""
+                targets.append({
+                    "lead_id": lid,
+                    "company_name": d["company_name"],
+                    "emails": rec_emails,
+                    "domain": dom if dom and dom not in FREEMAIL_DOMAINS else "",
+                    "msg_ids": mids,
+                    "subjects": subjs,
+                })
+            return targets
+        finally:
+            conn.close()
+
     def _resolve_lead_for_inbound(
         self,
         cursor,
@@ -153,7 +224,9 @@ class IMAPPoller:
         for tok in ref_tokens:
             row = cursor.execute(
                 """
-                SELECT l.id, l.company_name, l.email, l.status
+                SELECT l.id, l.company_name, l.email, l.status, l.location, l.website,
+                       COALESCE(l.human_handoff, 0) AS human_handoff,
+                       COALESCE(l.human_followup_count, 0) AS human_followup_count
                 FROM outreach o
                 JOIN leads l ON o.lead_id = l.id
                 WHERE COALESCE(o.is_warmup, 0) = 0 AND LOWER(TRIM(o.message_id)) = ?
@@ -167,7 +240,9 @@ class IMAPPoller:
         clean_from = (from_email or "").strip().lower()
         row = cursor.execute(
             """
-            SELECT id, company_name, email, status
+            SELECT id, company_name, email, status, location, website,
+                   COALESCE(human_handoff, 0) AS human_handoff,
+                   COALESCE(human_followup_count, 0) AS human_followup_count
             FROM leads
             WHERE LOWER(TRIM(email)) = ?
               AND status IN ('contacted', 'audited', 'discovered', 'replied', 'hot_deal_in_progress',
@@ -186,7 +261,9 @@ class IMAPPoller:
             if dom not in FREEMAIL_DOMAINS and has_reply_cue:
                 rows = cursor.execute(
                     """
-                    SELECT id, company_name, email, status, assigned_account_id
+                    SELECT id, company_name, email, status, location, website, assigned_account_id,
+                           COALESCE(human_handoff, 0) AS human_handoff,
+                           COALESCE(human_followup_count, 0) AS human_followup_count
                     FROM leads
                     WHERE LOWER(email) LIKE ?
                       AND status IN ('contacted', 'replied', 'hot_deal_in_progress', 'meeting_booked',
@@ -198,6 +275,41 @@ class IMAPPoller:
                 ).fetchone()
                 if rows:
                     return dict(rows)
+
+        if "@" in clean_from and not clean_from.startswith(AUTOMATED_SENDER_PREFIXES):
+            row = cursor.execute(
+                """
+                SELECT l.id, l.company_name, l.email, l.status, l.location, l.website,
+                       COALESCE(l.human_handoff, 0) AS human_handoff,
+                       COALESCE(l.human_followup_count, 0) AS human_followup_count
+                FROM leads l
+                WHERE COALESCE(l.human_handoff, 0) = 1
+                  AND l.status NOT IN ('won', 'unsubscribed', 'bounced', 'skipped_low_quality')
+                  AND EXISTS (
+                      SELECT 1 FROM processed_inbox_messages pm
+                      WHERE LOWER(TRIM(pm.sender_email)) = ?
+                        AND (l.assigned_account_id IS NULL OR pm.account_id = l.assigned_account_id)
+                        AND (
+                            LOWER(TRIM(pm.sender_email)) = LOWER(TRIM(COALESCE(l.email, '')))
+                            OR EXISTS (
+                                SELECT 1 FROM outreach o2
+                                WHERE o2.lead_id = l.id AND LOWER(TRIM(o2.message_id)) = LOWER(TRIM(pm.message_id))
+                            )
+                            OR EXISTS (
+                                SELECT 1 FROM outreach o3
+                                WHERE o3.lead_id = l.id
+                                  AND LOWER(TRIM(REPLACE(REPLACE(COALESCE(o3.subject,''), 'Re: ', ''), 're: ', ''))) =
+                                      LOWER(TRIM(REPLACE(REPLACE(COALESCE(pm.subject,''), 'Re: ', ''), 're: ', '')))
+                            )
+                        )
+                  )
+                ORDER BY CASE WHEN l.assigned_account_id = ? THEN 0 ELSE 1 END, l.id DESC
+                LIMIT 1
+                """,
+                (clean_from, account_id),
+            ).fetchone()
+            if row:
+                return dict(row)
         return None
 
     async def poll_account(self, account: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -230,11 +342,15 @@ class IMAPPoller:
                             pass
 
         lead_emails, lead_domains, outreach_msgids, processed_msgids = self._load_match_index()
+        handoff_targets = self._load_handoff_targets(account.get("id"))
+        for _ht in handoff_targets:
+            lead_emails.update(_ht["emails"])
         since_str = (datetime.utcnow() - timedelta(days=7)).strftime("%d-%b-%Y")
         acc_email_low = (account.get("email") or user or "").strip().lower()
 
         def sync_fetch():
             new_replies = []
+            sent_events = []
             max_tries = 2
             for attempt in range(1, max_tries + 1):
                 mail = None
@@ -393,9 +509,106 @@ class IMAPPoller:
                                     "flagged_inline": flagged_inline,
                                 })
 
+                    def _collect_sent_handoffs():
+                        if not handoff_targets:
+                            return
+                        sent_selected = False
+                        for sf in ("[Gmail]/Sent Mail", "Sent", "Sent Items", "Sent Messages"):
+                            try:
+                                st_sel, _ = mail.select(f'"{sf}"' if ("[" in sf or " " in sf) else sf, readonly=True)
+                                if st_sel == "OK":
+                                    sent_selected = True
+                                    break
+                            except Exception:
+                                continue
+                        if not sent_selected:
+                            return
+                        try:
+                            st_q, q_msgs = mail.uid("search", None, f'(SINCE "{since_str}")')
+                            if st_q != "OK" or not q_msgs or not q_msgs[0]:
+                                return
+                            uids = q_msgs[0].split()[-40:]
+                            uid_csv = b",".join(uids).decode("ascii", errors="ignore")
+                            if not uid_csv:
+                                return
+                            st_h, hdr_data = mail.uid(
+                                "fetch",
+                                uid_csv,
+                                "(UID BODY.PEEK[HEADER.FIELDS (TO CC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])",
+                            )
+                            if st_h != "OK" or not hdr_data:
+                                return
+                            matched_sent_uids = []
+                            for item in hdr_data:
+                                if not isinstance(item, tuple):
+                                    continue
+                                meta = item[0].decode("utf-8", errors="ignore")
+                                m_uid = re.search(r"UID\s+(\d+)", meta)
+                                if not m_uid:
+                                    continue
+                                hdr_msg = email.message_from_bytes(item[1])
+                                msg_id = (hdr_msg.get("Message-ID") or "").strip()
+                                if not msg_id:
+                                    continue
+                                mid_low = msg_id.lower()
+                                if mid_low in processed_msgids or mid_low in outreach_msgids:
+                                    continue
+                                to_cc_raw = [self._clean_header(hdr_msg.get("To", "")), self._clean_header(hdr_msg.get("Cc", ""))]
+                                recipients = {addr.strip().lower() for _, addr in email.utils.getaddresses(to_cc_raw) if "@" in (addr or "")}
+                                subj_raw = self._clean_header(hdr_msg.get("Subject", ""))
+                                bare_subj = re.sub(r"^(?:re|fwd?)\s*:\s*", "", subj_raw.lower()).strip()
+                                in_rep = self._clean_header(hdr_msg.get("In-Reply-To", "")).lower()
+                                refs = set(self._clean_header(hdr_msg.get("References", "")).lower().split())
+                                ref_set = ({in_rep} if in_rep else set()) | refs
+
+                                matched_lead = None
+                                for t in handoff_targets:
+                                    if ref_set & t["msg_ids"]:
+                                        matched_lead = t
+                                        break
+                                    if recipients & t["emails"]:
+                                        matched_lead = t
+                                        break
+                                    if t["domain"] and any(r.endswith("@" + t["domain"]) for r in recipients) and bare_subj and bare_subj in t["subjects"]:
+                                        matched_lead = t
+                                        break
+                                if matched_lead:
+                                    matched_sent_uids.append((m_uid.group(1).encode("ascii"), matched_lead, msg_id, subj_raw, hdr_msg.get("Date", "")))
+
+                            for uid_b, matched_lead, expected_mid, expected_subj, raw_date in matched_sent_uids:
+                                r_f, f_data = mail.uid("fetch", uid_b, "(BODY.PEEK[])")
+                                body_txt = ""
+                                dt_utc_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+                                if raw_date:
+                                    try:
+                                        pdt = email.utils.parsedate_to_datetime(raw_date)
+                                        if pdt.tzinfo is not None:
+                                            pdt = pdt.astimezone(timezone.utc).replace(tzinfo=None)
+                                        dt_utc_str = pdt.strftime("%Y-%m-%d %H:%M:%S")
+                                    except Exception:
+                                        pass
+                                if r_f == "OK" and f_data:
+                                    for part in f_data:
+                                        if isinstance(part, tuple):
+                                            full_m = email.message_from_bytes(part[1])
+                                            body_txt = self._extract_body(full_m)[:600]
+                                            break
+                                outreach_msgids.add(expected_mid.lower())
+                                sent_events.append({
+                                    "lead_id": matched_lead["lead_id"],
+                                    "company_name": matched_lead["company_name"],
+                                    "message_id": expected_mid,
+                                    "subject": expected_subj,
+                                    "body": body_txt,
+                                    "sent_at": dt_utc_str,
+                                })
+                        except Exception as se:
+                            print(f"[IMAPPoller] Sent Mail sync notice for {user}: {se}")
+
+                    _collect_sent_handoffs()
                     _collect_from_folder("[Gmail]/Spam", check_spam_only=True)
                     _collect_from_folder("INBOX", check_spam_only=False)
-                    return new_replies
+                    return new_replies, sent_events
                 except Exception as e:
                     err_txt = str(e)
                     err_low = err_txt.lower()
@@ -413,14 +626,15 @@ class IMAPPoller:
                                 c_err.close()
                         except Exception:
                             pass
-                        return []
+                        return [], []
                     is_transient = any(tok in err_low for tok in ("timed out", "timeout", "eof", "reset", "handshake", "temporarily", "11001", "getaddrinfo", "name resolution"))
                     if is_transient and attempt < max_tries:
                         time.sleep(1.5)
                         new_replies = []
+                        sent_events = []
                         continue
                     print(f"[IMAPPoller] Error checking {user}: {err_txt}")
-                    return []
+                    return [], []
                 finally:
                     if mail:
                         try:
@@ -430,15 +644,49 @@ class IMAPPoller:
                                 mail.close()
                             except Exception:
                                 pass
-            return new_replies
+            return new_replies, sent_events
 
         loop = asyncio.get_event_loop()
-        detected_replies = await loop.run_in_executor(None, sync_fetch)
+        detected_replies, detected_sent_handoffs = await loop.run_in_executor(None, sync_fetch)
         processed_events = []
 
         conn = get_connection()
         try:
             cursor = conn.cursor()
+
+            for s_ev in detected_sent_handoffs:
+                s_mid = s_ev["message_id"]
+                if cursor.execute("SELECT id FROM processed_inbox_messages WHERE LOWER(message_id) = LOWER(?)", (s_mid,)).fetchone():
+                    continue
+                if cursor.execute("SELECT id FROM outreach WHERE LOWER(TRIM(message_id)) = LOWER(TRIM(?))", (s_mid,)).fetchone():
+                    continue
+                cursor.execute(
+                    """
+                    INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
+                    VALUES (?, ?, ?, ?, 'HUMAN_GMAIL_SENT')
+                    """,
+                    (account.get("id"), s_mid, acc_email_low, s_ev["subject"]),
+                )
+                cursor.execute(
+                    """
+                    INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, action_taken, sent_at)
+                    VALUES (?, ?, 'email', ?, ?, 99, 'sent', 0, ?, 'HUMAN_GMAIL_SENT', ?)
+                    """,
+                    (s_ev["lead_id"], account.get("id"), s_ev["subject"], s_ev["body"], s_mid, s_ev["sent_at"]),
+                )
+                cursor.execute(
+                    """
+                    UPDATE leads
+                    SET human_last_outbound_at = CASE
+                        WHEN human_last_outbound_at IS NULL OR human_last_outbound_at < ? THEN ?
+                        ELSE human_last_outbound_at
+                    END
+                    WHERE id = ?
+                    """,
+                    (s_ev["sent_at"], s_ev["sent_at"], s_ev["lead_id"]),
+                )
+                conn.commit()
+                print(f"[IMAPPoller] ✉️ Synced manual Gmail reply for {s_ev['company_name']} ({s_ev['sent_at']} UTC).")
 
             for reply in detected_replies:
                 from_email = reply["from_email"]
@@ -569,6 +817,13 @@ class IMAPPoller:
                         """,
                         (account.get("id"), msg_id, from_email, reply["subject"]),
                     )
+                    cursor.execute(
+                        """
+                        INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, reply_snippet, action_taken, sent_at)
+                        VALUES (?, ?, 'email', ?, '', 99, 'replied', 0, ?, ?, 'HUMAN_HANDOFF_INBOUND', CURRENT_TIMESTAMP)
+                        """,
+                        (lead["id"], account.get("id"), reply.get("subject", ""), msg_id, reply.get("body", "")),
+                    )
                     cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead["id"],))
                     conn.commit()
                     if reply.get("folder") == "INBOX":
@@ -584,11 +839,20 @@ class IMAPPoller:
                             website=lead.get("website", ""),
                             location=lead.get("location", ""),
                             inbox_email=account.get("email", ""),
-                            conversation_summary="Human handoff lock active — agent stayed completely silent so you can reply 1-on-1.",
+                            conversation_summary="Human handoff active — agent stayed completely silent so you can reply 1-on-1.",
                             dedup_key=msg_id,
                         )
                     except Exception:
                         pass
+                    processed_events.append({
+                        "lead_id": lead["id"],
+                        "company_name": lead.get("company_name", ""),
+                        "from_email": from_email,
+                        "subject": reply["subject"],
+                        "body": reply["body"][:200],
+                        "intent": "HUMAN_HANDOFF",
+                        "suggested_response": "",
+                    })
                     print(f"[IMAPPoller] 🙋 Human-handoff reply received from {lead.get('company_name')} ({from_email}); agent stayed silent.")
                     continue
 

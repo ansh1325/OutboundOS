@@ -201,6 +201,18 @@ def init_db():
         cursor.execute("ALTER TABLE leads ADD COLUMN human_handoff INTEGER DEFAULT 0")
     except Exception:
         pass
+    try:
+        cursor.execute("ALTER TABLE leads ADD COLUMN human_followup_count INTEGER DEFAULT 0")
+    except Exception:
+        pass
+    try:
+        cursor.execute("ALTER TABLE leads ADD COLUMN human_last_outbound_at TIMESTAMP")
+    except Exception:
+        pass
+    try:
+        cursor.execute("ALTER TABLE leads ADD COLUMN human_last_nudge_at TIMESTAMP")
+    except Exception:
+        pass
 
     # =========================================================================
     # HIGH-SCALE PERFORMANCE INDEXES (Optimized for 100,000+ leads & 20+ inboxes)

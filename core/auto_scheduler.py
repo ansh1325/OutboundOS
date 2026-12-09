@@ -319,6 +319,15 @@ class AutoScheduler:
             except Exception as e:
                 print(f"[AutoScheduler] Reactivation sweep notice: {e}")
 
+            # 3c. Human Handoff Follow-Up Reminders (max 5 spaced nudges per conversation)
+            try:
+                from core.human_followup_tracker import human_followup_tracker
+                hf_res = await human_followup_tracker.check_and_notify_due_followups()
+                if hf_res.get("notified", 0) > 0:
+                    print(f"[AutoScheduler] Sent {hf_res['notified']} human follow-up reminder(s) via Telegram.")
+            except Exception as e:
+                print(f"[AutoScheduler] Human follow-up tracker notice: {e}")
+
             # 4. Autonomous Second Brain OS Evolution (max once per day)
             if self._hours_since_state("last_brain_run", min_hours=20.0):
                 try:
@@ -401,6 +410,14 @@ class AutoScheduler:
 
                 await self._maybe_send_periodic_report()
                 await self._maybe_send_warmup_report()
+
+                if self._hours_since_state("last_human_followup_run", min_hours=0.25):
+                    try:
+                        from core.human_followup_tracker import human_followup_tracker
+                        await human_followup_tracker.check_and_notify_due_followups()
+                        set_system_state("last_human_followup_run", datetime.now().isoformat())
+                    except Exception as hf_err:
+                        print(f"[AutoScheduler] Human follow-up loop notice: {hf_err}")
 
                 # Autonomous Deliverability Sweeper: guarantees 100% of peer warmup emails are read, starred, and replied
                 if self._hours_since_state("last_warmup_sweep_run", min_hours=2.0):
