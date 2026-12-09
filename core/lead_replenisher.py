@@ -160,21 +160,80 @@ def _root_domain(host: str) -> str:
     return h
 
 def _ddg_search(query: str, max_results: int = 30) -> List[Dict[str, Any]]:
-    """Queries Yahoo, Bing, then DuckDuckGo, filtering ad redirects immediately."""
-    for backend_name in ("yahoo", "bing", "duckduckgo"):
-        try:
-            with DDGS(timeout=6) as ddg:
-                raw = list(ddg.text(query, backend=backend_name, max_results=max_results))
-                res = [
-                    r for r in raw
-                    if "bing.com/aclick" not in (r.get("href") or "").lower()
-                    and "googleadservices.com" not in (r.get("href") or "").lower()
-                ]
-                if res:
-                    return res
-        except Exception:
-            continue
-    return []
+    """Queries Yahoo (via DDGS then direct Yahoo HTML /RU= extractor), strictly filtering ad/relative redirects."""
+    from urllib.parse import quote_plus, unquote_plus
+
+    def _clean_rows(raw_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        seen_urls = set()
+        for r in raw_rows or []:
+            href = (r.get("href") or "").strip()
+            hl = href.lower()
+            if not hl.startswith(("http://", "https://")):
+                continue
+            if any(bad in hl for bad in ("bing.com/aclick", "googleadservices.com", "r.search.yahoo.com", "yahoo.com/preferences")):
+                continue
+            if href in seen_urls:
+                continue
+            seen_urls.add(href)
+            out.append(r)
+        return out
+
+    collected: List[Dict[str, Any]] = []
+    try:
+        with DDGS(timeout=7) as ddg:
+            raw = list(ddg.text(query, backend="yahoo", max_results=max_results))
+            collected = _clean_rows(raw)
+    except Exception:
+        collected = []
+
+    if len(collected) >= 6:
+        return collected[:max_results]
+
+    # Reliable direct Yahoo organic HTML fallback (avoids ddgs /go/v1/ stubs on disabled backends)
+    try:
+        import ddgs.http_client as _hc
+        cl = _hc.HttpClient()
+        seen_direct = {x.get("href") for x in collected}
+        for offset in (1, 11):
+            if len(collected) >= max_results:
+                break
+            url = f"https://search.yahoo.com/search?p={quote_plus(query)}&b={offset}"
+            resp = cl.get(url)
+            if getattr(resp, "status_code", 0) != 200 or not getattr(resp, "text", ""):
+                break
+            soup = BeautifulSoup(resp.text, "html.parser")
+            found_page = 0
+            for blk in soup.select("div.algo, div.relsrch"):
+                a = blk.select_one("div.compTitle h3 a, h3 a, a")
+                if not a:
+                    continue
+                href = (a.get("href") or "").strip()
+                if "/RU=" in href:
+                    href = unquote_plus(href.split("/RU=", 1)[1].split("/RK=", 1)[0].split("/RS=", 1)[0])
+                hl = href.lower()
+                if not hl.startswith(("http://", "https://")):
+                    continue
+                if any(bad in hl for bad in ("yahoo.com", "bing.com/aclick", "googleadservices.com")):
+                    continue
+                if href in seen_direct:
+                    continue
+                seen_direct.add(href)
+                span_title = blk.select_one("div.compTitle h3 a span, h3.title a")
+                title_txt = (span_title or a).get_text(" ", strip=True)
+                # Strip leading domain/url breadcrumb if Yahoo nested it inside <a>
+                if " http" in title_txt:
+                    title_txt = title_txt.split(" http", 1)[1].split(" ", 1)[-1].strip() or title_txt
+                snip_el = blk.select_one("div.compText")
+                body_txt = snip_el.get_text(" ", strip=True) if snip_el else ""
+                collected.append({"title": title_txt, "href": href, "body": body_txt})
+                found_page += 1
+            if found_page < 3:
+                break
+    except Exception:
+        pass
+
+    return collected[:max_results]
 
 
 DOORWAY_EXACT_TOKENS = (
@@ -988,8 +1047,19 @@ class LeadReplenisher:
                 for q in _build_queries(c_val, s_val, fl_val, p_val):
                     search_entries.append((c_val, s_val, fl_val, q))
 
+            search_sem = asyncio.Semaphore(2)
+
+            async def _throttled_search(q_str: str):
+                async with search_sem:
+                    try:
+                        res_q = await asyncio.wait_for(loop.run_in_executor(None, _ddg_search, q_str, 30), timeout=14.0)
+                    except Exception:
+                        res_q = []
+                    await asyncio.sleep(0.25)
+                    return res_q
+
             search_batches = await asyncio.gather(
-                *[asyncio.wait_for(loop.run_in_executor(None, _ddg_search, q, 30), timeout=12.0) for _, _, _, q in search_entries],
+                *[_throttled_search(q) for _, _, _, q in search_entries],
                 return_exceptions=True,
             )
 
