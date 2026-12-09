@@ -177,12 +177,12 @@ class LLMClient:
                                 {"role": "user", "content": prompt}
                             ],
                             "temperature": 0.4,
-                            "max_tokens": 1000,
+                            "max_tokens": 2048 if json_mode else 1000,
                         }
                         if json_mode:
                             payload["response_format"] = {"type": "json_object"}
                         resp = await client.post(url, headers=headers, json=payload)
-                        if resp.status_code == 400 and json_mode and "response_format" in resp.text.lower():
+                        if resp.status_code == 400 and json_mode and any(tok in resp.text.lower() for tok in ("response_format", "json_validate_failed", "failed_generation")):
                             payload.pop("response_format", None)
                             resp = await client.post(url, headers=headers, json=payload)
                         if resp.status_code == 200:
