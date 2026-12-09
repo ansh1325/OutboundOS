@@ -293,20 +293,6 @@
             }
         }
 
-        if (!isRecord) {
-            const dlBtn = document.getElementById('downloadVideoBtn');
-            const q = customCompany ? `?slug=${encodeURIComponent(cleanSlug)}` : '';
-            fetch(`/api/demo-video/check${q}`)
-                .then(r => (r.ok ? r.json() : null))
-                .then(info => {
-                    if (info && info.exists && info.url && dlBtn) {
-                        dlBtn.href = info.url;
-                        dlBtn.classList.remove('hidden');
-                    }
-                })
-                .catch(() => {});
-        }
-
         function setStep(activeStep) {
             for (let i = 1; i <= 3; i++) {
                 const el = document.getElementById('pill-' + i);

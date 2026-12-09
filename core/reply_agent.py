@@ -10,9 +10,8 @@ from config import settings
 
 PRICE_QUERY_TERMS = ("price", "pricing", "cost", "how much", "rate", "rates", "fee", "fees", "charge", "budget", "$")
 OPT_OUT_PATTERNS = (
-    r"\bstop\b",
-    r"\bstip\b",
-    r"\bstpo\b",
+    r"^\s*(?:stop|stip|stpo)[.!,\s]*$",
+    r"\bplease\s+(?:stop|stip|stpo)\b",
     r"\bunsubscribe\b",
     r"\bopt[\s-]*out\b",
     r"\bremove\s+(?:me|us|my\s+email)\b",
@@ -20,7 +19,7 @@ OPT_OUT_PATTERNS = (
     r"\btake\s+off\s+(?:your\s+)?list\b",
     r"\bdo\s+not\s+(?:email|contact|message|reach\s+out|send)\b",
     r"\bdon'?t\s+(?:email|contact|message|send)\b",
-    r"\bstop\s+(?:emailing|sending|contacting|messaging)\b",
+    r"\bstop\s+(?:emailing|sending|contacting|messaging|writing|bothering|reaching\s+out|these|this)\b",
     r"\bstip\s+(?:emailing|sending|contacting|messaging)\b",
     r"\bquit\s+(?:emailing|sending|contacting)\b",
     r"\bno\s+more\s+emails?\b",
@@ -110,6 +109,8 @@ def is_wrong_recipient_reply(raw_reply: str) -> bool:
 
 def is_polite_decline_reply(raw_reply: str) -> bool:
     fresh = _extract_fresh_reply_text(raw_reply).lower()
+    if "?" in fresh and re.search(r"\b(?:are\s+we|do\s+we|would|how|can|what)\b", fresh):
+        return False
     return _matches_any(POLITE_DECLINE_PATTERNS, fresh)
 
 
@@ -164,6 +165,8 @@ class ReplyAgent:
         reply_from_email: str = "",
         reply_date: str = "",
         reply_subject: str = "",
+        reply_from_name: str = "",
+        dry_run: bool = False,
     ) -> Dict[str, Any]:
         conn = get_connection()
         cursor = conn.cursor()
@@ -519,10 +522,10 @@ Return a JSON object with keys:
             raw_actions = [raw_actions]
 
         # Respect creator policy: never auto-send AI-generated .webm demo videos!
-        # Hold only when a prospect explicitly asks for a recorded video/demo/Loom so Ansh can create it personally.
+        # Hold only when a prospect explicitly asks for a recorded video/demo/Loom/walkthrough so Ansh can create it personally.
         wants_video_demo = bool(
             re.search(
-                r"\b(?:video|recording|record\s+(?:a|one)|loom|clip|send\s+(?:me\s+|over\s+)?(?:a\s+)?demo|watch\s+(?:a\s+)?demo)\b",
+                r"\b(?:video|recording|record\s+(?:a|one)|loom|clip|send\s+(?:me\s+|over\s+)?(?:a\s+)?demo|watch\s+(?:a\s+)?demo|show\s+(?:us|me)|walkthrough|walk\s+through|sample)\b",
                 fresh_reply.lower(),
             )
         )
@@ -530,7 +533,7 @@ Return a JSON object with keys:
             intent = "NEEDS_HUMAN_REVIEW"
             is_hot = True
             valid_actions = []
-            analysis["reasoning"] = "Prospect asked for a demo/video — held so Ansh can record and send a real tailored video personally."
+            analysis["reasoning"] = "Prospect asked for a demo/walkthrough — held so Ansh can record and send a real tailored video personally."
         elif intent in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
             valid_actions = []
         else:
@@ -810,13 +813,54 @@ Return JSON: {{"recommended_response": string}}
             intent = "NEEDS_HUMAN_REVIEW"
             is_hot = True
 
+        # Extract real human contact name from display name or email sign-off when DB still says generic 'Owner'
+        extracted_dm_name = ""
+        dm_now = (lead.get("decision_maker") or "").strip()
+        if dm_now.lower() in ("", "owner", "team", "unknown", "manager"):
+            cand_dn = re.sub(r"[^a-zA-Z\s.\-']", "", (reply_from_name or "").strip()).strip()
+            if cand_dn and 2 <= len(cand_dn.split()) <= 3 and len(cand_dn) <= 35:
+                if not any(bw in cand_dn.lower() for bw in ("admin", "info", "support", "service", "plumbing", "restoration", "llc", "inc")):
+                    extracted_dm_name = cand_dn
+            if not extracted_dm_name:
+                sig_m = re.search(
+                    r"(?:thanks|regards|best|sincerely|cheers),?\s*\r?\n+\s*([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)\s*(?:\r?\n|$)",
+                    fresh_reply,
+                    re.IGNORECASE,
+                )
+                if sig_m:
+                    s_name = sig_m.group(1).strip()
+                    if not any(bw in s_name.lower() for bw in ("team", "service", "restoration", "plumbing", "owner", "support")):
+                        extracted_dm_name = s_name
+
+        if dry_run:
+            return {
+                "dry_run": True,
+                "intent": intent,
+                "is_hot_lead": is_hot,
+                "inbox_email": inbox_email,
+                "reply_to_email": target_reply_email,
+                "lead_source": lead_source,
+                "executed_actions": executed_actions,
+                "attachments": [a["filename"] for a in attachments],
+                "response_draft": response_draft,
+                "recommended_response": response_draft,
+                "lead_name": lead.get("company_name"),
+                "lead_email": lead.get("email"),
+                "extracted_decision_maker": extracted_dm_name or dm_now,
+                "reasoning": analysis.get("reasoning", ""),
+            }
+
         conn = get_connection()
         cursor = conn.cursor()
         try:
             # Immediately cancel all future automated sequence drafts for this lead!
             cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
 
-            # Update lead status based on intent
+            if extracted_dm_name:
+                cursor.execute("UPDATE leads SET decision_maker = ? WHERE id = ?", (extracted_dm_name, lead_id))
+                lead["decision_maker"] = extracted_dm_name
+
+            # Update lead status based on intent; auto-lock human_handoff when human review/call/deal begins
             if intent == "UNSUBSCRIBE":
                 cursor.execute("UPDATE leads SET status = 'unsubscribed' WHERE id = ?", (lead_id,))
                 from database import add_to_suppression_list
@@ -829,12 +873,14 @@ Return JSON: {{"recommended_response": string}}
             elif intent == "OUT_OF_OFFICE":
                 cursor.execute("UPDATE leads SET status = 'out_of_office' WHERE id = ?", (lead_id,))
             elif intent == "ASYNC_DEAL_READY":
-                cursor.execute("UPDATE leads SET status = 'hot_deal_in_progress' WHERE id = ?", (lead_id,))
+                cursor.execute("UPDATE leads SET status = 'hot_deal_in_progress', human_handoff = 1 WHERE id = ?", (lead_id,))
             elif intent == "MEETING_READY":
                 cursor.execute(
-                    "UPDATE leads SET status = ? WHERE id = ?",
+                    "UPDATE leads SET status = ?, human_handoff = 1 WHERE id = ?",
                     ("meeting_booked" if confirmed_booking else "hot_deal_in_progress", lead_id),
                 )
+            elif intent == "NEEDS_HUMAN_REVIEW":
+                cursor.execute("UPDATE leads SET status = 'hot_deal_in_progress', human_handoff = 1 WHERE id = ?", (lead_id,))
             else:
                 cursor.execute("UPDATE leads SET status = 'replied' WHERE id = ?", (lead_id,))
 

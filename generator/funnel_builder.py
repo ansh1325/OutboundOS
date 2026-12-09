@@ -1,5 +1,5 @@
 import re
-import html
+import html as _html
 from typing import Dict, Any
 from config import settings
 
@@ -18,21 +18,24 @@ def generate_dynamic_funnel_html(
     Generates a personalized dynamic landing page (teardown funnel)
     custom-built for this specific prospect.
     """
-    clean_company = html.escape(company_name)
-    clean_website = html.escape(website)
-    clean_offer = html.escape(offer)
+    clean_company = _html.escape(company_name)
+    clean_website = _html.escape(website)
+    clean_offer = _html.escape(offer)
 
     import time as _t
     load_sec = audit_data.get("load_seconds")
     base_slug = slugify(company_name) or f"lead-audit-{int((load_sec or 1) * 100)}"
     slug = f"{base_slug}-{int(_t.time()) % 100000}"
-    booking_url = cal_link or settings.CALCOM_LINK
+    raw_cal = (cal_link or settings.CALCOM_LINK or "").strip()
+    if not raw_cal.lower().startswith(("http://", "https://")):
+        raw_cal = "#contact"
+    booking_url = _html.escape(raw_cal, quote=True)
     
     score = audit_data.get("lead_score", 85)
     load_time = audit_data.get("load_seconds", 3.8)
-    pain_points = [html.escape(str(p)) for p in audit_data.get("identified_pain_points", [])]
-    buying_signals = [html.escape(str(b)) for b in audit_data.get("buying_signals", [])]
-    recommended_angle = html.escape(audit_data.get("recommended_angle", ""))
+    pain_points = [_html.escape(str(p)) for p in audit_data.get("identified_pain_points", [])]
+    buying_signals = [_html.escape(str(b)) for b in audit_data.get("buying_signals", [])]
+    recommended_angle = _html.escape(audit_data.get("recommended_angle", ""))
 
     # Calculate estimated revenue leakage
     estimated_missed_calls = max(8, int(audit_data.get("lead_score", 80) / 10 * 2))

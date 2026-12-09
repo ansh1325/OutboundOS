@@ -18,11 +18,14 @@ TASK_NAME = "GTM_Autonomous_Agent_Watchdog"
 
 
 def is_server_running(host: str = "127.0.0.1", port: int = 8000) -> bool:
-    try:
-        with urllib.request.urlopen(f"http://{host}:{port}/api/pool-stats", timeout=2.0) as resp:
-            return resp.status == 200
-    except Exception:
-        return False
+    for endpoint in ("/api/scheduler/status", "/api/pool-stats"):
+        try:
+            with urllib.request.urlopen(f"http://{host}:{port}{endpoint}", timeout=5.0) as resp:
+                if resp.status == 200:
+                    return True
+        except Exception:
+            continue
+    return False
 
 
 def _rotate_log_if_needed() -> None:
@@ -154,6 +157,23 @@ def _run_foreground_server() -> int:
                 if is_server_running():
                     print("[Daemon] Port 8000 already active; yielding supervisor loop.", flush=True)
                     break
+                if promo_script.exists() and (promo_proc is None or promo_proc.poll() is not None):
+                    try:
+                        promo_env = os.environ.copy()
+                        promo_env["PYTHONIOENCODING"] = "utf-8"
+                        promo_proc = subprocess.Popen(
+                            [str(VENV_PYTHON), "-u", str(promo_script), "--daemon"],
+                            cwd=str(BASE_DIR),
+                            env=promo_env,
+                            stdin=subprocess.DEVNULL,
+                            stdout=log_handle,
+                            stderr=subprocess.STDOUT,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                            close_fds=True,
+                        )
+                        _write_pid(promo_proc.pid, PROMO_PID_FILE)
+                    except Exception:
+                        pass
                 _rotate_log_if_needed()
                 print("[Daemon] Starting persistent uvicorn supervisor on 0.0.0.0:8000...", flush=True)
                 try:
@@ -190,6 +210,7 @@ def _run_foreground_server() -> int:
             try:
                 if PID_FILE.exists() and PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
                     PID_FILE.unlink()
+                LOCK_FILE.unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -227,7 +248,13 @@ def main() -> int:
         pass
 
     if "--foreground" in args:
-        return _run_foreground_server()
+        try:
+            return _run_foreground_server()
+        finally:
+            try:
+                LOCK_FILE.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"

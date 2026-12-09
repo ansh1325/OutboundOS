@@ -94,6 +94,9 @@ class AutoScheduler:
         3. Failsafe: runs if >= 20 hours elapsed.
         """
         last_str = get_system_state("last_daily_cycle_run", "")
+        from database import get_kill_switch_status
+        if get_kill_switch_status():
+            return False
         if not last_str:
             return True
         try:
@@ -180,7 +183,7 @@ class AutoScheduler:
         conn = get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT id FROM campaigns WHERE status = 'active' ORDER BY id ASC LIMIT 1")
+            cursor.execute("SELECT id FROM campaigns WHERE status = 'active' ORDER BY id DESC LIMIT 1")
             row = cursor.fetchone()
             return row["id"] if row else None
         finally:
@@ -199,18 +202,22 @@ class AutoScheduler:
             # 0. Autonomous Account Pool Self-Healing on each new day
             try:
                 conn_sh = get_connection()
-                cur_sh = conn_sh.cursor()
-                cur_sh.execute("""
-                UPDATE email_accounts
-                SET status = 'active',
-                    health_status = 'healthy',
-                    last_error_message = NULL
-                WHERE status IN ('active', 'degraded')
-                  AND (last_error_message LIKE '%limit reached%' OR last_error_message LIKE '%5.4.5%')
-                  AND (last_error_at IS NULL OR last_error_at <= datetime('now', '-20 hours'))
-                """)
-                conn_sh.commit()
-                conn_sh.close()
+                try:
+                    cur_sh = conn_sh.cursor()
+                    cur_sh.execute("""
+                    UPDATE email_accounts
+                    SET status = 'active',
+                        health_status = 'healthy',
+                        last_error_message = NULL
+                    WHERE status IN ('active', 'warmup_only')
+                      AND (last_error_message LIKE '%limit reached%' OR last_error_message LIKE '%5.4.5%')
+                      AND (last_error_at IS NULL OR last_error_at <= datetime('now', '-20 hours'))
+                    """)
+                    conn_sh.commit()
+                finally:
+                    conn_sh.close()
+                from core.account_pool import account_pool
+                account_pool.invalidate_cache()
             except Exception as e:
                 print(f"[AutoScheduler] Account self-healing notice: {e}")
 
@@ -397,11 +404,12 @@ class AutoScheduler:
                 recovered_emails = await loop.run_in_executor(None, account_pool.auto_retry_auth_required_accounts)
                 if recovered_emails:
                     try:
+                        import html as _html
                         from core.notifier import notifier
                         for email_name in recovered_emails:
                             alert_text = (
                                 f"🎉 <b>[Inbox Auto-Recovered]</b>\n\n"
-                                f"Account <code>{email_name}</code> successfully reconnected and authenticated!\n"
+                                f"Account <code>{_html.escape(str(email_name))}</code> successfully reconnected and authenticated!\n"
                                 f"Account has been automatically restored to the <b>ACTIVE</b> pool."
                             )
                             await notifier.send_telegram_alert(alert_text)
@@ -419,6 +427,36 @@ class AutoScheduler:
                     except Exception as hf_err:
                         print(f"[AutoScheduler] Human follow-up loop notice: {hf_err}")
 
+                # Periodic DB WAL checkpoint, stale chat session cleanup & rolling 5-day backup
+                if self._hours_since_state("last_db_maintenance_run", min_hours=12.0):
+                    def _run_db_maint():
+                        import shutil
+                        from pathlib import Path
+                        from config import settings
+                        c_m = get_connection()
+                        try:
+                            c_m.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                            c_m.execute("DELETE FROM system_state WHERE key LIKE 'chat_session:%' AND updated_at <= datetime('now', '-14 days')")
+                            c_m.commit()
+                        finally:
+                            c_m.close()
+                        db_p = Path(settings.DATABASE_PATH)
+                        if db_p.exists():
+                            bk_dir = db_p.parent / "backups"
+                            bk_dir.mkdir(parents=True, exist_ok=True)
+                            day_tag = datetime.now().strftime("%Y%m%d")
+                            bk_target = bk_dir / f"gtm_agent_{day_tag}.db"
+                            if not bk_target.exists():
+                                shutil.copy2(db_p, bk_target)
+                            old_bks = sorted(bk_dir.glob("gtm_agent_*.db"), reverse=True)[5:]
+                            for ob in old_bks:
+                                ob.unlink(missing_ok=True)
+                    try:
+                        await loop.run_in_executor(None, _run_db_maint)
+                        set_system_state("last_db_maintenance_run", datetime.now().isoformat())
+                    except Exception as m_err:
+                        print(f"[AutoScheduler] DB maintenance notice: {m_err}")
+
                 # Autonomous Deliverability Sweeper: guarantees 100% of peer warmup emails are read, starred, and replied
                 if self._hours_since_state("last_warmup_sweep_run", min_hours=2.0):
                     try:
@@ -432,8 +470,9 @@ class AutoScheduler:
                 if self.should_run_today():
                     if self._held_retry_until and datetime.now() < self._held_retry_until:
                         continue
-                    print("[AutoScheduler] Running due outreach cycle check...")
-                    await self.trigger_cycle_now(trigger_source="scheduled_24h")
+                    if not getattr(self, "_active_cycle_task", None) or self._active_cycle_task.done():
+                        print("[AutoScheduler] Running due outreach cycle check...")
+                        self._active_cycle_task = loop.create_task(self.trigger_cycle_now(trigger_source="scheduled_24h"))
 
             except asyncio.CancelledError:
                 break
@@ -448,14 +487,12 @@ class AutoScheduler:
         if self._held_retry_until and datetime.now() < self._held_retry_until:
             next_run = f"Waiting US Hours (recheck {self._held_retry_until.strftime('%I:%M %p')})"
         else:
-            next_run = "Calculating..."
-            if last_run != "Never":
-                try:
-                    lr_dt = datetime.fromisoformat(last_run)
-                    next_dt = lr_dt + timedelta(hours=24)
-                    next_run = next_dt.strftime("%Y-%m-%d %I:%M %p")
-                except Exception:
-                    pass
+            try:
+                pt_now = datetime.now(PACIFIC_TZ)
+                pt_next = (pt_now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+                next_run = pt_next.astimezone().strftime("%Y-%m-%d %I:%M %p")
+            except Exception:
+                next_run = "Next Pacific Midnight"
 
         from core.account_pool import account_pool
         from core.lead_replenisher import lead_replenisher

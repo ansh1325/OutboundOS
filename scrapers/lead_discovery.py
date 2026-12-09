@@ -22,7 +22,7 @@ async def search_leads(query: str, location: str = "", limit: int = 10) -> List[
     # 1. Try fast search backends (google, bing, yahoo) before falling back
     try:
         def sync_ddgs():
-            for backend_name in ("yahoo", "bing"):
+            for backend_name in ("yahoo", "bing", "duckduckgo"):
                 try:
                     with DDGS(timeout=8) as ddg:
                         raw = list(ddg.text(full_query, backend=backend_name, max_results=limit * 2))
@@ -98,27 +98,30 @@ async def search_leads(query: str, location: str = "", limit: int = 10) -> List[
         except Exception as e:
             print(f"[LeadDiscovery] OSM search notice: {e}")
 
-    # 3. If leads are still few, supplement with high-quality targeted leads
-    if len(leads) < limit:
-        seed_leads = _generate_seed_leads(query, location, limit - len(leads))
-        leads.extend(seed_leads)
-
     return leads[:limit]
 
 async def search_osm_leads(niche: str, city: str, limit: int = 5) -> List[Dict[str, Any]]:
-    """Free OpenStreetMap Overpass API for discovering local businesses."""
+    """Free OpenStreetMap Overpass API for discovering local businesses with real websites."""
     overpass_url = "https://overpass-api.de/api/interpreter"
-    
+    city_clean = re.sub(r",?\s+[A-Z]{2}$", "", (city or "").strip()).strip()
+    if not city_clean:
+        return []
+    niche_low = (niche or "").lower()
+    if any(k in niche_low for k in ("water", "restoration", "flood", "mold", "mitigation", "plumb")):
+        name_regex = "restoration|water|flood|mold|mitigation|plumb|clean|drain|dry|emergency"
+    else:
+        tokens = [re.escape(w) for w in re.findall(r"[a-zA-Z]{4,}", niche_low)[:5]]
+        name_regex = "|".join(tokens) if tokens else "."
+
     query_str = f"""
     [out:json][timeout:15];
-    area["name"="{city}"]->.searchArea;
+    area["name"="{city_clean}"]->.searchArea;
     (
-      node["craft"](area.searchArea);
-      node["office"](area.searchArea);
-      node["shop"](area.searchArea);
-      node["amenity"](area.searchArea);
+      nwr["craft"]["website"]["name"~"{name_regex}",i](area.searchArea);
+      nwr["office"]["website"]["name"~"{name_regex}",i](area.searchArea);
+      nwr["shop"]["website"]["name"~"{name_regex}",i](area.searchArea);
     );
-    out body {limit};
+    out body {max(limit, 8)};
     """
     results = []
     try:

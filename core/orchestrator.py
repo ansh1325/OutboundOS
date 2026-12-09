@@ -159,7 +159,7 @@ class GTMOrchestrator:
 
                 # 6. Auto-send Step 1 if requested and daily cap allows + prospect is inside business hours + QA clean
                 if auto_send_first_email and lead_info["email"]:
-                    in_window, _tz_desc = safe_mailer.is_within_business_hours(loc)
+                    in_window, _tz_desc = safe_mailer.is_within_business_hours(location)
                     if in_window and safe_mailer.can_send_today():
                         from core.sales_qa_gate import sales_qa_gate
                         qa_subj, qa_body, qa_rep = await sales_qa_gate.ensure_send_ready(

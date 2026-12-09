@@ -116,7 +116,20 @@ TARGET_METROS = [
     ("Boston", "MA"), ("Worcester", "MA"), ("Springfield", "MA"), ("Providence", "RI"), ("Hartford", "CT"), ("New Haven", "CT"), ("Bridgeport", "CT"),
     # Northern Plains & Northern Rockies
     ("Sioux Falls", "SD"), ("Rapid City", "SD"), ("Fargo", "ND"), ("Bismarck", "ND"),
-    ("Billings", "MT"), ("Missoula", "MT"), ("Bozeman", "MT"), ("Cheyenne", "WY"), ("Casper", "WY")
+    ("Billings", "MT"), ("Missoula", "MT"), ("Bozeman", "MT"), ("Cheyenne", "WY"), ("Casper", "WY"),
+    # Northeast, Mid-Atlantic & Additional Tier-2 Suburbs
+    ("Newark", "NJ"), ("Jersey City", "NJ"), ("Cherry Hill", "NJ"), ("Edison", "NJ"), ("Toms River", "NJ"),
+    ("White Plains", "NY"), ("Syracuse", "NY"), ("Albany", "NY"), ("Buffalo", "NY"), ("Rochester", "NY"),
+    ("Stamford", "CT"), ("Norwalk", "CT"), ("Manchester", "NH"), ("Portland", "ME"), ("Burlington", "VT"),
+    ("Wilmington", "DE"), ("Roanoke", "VA"), ("Charlottesville", "VA"), ("Fredericksburg", "VA"),
+    ("Charleston", "WV"), ("Morgantown", "WV"), ("Lancaster", "PA"), ("Harrisburg", "PA"), ("York", "PA"),
+    ("Asheboro", "NC"), ("Fayetteville", "NC"), ("Greenville", "NC"), ("Jacksonville", "NC"),
+    ("Macon", "GA"), ("Valdosta", "GA"), ("Warner Robins", "GA"), ("Statesboro", "GA"),
+    ("Ocala", "FL"), ("Melbourne", "FL"), ("St. Augustine", "FL"), ("Destin", "FL"), ("Panama City", "FL"),
+    ("Katy", "TX"), ("Sugar Land", "TX"), ("The Woodlands", "TX"), ("Round Rock", "TX"), ("New Braunfels", "TX"),
+    ("College Station", "TX"), ("Midland", "TX"), ("Odessa", "TX"), ("Abilene", "TX"), ("San Angelo", "TX"),
+    ("Pueblo", "CO"), ("Grand Junction", "CO"), ("Greeley", "CO"), ("Longmont", "CO"),
+    ("Flagstaff", "AZ"), ("Yuma", "AZ"), ("Prescott", "AZ"), ("Chandler", "AZ"),
 ]
 
 NON_US_TLDS = (
@@ -146,11 +159,11 @@ def _root_domain(host: str) -> str:
         return ".".join(parts[-2:])
     return h
 
-def _ddg_search(query: str, max_results: int = 20) -> List[Dict[str, Any]]:
-    """Queries Yahoo first (fastest, 0 paid ad hijacks), then Bing, filtering ad redirects immediately."""
-    for backend_name in ("yahoo", "bing"):
+def _ddg_search(query: str, max_results: int = 30) -> List[Dict[str, Any]]:
+    """Queries Yahoo, Bing, then DuckDuckGo, filtering ad redirects immediately."""
+    for backend_name in ("yahoo", "bing", "duckduckgo"):
         try:
-            with DDGS(timeout=5) as ddg:
+            with DDGS(timeout=6) as ddg:
                 raw = list(ddg.text(query, backend=backend_name, max_results=max_results))
                 res = [
                     r for r in raw
@@ -162,6 +175,53 @@ def _ddg_search(query: str, max_results: int = 20) -> List[Dict[str, Any]]:
         except Exception:
             continue
     return []
+
+
+DOORWAY_EXACT_TOKENS = (
+    "moldremoval", "moldexperts", "moldguys", "waterdamagepros", "remediationpros",
+    "moldremediation", "rapidrestoration", "flood-cleanup", "floodcleanup",
+    "watercleanup", "water-cleanup", "waterdamage", "floodrestoration",
+    "damagecleanup", "disasterrestoration", "puremaintenance", "frenchdrain",
+    "notyouraverage", "restorelocal", "repairnearme", "plumbingnearme",
+    "plumbernearme", "expressplumber", "247plumber", "plumbers911",
+    "firstcallplumbing", "waterdamagecall", "waterdamagea", "restorationpros",
+)
+DOORWAY_URL_PATH_FRAGMENTS = (
+    "/location/", "/locations/", "/lp-", "/lp/", "/landing/", "/city/",
+    "/cities/", "/near-me/", "/service-area/", "/services/flooded-basement",
+    "/burst-pipe", "/flooded-basement", "/burst-pipes",
+    "/water-mitigation-", "/mold-remediation-", "/water-damage-restoration-",
+)
+
+
+def is_doorway_slug_str(slug: str) -> bool:
+    s = (slug or "").lower().strip()
+    if not s:
+        return False
+    if any(tok in s for tok in DOORWAY_EXACT_TOKENS):
+        return True
+    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service", "mold", "removal", "remediation", "experts", "rapid", "drain") if kw in s)
+    return len(s) >= 18 and kw_hits >= 3
+
+
+def is_blocked_candidate_url(href: str) -> bool:
+    href_low = (href or "").lower()
+    if not href_low:
+        return True
+    if any(b in href_low for b in BLOCKED_DOMAINS):
+        return True
+    parsed = urlparse(href)
+    url_path = (parsed.path or "").lower()
+    if any(p in url_path for p in DOORWAY_URL_PATH_FRAGMENTS):
+        return True
+    if url_path.count("/") > 4:
+        return True
+    if "?" in href_low and any(tok in href_low for tok in ("city=", "state=", "zip=", "find=")):
+        return True
+    dom = href_low.replace("https://", "").replace("http://", "").split("/")[0].removeprefix("www.")
+    if not dom or dom.endswith((".org", ".gov", ".edu", ".mil")):
+        return True
+    return is_doorway_slug_str(dom.split(".", 1)[0])
 
 
 def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
@@ -213,17 +273,12 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
             return False
     # Exact-match rank-and-rent SEO farm domains frequently bounce on dead generic mailboxes
     dom_slug = email_domain.split(".", 1)[0]
-    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service", "mold", "removal", "remediation", "experts", "rapid", "drain") if kw in dom_slug)
-    is_doorway_slug = (len(dom_slug) >= 18 and kw_hits >= 3) or any(
-        tok in dom_slug for tok in (
-            "moldremoval", "moldexperts", "moldguys", "waterdamagepros", "remediationpros",
-            "moldremediation", "rapidrestoration", "flood-cleanup", "floodcleanup",
-            "watercleanup", "water-cleanup", "waterdamage", "waterrestoration",
-            "floodrestoration", "damagecleanup", "disasterrestoration", "puremaintenance", "frenchdrain",
-        )
-    )
-    if is_doorway_slug and local_part in ("info", "hello", "contact", "quote", "quotes", "estimates", "team", "admin", "office", "service", "sales", "help"):
-        return False
+    site_root_slug = _root_domain(website_domain).split(".", 1)[0] if website_domain else ""
+    if is_doorway_slug_str(dom_slug) or is_doorway_slug_str(site_root_slug) or (email_domain in FREE_EMAIL_DOMAINS and is_doorway_slug_str(local_part)):
+        if email_domain not in FREE_EMAIL_DOMAINS:
+            return False
+        if local_part in ("info", "hello", "contact", "quote", "quotes", "estimates", "team", "admin", "office", "service", "sales", "help") or is_doorway_slug_str(site_root_slug) or is_doorway_slug_str(local_part):
+            return False
     if website_domain and email_domain not in FREE_EMAIL_DOMAINS:
         site_root = _root_domain(website_domain)
         mail_root = _root_domain(email_domain)
@@ -652,28 +707,35 @@ class LeadReplenisher:
         """Returns number of uncontacted, drafted leads available in the active campaign."""
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("""
-        SELECT COUNT(DISTINCT l.id) as cnt
-        FROM leads l
-        JOIN outreach o ON l.id = o.lead_id
-        WHERE l.campaign_id = ?
-          AND l.status IN ('discovered', 'ready_for_outreach')
-          AND o.sequence_step = 1 AND o.status = 'drafted'
-          AND l.email != '' AND l.email IS NOT NULL
-        """, (campaign_id,))
-        row = cursor.fetchone()
-        conn.close()
-        return row["cnt"] if row else 0
+    def get_uncontacted_lead_count(self, campaign_id: int = 7) -> int:
+        conn = get_connection()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT COUNT(DISTINCT l.id) as cnt
+            FROM leads l
+            JOIN outreach o ON l.id = o.lead_id
+            WHERE l.campaign_id = ?
+              AND l.status IN ('discovered', 'ready_for_outreach')
+              AND o.sequence_step = 1 AND o.status = 'drafted'
+              AND l.email != '' AND l.email IS NOT NULL
+            """, (campaign_id,))
+            row = cursor.fetchone()
+            return row["cnt"] if row else 0
+        finally:
+            conn.close()
 
     def get_existing_domains(self) -> set:
         """Returns set of all non-free domains already in DB (plus bounced custom domains) to prevent duplicates."""
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT website, email FROM leads")
-        rows = cursor.fetchall()
-        cursor.execute("SELECT email FROM suppression_list")
-        suppressed_rows = cursor.fetchall()
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT website, email FROM leads")
+            rows = cursor.fetchall()
+            cursor.execute("SELECT email FROM suppression_list")
+            suppressed_rows = cursor.fetchall()
+        finally:
+            conn.close()
 
         domains = set()
         for r in rows:
@@ -697,13 +759,71 @@ class LeadReplenisher:
 
     def _get_existing_emails(self) -> set:
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT LOWER(TRIM(email)) as em FROM leads WHERE email IS NOT NULL AND email != ''")
-        emails = {r["em"] for r in cursor.fetchall()}
-        cursor.execute("SELECT LOWER(TRIM(email)) as em FROM suppression_list")
-        emails |= {r["em"] for r in cursor.fetchall()}
-        conn.close()
-        return emails
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT LOWER(TRIM(email)) as em FROM leads WHERE email IS NOT NULL AND email != ''")
+            emails = {r["em"] for r in cursor.fetchall()}
+            cursor.execute("SELECT LOWER(TRIM(email)) as em FROM suppression_list")
+            emails |= {r["em"] for r in cursor.fetchall()}
+            return emails
+        finally:
+            conn.close()
+
+    async def recover_orphaned_discovered_leads(self, campaign_id: int = 7) -> int:
+        """Drafts Touch 1 for any valid discovered lead missing an initial outreach row so no lead sits stranded."""
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            camp = cur.execute("SELECT icp_description, offer_description FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+            camp_icp = (camp["icp_description"] or "").strip() if camp else ""
+            camp_offer = (camp["offer_description"] or "").strip() if camp else ""
+            orphans = cur.execute(
+                """
+                SELECT l.id, l.company_name, l.email, l.location, l.decision_maker, l.site_signal, l.website
+                FROM leads l
+                WHERE l.campaign_id = ?
+                  AND l.status IN ('discovered', 'ready_for_outreach')
+                  AND l.email IS NOT NULL AND TRIM(l.email) != ''
+                  AND NOT EXISTS (SELECT 1 FROM outreach o WHERE o.lead_id = l.id AND o.sequence_step = 1)
+                LIMIT 20
+                """,
+                (campaign_id,),
+            ).fetchall()
+            orphan_list = [dict(r) for r in orphans]
+        finally:
+            conn.close()
+
+        recovered = 0
+        if not orphan_list:
+            return 0
+        from core.clean_copywriter import generate_dynamic_touch1
+        for idx, l in enumerate(orphan_list):
+            em = (l.get("email") or "").strip().lower()
+            dom = _root_domain(l.get("website") or "")
+            if not is_clean_lead_email(em, website_domain=dom) or is_email_suppressed(em):
+                conn_u = get_connection()
+                try:
+                    conn_u.execute("UPDATE leads SET status = 'filtered_invalid' WHERE id = ?", (l["id"],))
+                    conn_u.commit()
+                finally:
+                    conn_u.close()
+                continue
+            co = (l.get("company_name") or "").replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "").strip()
+            city = (l.get("location") or "").split(",")[0].strip()
+            t1 = await generate_dynamic_touch1(
+                company_name=co or "your team",
+                city=city,
+                decision_maker=l.get("decision_maker") or "Owner",
+                lead_idx=idx,
+                offer=camp_offer or None,
+                icp=camp_icp or None,
+                pitch_angle=l.get("site_signal") or None,
+            )
+            if save_outreach(l["id"], channel="email", subject=t1["subject"], body=t1["body"], step=1, angle_tag=t1.get("angle_tag")):
+                recovered += 1
+        if recovered:
+            print(f"[LeadReplenisher] Recovered {recovered} orphaned discovered lead(s) with Touch 1 drafts.")
+        return recovered
 
     async def replenish_leads(self, campaign_id: int = 7, target_count: int = 15) -> Dict[str, Any]:
         """
@@ -786,7 +906,7 @@ class LeadReplenisher:
                         break
                     c_m, s_m = combined_metros[metro_idx % len(combined_metros)]
                     fl_m = f"{c_m}, {s_m}".strip(", ")
-                    p_m = (metro_idx // max(1, len(TARGET_METROS))) % 8
+                    p_m = (metro_idx // max(1, len(combined_metros))) % 14
                     metro_idx += 1
                     attempts += 1
                     metros_searched.append(fl_m)
@@ -830,6 +950,30 @@ class LeadReplenisher:
                         f'fire and water damage restoration {c_val} {s_val} contact',
                         f'independent emergency restoration company {c_val} {s_val}',
                     ],
+                    [
+                        f'burst pipe water cleanup {c_val} {s_val} contact',
+                        f'basement flood cleanup contractor {c_val} {s_val}',
+                    ],
+                    [
+                        f'sump pump failure water removal {c_val} {s_val}',
+                        f'crawl space encapsulation {c_val} {s_val} contact',
+                    ],
+                    [
+                        f'structural drying dehumidification company {c_val} {s_val}',
+                        f'family owned restoration contractor {c_val} {s_val}',
+                    ],
+                    [
+                        f'iicrc certified water damage {c_val} {s_val} contact',
+                        f'black mold removal specialist {c_val} {s_val}',
+                    ],
+                    [
+                        f'slab leak water extraction {c_val} {s_val} contact',
+                        f'emergency dry out service {c_val} {s_val}',
+                    ],
+                    [
+                        f'smoke fire flood restoration {c_val} {s_val} email',
+                        f'local disaster restoration company {c_val} {s_val}',
+                    ],
                 ]
                 return qsets[p_val % len(qsets)]
 
@@ -845,7 +989,7 @@ class LeadReplenisher:
                     search_entries.append((c_val, s_val, fl_val, q))
 
             search_batches = await asyncio.gather(
-                *[asyncio.wait_for(loop.run_in_executor(None, _ddg_search, q, 20), timeout=12.0) for _, _, _, q in search_entries],
+                *[asyncio.wait_for(loop.run_in_executor(None, _ddg_search, q, 30), timeout=12.0) for _, _, _, q in search_entries],
                 return_exceptions=True,
             )
 
@@ -863,36 +1007,14 @@ class LeadReplenisher:
                     href_lower = href.lower()
                     if 'bing.com/aclick' in href_lower or 'googleadservices.com' in href_lower:
                         continue
-                    if any(b in href_lower for b in BLOCKED_DOMAINS):
-                        continue
-
-                    parsed_href = urlparse(href)
-                    url_path = (parsed_href.path or "").lower()
-                    if any(p in url_path for p in [
-                        '/location/', '/locations/', '/lp-', '/lp/', '/landing/', '/city/',
-                        '/cities/', '/near-me/', '/service-area/', '/services/flooded-basement',
-                        '/burst-pipe', '/flooded-basement', '/burst-pipes',
-                        '/water-mitigation-', '/mold-remediation-', '/water-damage-restoration-',
-                    ]):
-                        continue
-                    if url_path.count('/') > 4:
-                        continue
-                    if '?' in href_lower and any(tok in href_lower for tok in ('city=', 'state=', 'zip=', 'find=')):
+                    if is_blocked_candidate_url(href):
                         continue
 
                     domain = href.replace('https://', '').replace('http://', '').split('/')[0].lower().removeprefix('www.')
-                    if not domain or domain.endswith(('.org', '.gov', '.edu', '.mil')) or domain in existing_domains or domain in seen_batch_domains:
+                    if not domain or domain in existing_domains or domain in seen_batch_domains:
                         continue
 
                     clean_dom_no_tld = domain.split('.')[0]
-                    if any(kw in clean_dom_no_tld for kw in [
-                        'restorelocal', 'repairnearme', 'plumbingnearme', 'plumbernearme',
-                        'expressplumber', '247plumber', 'plumbers911', 'firstcallplumbing',
-                        'waterdamagecall', 'waterdamagea', 'restorationpros',
-                        'rapidrestoration', 'puremaintenance', 'notyouraverage',
-                    ]):
-                        continue
-
                     clean_name = _clean_brand(title, clean_dom_no_tld)
                     if len(clean_name) < 3:
                         continue
@@ -907,14 +1029,17 @@ class LeadReplenisher:
                     seen_batch_domains.add(domain)
                     candidate_sites.append((href, domain, clean_name, city, state, full_loc, snippet_emails[0] if snippet_emails else ""))
 
-            # Crawl candidate websites concurrently (8 at a time) across the multi-metro batch
+            # Crawl candidate websites concurrently with per-site timeouts so 1 slow host never discards the batch
             crawl_sem = asyncio.Semaphore(8)
 
             async def _crawl_one(item):
                 href, domain, clean_name, c_m, s_m, fl_m, snip_em = item
                 async with crawl_sem:
                     try:
-                        info = await fetch_site_details(href, require_water_icp=is_water_damage)
+                        info = await asyncio.wait_for(
+                            fetch_site_details(href, require_water_icp=is_water_damage),
+                            timeout=11.0,
+                        )
                         if not info.get('email') and snip_em and not info.get('rejected_icp') and info.get('reachable'):
                             info['email'] = snip_em
                         return href, domain, clean_name, c_m, s_m, fl_m, info
@@ -923,13 +1048,7 @@ class LeadReplenisher:
 
             crawled_batch = []
             if candidate_sites:
-                try:
-                    crawled_batch = await asyncio.wait_for(
-                        asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:20]]),
-                        timeout=18.0,
-                    )
-                except asyncio.TimeoutError:
-                    crawled_batch = []
+                crawled_batch = await asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:24]])
 
             from core.hunter_engine import verify_email_sync
             pre_serp = []
@@ -953,7 +1072,7 @@ class LeadReplenisher:
 
             serp_verifications = await asyncio.gather(
                 *[
-                    loop.run_in_executor(None, verify_email_sync, entry[7], None, bool(entry[6].get('reachable')), False)
+                    loop.run_in_executor(None, verify_email_sync, entry[7], None, bool(entry[6].get('reachable')), False, entry[1])
                     for entry in pre_serp
                 ],
                 return_exceptions=True,
@@ -1074,7 +1193,7 @@ class LeadReplenisher:
             if hunt_loc:
                 try:
                     from scrapers.lead_discovery import search_osm_leads
-                    osm_city = hunt_loc.split()[0] if len(hunt_loc.split()) > 2 else hunt_loc
+                    osm_city = re.sub(r",?\s+[A-Z]{2}$", "", hunt_loc).strip()
                     hunter_coros.append(search_osm_leads(hunt_niche, osm_city, limit=6))
                 except Exception:
                     pass
@@ -1091,7 +1210,7 @@ class LeadReplenisher:
                 except asyncio.TimeoutError:
                     print("[LeadReplenisher] Multi-channel hunters wrapped cleanly at 16s.")
 
-            # Filter unseen candidates and crawl missing emails concurrently within 16s cap
+            # Filter unseen candidates and apply the same doorway/domain hygiene before crawling
             need_crawl = []
             ready_extra = []
             seen_extra_doms = set()
@@ -1100,7 +1219,7 @@ class LeadReplenisher:
                 dom = site_url.replace("https://", "").replace("http://", "").split("/")[0].lower().removeprefix("www.")
                 if dom and (dom in existing_domains or dom in seen_extra_doms):
                     continue
-                if any(b in site_url.lower() for b in BLOCKED_DOMAINS):
+                if site_url and is_blocked_candidate_url(site_url):
                     continue
                 if dom:
                     seen_extra_doms.add(dom)
@@ -1115,17 +1234,15 @@ class LeadReplenisher:
                     cand, dom, site_url = entry
                     async with extra_sem:
                         try:
-                            return cand, dom, await fetch_site_details(site_url, require_water_icp=is_water_damage)
+                            info = await asyncio.wait_for(
+                                fetch_site_details(site_url, require_water_icp=is_water_damage),
+                                timeout=11.0,
+                            )
+                            return cand, dom, info
                         except Exception:
                             return cand, dom, {}
-                try:
-                    crawled_extra = await asyncio.wait_for(
-                        asyncio.gather(*[_crawl_extra(e) for e in need_crawl[:10]]),
-                        timeout=16.0,
-                    )
-                    ready_extra.extend(crawled_extra)
-                except asyncio.TimeoutError:
-                    pass
+                crawled_extra = await asyncio.gather(*[_crawl_extra(e) for e in need_crawl[:12]])
+                ready_extra.extend(crawled_extra)
 
             loop = asyncio.get_running_loop()
             fallback_loc = metros_searched[0] if metros_searched else (hunt_loc or "United States")
@@ -1160,7 +1277,7 @@ class LeadReplenisher:
 
             extra_verifications = await asyncio.gather(
                 *[
-                    loop.run_in_executor(None, verify_email_sync, item[4], None, bool(item[2].get("reachable")), False)
+                    loop.run_in_executor(None, verify_email_sync, item[4], None, bool(item[2].get("reachable")), False, item[1])
                     for item in pre_extra
                 ],
                 return_exceptions=True,
@@ -1229,7 +1346,8 @@ class LeadReplenisher:
         }
 
     async def ensure_lead_buffer(self, campaign_id: int = 7, min_buffer: int = 20, batch_size: int = 20) -> Dict[str, Any]:
-        """Checks buffer and triggers replenishment if below target."""
+        """Recovers any orphaned discovered leads, checks buffer, and triggers replenishment if below target."""
+        await self.recover_orphaned_discovered_leads(campaign_id=campaign_id)
         current_cnt = self.get_uncontacted_lead_count(campaign_id)
         if current_cnt < min_buffer:
             needed = max(batch_size, min_buffer - current_cnt)

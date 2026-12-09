@@ -48,15 +48,22 @@ class SafeMailer:
 
         if account_id:
             candidate = account_pool.get_account_by_id(account_id)
-            if candidate and candidate.get("status") == "active":
-                return candidate["sent_today"] < candidate["effective_limit"]
-            # Assigned inbox is paused/removed: allow healthy pool fallback for follow-ups
+            if candidate:
+                c_stat = candidate.get("status")
+                if c_stat == "active":
+                    return candidate["sent_today"] < candidate["effective_limit"]
+                if c_stat == "warmup_only":
+                    # Preserve thread continuity: hold follow-up cleanly until assigned inbox finishes 24h rest
+                    return False
+            # Assigned inbox is auth_required/removed: allow healthy pool fallback for follow-ups
 
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) as count FROM email_accounts WHERE status = 'active'")
-        has_pool = cursor.fetchone()["count"] > 0
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) as count FROM email_accounts WHERE status = 'active'")
+            has_pool = cursor.fetchone()["count"] > 0
+        finally:
+            conn.close()
 
         if has_pool:
             summary = account_pool.get_pool_summary()
@@ -64,11 +71,13 @@ class SafeMailer:
         else:
             pt_start_utc = get_pacific_day_start_utc_str()
             conn = get_connection()
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) as count FROM outreach WHERE status = 'sent' AND sent_at >= ?", (pt_start_utc,))
-            row = cursor.fetchone()
-            sent_today = row["count"] if row else 0
-            conn.close()
+            try:
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) as count FROM outreach WHERE status = 'sent' AND sent_at >= ?", (pt_start_utc,))
+                row = cursor.fetchone()
+                sent_today = row["count"] if row else 0
+            finally:
+                conn.close()
             return sent_today < settings.DAILY_EMAIL_LIMIT
 
     def is_within_business_hours(self, location: str = "") -> Tuple[bool, str]:
@@ -100,6 +109,7 @@ class SafeMailer:
             return {"success": False, "held": True, "error": f"{to_email} is on permanent suppression list."}
 
         # Defense-in-depth: block sending if lead opted out/bounced, or if we already emailed them <3 mins ago
+        conn_g = None
         try:
             conn_g = get_connection()
             cur_g = conn_g.cursor()
@@ -108,7 +118,6 @@ class SafeMailer:
             if l_row:
                 blocked_statuses = ("unsubscribed", "bounced") if is_reply else ("unsubscribed", "bounced", "not_interested")
                 if l_row["status"] in blocked_statuses:
-                    conn_g.close()
                     print(f"[SafeMailer] 🛑 Blocked send to {to_email}: Lead status is '{l_row['status']}'.")
                     return {"success": False, "held": True, "error": f"Blocked: lead status is {l_row['status']}"}
                 cur_g.execute("""
@@ -118,12 +127,16 @@ class SafeMailer:
                     LIMIT 1
                 """, (l_row["id"],))
                 if cur_g.fetchone():
-                    conn_g.close()
                     print(f"[SafeMailer] ⏳ Rapid-fire lock: already emailed {to_email} <3 mins ago.")
                     return {"success": False, "held": True, "error": "Rapid-fire protection: emailed <3 mins ago."}
-            conn_g.close()
         except Exception:
             pass
+        finally:
+            if conn_g is not None:
+                try:
+                    conn_g.close()
+                except Exception:
+                    pass
 
         # Zero-Bounce Pre-Flight Mailbox Verification (protects Gmail sender reputation from hard bounces)
         if not is_reply:
@@ -147,17 +160,22 @@ class SafeMailer:
         account = None
         if preferred_account_id:
             candidate = account_pool.get_account_by_id(preferred_account_id)
-            if candidate and (
-                candidate.get("status") == "active"
-                or (is_reply and candidate.get("status") == "warmup_only")
-            ):
-                if is_reply or candidate["sent_today"] < candidate["effective_limit"]:
-                    account = candidate
-                else:
+            if candidate:
+                c_stat = candidate.get("status")
+                if c_stat == "active" or (is_reply and c_stat == "warmup_only"):
+                    if is_reply or candidate["sent_today"] < candidate["effective_limit"]:
+                        account = candidate
+                    else:
+                        return {
+                            "success": False,
+                            "held": True,
+                            "error": f"Assigned account {candidate['email']} reached daily limit ({candidate['effective_limit']}). Pacing preserved for tomorrow."
+                        }
+                elif c_stat == "warmup_only" and not is_reply:
                     return {
                         "success": False,
                         "held": True,
-                        "error": f"Assigned account {candidate['email']} reached daily limit ({candidate['effective_limit']}). Pacing preserved for tomorrow."
+                        "error": f"Assigned account {candidate['email']} is in 24h warmup rest; holding follow-up to preserve Gmail thread."
                     }
 
         if not account:
@@ -322,27 +340,25 @@ class SafeMailer:
 
                 if acc_id:
                     conn = get_connection()
-                    cursor = conn.cursor()
-                    cursor.execute("""
-                    UPDATE email_accounts 
-                    SET first_send_date = COALESCE(first_send_date, date('now')),
-                        last_sent_at = CURRENT_TIMESTAMP,
-                        last_error_message = CASE 
-                            WHEN last_error_message LIKE '%getaddrinfo%' 
-                              OR last_error_message LIKE '%timeout%' 
-                              OR last_error_message LIKE '%11001%' 
-                              OR last_error_message LIKE '%connection%' 
-                            THEN NULL 
-                            ELSE last_error_message 
-                        END,
-                        health_status = CASE 
-                            WHEN health_status IN ('active', 'degraded') THEN 'healthy' 
-                            ELSE health_status 
-                        END
-                    WHERE id = ?
-                    """, (acc_id,))
-                    conn.commit()
-                    conn.close()
+                    try:
+                        cursor = conn.cursor()
+                        cursor.execute("""
+                        UPDATE email_accounts 
+                        SET first_send_date = COALESCE(first_send_date, date('now')),
+                            last_sent_at = CURRENT_TIMESTAMP,
+                            last_error_message = CASE 
+                                WHEN last_error_message LIKE '%getaddrinfo%' 
+                                  OR last_error_message LIKE '%timeout%' 
+                                  OR last_error_message LIKE '%11001%' 
+                                  OR last_error_message LIKE '%connection%' 
+                                THEN NULL 
+                                ELSE last_error_message 
+                            END
+                        WHERE id = ?
+                        """, (acc_id,))
+                        conn.commit()
+                    finally:
+                        conn.close()
                     account_pool.invalidate_cache()
 
                 return {
@@ -398,6 +414,7 @@ class SafeMailer:
             }
 
         is_bounce = any(token in err_low for token in ["user unknown", "recipient address rejected", "mailbox unavailable", "no such user", "does not exist", "5.1.1", "550"])
+        is_auth_err = any(token in err_low for token in ["535", "authentication", "username and password not accepted", "invalid credentials", "application-specific password"])
         is_block = any(token in err_low for token in ["554", "535", "blocked", "denied", "spam detected", "suspicious activity", "blacklist"])
         
         if is_bounce:
@@ -407,18 +424,32 @@ class SafeMailer:
 
         if acc_id:
             conn = get_connection()
-            cursor = conn.cursor()
-            status_update = "degraded" if (is_bounce or is_block) else "healthy"
-            is_transient = any(token in err_low for token in ["11001", "getaddrinfo", "timed out", "timeout", "connection refused", "network unreachable"])
-            cursor.execute("""
-            UPDATE email_accounts 
-            SET last_error_at = CURRENT_TIMESTAMP, 
-                last_error_message = CASE WHEN ? = 1 THEN last_error_message ELSE ? END, 
-                health_status = CASE WHEN ? = 1 THEN health_status ELSE ? END
-            WHERE id = ?
-            """, (1 if is_transient else 0, err_msg, 1 if is_transient else 0, status_update, acc_id))
-            conn.commit()
-            conn.close()
+            try:
+                cursor = conn.cursor()
+                status_update = "degraded" if (is_bounce or is_block or is_auth_err) else "healthy"
+                is_transient = (not is_auth_err and not is_bounce) and any(
+                    token in err_low for token in ["11001", "getaddrinfo", "10051", "10054", "10060", "10061", "timed out", "timeout", "connection refused", "network unreachable"]
+                )
+                if is_auth_err:
+                    cursor.execute("""
+                    UPDATE email_accounts
+                    SET status = 'auth_required',
+                        health_status = 'degraded',
+                        last_error_at = CURRENT_TIMESTAMP,
+                        last_error_message = ?
+                    WHERE id = ?
+                    """, (f"SMTP auth failed: {err_msg[:220]}", acc_id))
+                else:
+                    cursor.execute("""
+                    UPDATE email_accounts 
+                    SET last_error_at = CASE WHEN ? = 1 THEN last_error_at ELSE CURRENT_TIMESTAMP END,
+                        last_error_message = CASE WHEN ? = 1 THEN last_error_message ELSE ? END, 
+                        health_status = CASE WHEN ? = 1 THEN health_status ELSE ? END
+                    WHERE id = ?
+                    """, (1 if is_transient else 0, 1 if is_transient else 0, err_msg, 1 if is_transient else 0, status_update, acc_id))
+                conn.commit()
+            finally:
+                conn.close()
             account_pool.invalidate_cache()
 
         return {

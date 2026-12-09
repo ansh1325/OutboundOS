@@ -40,24 +40,26 @@ class PeerWarmupEngine:
     MAX_WARMUP_PER_DAY = 6
 
     def get_warmup_eligible_accounts(self) -> List[Dict[str, Any]]:
-        """Finds all active and cooldown accounts in pool with warmup mode enabled (1=new 28d ramp, 2=old 10d ramp)."""
+        """Finds all cooldown warmup_only accounts plus active accounts with warmup enabled (1=new 28d ramp, 2=old 10d ramp)."""
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-        SELECT * FROM email_accounts 
-        WHERE status IN ('active', 'warmup_only') AND is_warmup_enabled IN (1, 2)
-        """)
-        accounts = [dict(r) for r in cursor.fetchall()]
-        conn.close()
-        return accounts
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT * FROM email_accounts 
+            WHERE status = 'warmup_only' OR (status = 'active' AND is_warmup_enabled IN (1, 2))
+            """)
+            return [dict(r) for r in cursor.fetchall()]
+        finally:
+            conn.close()
 
     def _get_all_active_accounts(self) -> List[Dict[str, Any]]:
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM email_accounts WHERE status IN ('active', 'warmup_only')")
-        accounts = [dict(r) for r in cursor.fetchall()]
-        conn.close()
-        return accounts
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM email_accounts WHERE status IN ('active', 'warmup_only')")
+            return [dict(r) for r in cursor.fetchall()]
+        finally:
+            conn.close()
 
     def _already_warmed_recently(self, account_id: int, hours: int = 18) -> bool:
         """Prevents duplicate initial P2P warmup sends within 18 hours across laptop restarts."""
@@ -280,7 +282,7 @@ class PeerWarmupEngine:
 
             await asyncio.get_running_loop().run_in_executor(None, _sync_warmup_send)
 
-            self._record_warmup_send(sender_acc["id"], subject, body, receiver_email)
+            self._record_warmup_send(sender_acc["id"], subject, body, receiver_email, message_id=msg["Message-ID"])
             print(f"[PeerWarmup] Sent peer email: {from_email} -> {receiver_email} ('{subject}')")
             return True
         except Exception as e:
@@ -292,7 +294,7 @@ class PeerWarmupEngine:
                     conn = get_connection()
                     try:
                         conn.execute(
-                            "UPDATE email_accounts SET last_error_at = CURRENT_TIMESTAMP, last_error_message = ?, health_status = 'degraded' WHERE id = ?",
+                            "UPDATE email_accounts SET status = 'auth_required', last_error_at = CURRENT_TIMESTAMP, last_error_message = ?, health_status = 'degraded' WHERE id = ?",
                             (f"Warmup SMTP auth error: {err_msg[:200]}", sender_acc["id"]),
                         )
                         conn.commit()
@@ -302,21 +304,23 @@ class PeerWarmupEngine:
                     pass
             return False
 
-    def _record_warmup_send(self, account_id: int, subject: str, body: str, to_email: str):
+    def _record_warmup_send(self, account_id: int, subject: str, body: str, to_email: str, message_id: Optional[str] = None):
         """Records warmup outreach record in SQLite."""
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-        INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, sent_at)
-        VALUES (NULL, ?, 'email', ?, ?, 0, 'sent', 1, CURRENT_TIMESTAMP)
-        """, (account_id, subject, body))
-        cursor.execute("""
-        UPDATE email_accounts 
-        SET first_send_date = COALESCE(first_send_date, date('now')) 
-        WHERE id = ?
-        """, (account_id,))
-        conn.commit()
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+            INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, sent_at)
+            VALUES (NULL, ?, 'email', ?, ?, 0, 'sent', 1, ?, CURRENT_TIMESTAMP)
+            """, (account_id, subject, body, message_id))
+            cursor.execute("""
+            UPDATE email_accounts 
+            SET first_send_date = COALESCE(first_send_date, date('now')) 
+            WHERE id = ?
+            """, (account_id,))
+            conn.commit()
+        finally:
+            conn.close()
 
     async def auto_respond_to_warmup(
         self,
@@ -466,20 +470,36 @@ class PeerWarmupEngine:
                 if discovered:
                     raw_candidates.extend(discovered)
 
-            # Check DB strictly on event-loop thread to avoid sqlite3 cross-thread errors
+            # Check DB strictly on event-loop thread; deduplicate by (receiver, peer/msgid) in the last 3 days instead of globally across months
             unreplied_items = []
             seen_keys = set()
             for item in raw_candidates:
-                key = (item["receiver_acc"]["id"], item["subject"].lower())
+                mid = (item.get("message_id") or "").strip().lower()
+                key = (item["receiver_acc"]["id"], item["sender_email"].lower(), mid or item["subject"].lower())
                 if key in seen_keys:
                     continue
-                cursor.execute(
-                    "SELECT id FROM outreach WHERE account_id = ? AND is_warmup = 1 AND lower(subject) = ? LIMIT 1",
-                    (item["receiver_acc"]["id"], f"re: {item['subject']}".lower()),
-                )
-                if not cursor.fetchone():
-                    seen_keys.add(key)
-                    unreplied_items.append(item)
+                if mid:
+                    cursor.execute(
+                        "SELECT id FROM processed_inbox_messages WHERE account_id = ? AND LOWER(TRIM(message_id)) = ? LIMIT 1",
+                        (item["receiver_acc"]["id"], mid),
+                    )
+                    if cursor.fetchone():
+                        # Already processed once; check if peer sweeper has NOT sent a reply in the last 48h on this subject
+                        cursor.execute(
+                            "SELECT id FROM outreach WHERE account_id = ? AND is_warmup = 1 AND lower(subject) = ? AND sent_at >= datetime('now', '-48 hours') LIMIT 1",
+                            (item["receiver_acc"]["id"], f"re: {item['subject']}".lower()),
+                        )
+                        if cursor.fetchone():
+                            continue
+                else:
+                    cursor.execute(
+                        "SELECT id FROM outreach WHERE account_id = ? AND is_warmup = 1 AND lower(subject) = ? AND sent_at >= datetime('now', '-48 hours') LIMIT 1",
+                        (item["receiver_acc"]["id"], f"re: {item['subject']}".lower()),
+                    )
+                    if cursor.fetchone():
+                        continue
+                seen_keys.add(key)
+                unreplied_items.append(item)
 
             # Dispatch replies to any unreplied threads
             for item in unreplied_items:

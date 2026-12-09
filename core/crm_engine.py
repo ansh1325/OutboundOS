@@ -337,8 +337,11 @@ class UnifiedCRMEngine:
             lead = dict(row)
 
             new_lead_status = st_def["default_status"]
-            cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (new_lead_status, lead_id))
-            if new_lead_status in ("won", "not_interested", "unsubscribed"):
+            if stage_id in ("won", "meeting_booked", "hot_deal_in_progress", "proposal_sent"):
+                cursor.execute("UPDATE leads SET status = ?, human_handoff = 1 WHERE id = ?", (new_lead_status, lead_id))
+            else:
+                cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (new_lead_status, lead_id))
+            if new_lead_status in ("won", "not_interested", "unsubscribed", "meeting_booked"):
                 cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
 
             dossier = _ensure_dossier_row(cursor, lead_id, lead.get("company_name") or "", lead.get("location") or "", lead.get("website") or "")
@@ -364,6 +367,22 @@ class UnifiedCRMEngine:
                 (stage_id, st_def["probability"], outcome, final_val, json.dumps(logs[-40:]), lead_id),
             )
             conn.commit()
+            if stage_id == "won":
+                try:
+                    from config import settings
+                    from service_delivery.provisioning_agent import ClientProvisioningAgent
+                    domain_base = (settings.PUBLIC_BASE_URL or "http://localhost:8000").rstrip("/")
+                    agent = ClientProvisioningAgent()
+                    agent.provision_client(
+                        company_name=lead.get("company_name") or "Partner Company",
+                        owner_name=lead.get("decision_maker") or "Owner",
+                        contractor_cell=lead.get("phone") or "",
+                        city=lead.get("location") or "USA",
+                        email=lead.get("email") or "",
+                        domain_base=domain_base,
+                    )
+                except Exception as prov_err:
+                    print(f"[CRM] Auto-provision notice on Won lead {lead_id}: {prov_err}")
             return {"lead_id": lead_id, "stage_id": stage_id, "lead_status": new_lead_status, "deal_value": final_val}
         finally:
             conn.close()
@@ -503,8 +522,12 @@ class UnifiedCRMEngine:
         campaign_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Apollo/Hunter bridge: verifies contact, saves into DB, and drafts custom Touch 1 immediately."""
+        from database import is_email_suppressed
+        clean_em = (email or "").strip().lower()
+        if is_email_suppressed(clean_em):
+            raise ValueError(f"Email {clean_em} is on permanent suppression list (unsubscribed or previously bounced)")
         from core.hunter_engine import verify_email
-        ver = await verify_email(email, website_domain=website)
+        ver = await verify_email(clean_em, website_domain=website)
         if not ver.get("mx_valid") or ver.get("status") == "invalid":
             raise ValueError(f"Email failed pre-flight verification ({', '.join(ver.get('signals') or ['Invalid MX/mailbox'])})")
 

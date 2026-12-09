@@ -1,3 +1,4 @@
+import json
 import os
 import asyncio
 from pathlib import Path
@@ -59,6 +60,7 @@ class TestAnglesRequest(BaseModel):
 class HandleReplyRequest(BaseModel):
     lead_id: int
     reply_text: str
+    dry_run: bool = False
 
 class SendEmailRequest(BaseModel):
     lead_id: int
@@ -434,7 +436,7 @@ async def send_email(req: SendEmailRequest):
 
 @app.post("/api/handle-reply")
 async def handle_reply(req: HandleReplyRequest):
-    res = await reply_agent.analyze_and_respond(req.lead_id, req.reply_text)
+    res = await reply_agent.analyze_and_respond(req.lead_id, req.reply_text, dry_run=req.dry_run)
     if isinstance(res, dict) and res.get("status") == "lead not found":
         raise HTTPException(status_code=404, detail="Lead not found")
     return {"success": True, "data": res}
@@ -683,13 +685,13 @@ async def get_lead_sequence(lead_id: int):
             t1_subj = (existing_outreach.get(1) or {}).get("subject") or f"quick question {company.lower()[:18]}"
             subj = f"Re: {t1_subj}" if not t1_subj.lower().startswith("re:") else t1_subj
             if step_num == 2:
-                bdy = f"Hey {company} team,\n\nQuick follow-up — most emergency callers hang up rather than waiting on hold or voicemail. Our missed-call text service replies within seconds so they send their property address and a damage photo before calling another crew.\n\nWant me to send a quick custom demo tailored specifically for {company}?"
+                bdy = f"Hey {company} team,\n\nMost emergency callers hang up rather than waiting on hold or voicemail. When a ring isn't answered, an automatic text off your existing line captures the address and a damage photo before they dial another crew.\n\nHow do you catch missed after-hours calls today?"
             elif step_num == 3:
-                bdy = f"Hey {company} team,\n\nEverything runs done-for-you around your existing office line—no number changes for callers, zero new apps for crews, and backed by a full 30-day money-back guarantee.\n\nWant to see a custom demo tailored for {company}, or already airtight?"
+                bdy = f"Hey {company} team,\n\nEverything wraps around your existing office line with zero new phone numbers or field apps. Instead of guessing, we can jump on a quick 10-minute call and send a live test text straight to your cell.\n\nOpen to a quick look later this week?"
             elif step_num == 4:
-                bdy = f"Hey {company} team,\n\nHappy to record and send a short demo video tailored specifically for {company} showing the homeowner text and photo alert flow firsthand—plus every launch starts month-to-month with a 30-day money-back guarantee.\n\nFair to drop that custom demo here?"
+                bdy = f"Hey {company} team,\n\nShould I keep missed-call coverage on my radar for {company}, or is every after-hours call already answered live right now?"
             else:
-                bdy = f"Closing the loop here for {company}. If capturing missed after-hours emergency calls ever moves up your priority list, feel free to reply anytime."
+                bdy = f"Closing my notes here for {company} so I don't crowd your inbox. If catching missed emergency calls after hours ever moves up your list later, feel free to reply anytime."
 
             steps.append({
                 "step": step_num,
@@ -804,7 +806,7 @@ async def stripe_auto_onboard(request: Request):
             contractor_cell=contractor_cell,
             city=city,
             email=email,
-            domain_base=getattr(settings, "PUBLIC_BASE_URL", "http://localhost:8050"),
+            domain_base=(getattr(settings, "PUBLIC_BASE_URL", "http://localhost:8000") or "http://localhost:8000").rstrip("/"),
         )
     except ImportError:
         prov = {
@@ -814,36 +816,136 @@ async def stripe_auto_onboard(request: Request):
                 "city": city,
                 "email": email,
                 "status": "active",
-                "live_intake_url": f"{getattr(settings, 'PUBLIC_BASE_URL', 'http://localhost:8050')}/intake",
+                "live_intake_url": f"{(getattr(settings, 'PUBLIC_BASE_URL', 'http://localhost:8000') or 'http://localhost:8000').rstrip('/')}/intake",
             }
         }
 
-    if email:
+    if email or company_name:
         conn = get_connection()
         try:
             cur = conn.cursor()
-            cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (email,))
-            row = cur.fetchone()
+            row = None
+            if email:
+                row = cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (email,)).fetchone()
+            if not row and company_name and company_name.lower() != "partner":
+                row = cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(company_name)) = LOWER(TRIM(?)) LIMIT 1", (company_name,)).fetchone()
             if row:
                 lid = row["id"]
-                cur.execute("UPDATE leads SET status = 'won' WHERE id = ?", (lid,))
+                cur.execute("UPDATE leads SET status = 'won', human_handoff = 1 WHERE id = ?", (lid,))
                 cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lid,))
-                cur.execute("UPDATE dossiers SET deal_outcome = 'won', deal_value = ? WHERE lead_id = ?", (deal_value, lid))
+                cur.execute(
+                    "UPDATE dossiers SET deal_outcome = 'won', deal_value = ? WHERE lead_id = ?",
+                    (deal_value, lid),
+                )
             conn.commit()
         finally:
             conn.close()
 
     try:
+        import html as _html
         from core.notifier import notifier
         await notifier.send_telegram_alert(
             f"💰 <b>DEAL WON & AUTO-ONBOARDED!</b>\n\n"
-            f"🏢 <b>{company_name}</b> ({city})\n"
-            f"📧 {email or 'N/A'} | Value: <b>${deal_value:,.2f}</b>\n"
-            f"🔗 Live Intake URL: <code>{prov['client']['live_intake_url']}</code>"
+            f"🏢 <b>{_html.escape(company_name)}</b> ({_html.escape(city)})\n"
+            f"📧 {_html.escape(email or 'N/A')} | Value: <b>${deal_value:,.2f}</b>\n"
+            f"🔗 Live Intake URL: <code>{_html.escape(str(prov['client']['live_intake_url']))}</code>"
         )
     except Exception:
         pass
     return {"success": True, "provisioned": prov["client"], "deal_value": deal_value}
+
+
+@app.post("/api/webhooks/calendly")
+async def calendly_webhook(request: Request):
+    """Receives Calendly v2 booking events, promotes lead to meeting_booked, locks handoff, and alerts Ansh."""
+    import hashlib, hmac, html as _html
+    raw_body = await request.body()
+    try:
+        payload = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    expected_secret = (os.getenv("CALENDLY_WEBHOOK_SECRET", "") or "").strip()
+    if expected_secret:
+        direct_sec = request.headers.get("x-webhook-secret", "")
+        sig_hdr = request.headers.get("calendly-webhook-signature", "")
+        ok = False
+        if direct_sec and hmac.compare_digest(direct_sec, expected_secret):
+            ok = True
+        elif sig_hdr:
+            parts = dict(item.split("=", 1) for item in sig_hdr.split(",") if "=" in item)
+            ts, v1 = parts.get("t", ""), parts.get("v1", "")
+            if ts and v1:
+                signed = f"{ts}.".encode("utf-8") + raw_body
+                exp = hmac.new(expected_secret.encode("utf-8"), signed, hashlib.sha256).hexdigest()
+                ok = hmac.compare_digest(exp, v1)
+        if not ok:
+            raise HTTPException(status_code=403, detail="Invalid Calendly webhook signature")
+
+    event_name = (payload.get("event") or "invitee.created").lower()
+    if "canceled" in event_name:
+        return {"success": True, "ignored": event_name}
+
+    node = payload.get("payload") or payload
+    invitee_email = (node.get("email") or payload.get("email") or "").strip().lower()
+    invitee_name = (node.get("name") or payload.get("name") or "").strip()
+    ev_obj = node.get("scheduled_event") or {}
+    start_time = (ev_obj.get("start_time") or payload.get("start_time") or "").strip()
+
+    matched_lead = None
+    if invitee_email or invitee_name:
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            if invitee_email:
+                r = cur.execute("SELECT * FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (invitee_email,)).fetchone()
+                if r:
+                    matched_lead = dict(r)
+                else:
+                    pm_r = cur.execute(
+                        """
+                        SELECT l.* FROM processed_inbox_messages pm
+                        JOIN outreach o ON LOWER(TRIM(o.message_id)) = LOWER(TRIM(pm.message_id))
+                        JOIN leads l ON l.id = o.lead_id
+                        WHERE LOWER(TRIM(pm.sender_email)) = ?
+                        ORDER BY l.id DESC LIMIT 1
+                        """,
+                        (invitee_email,),
+                    ).fetchone()
+                    if pm_r:
+                        matched_lead = dict(pm_r)
+            if not matched_lead and invitee_name:
+                r = cur.execute("SELECT * FROM leads WHERE LOWER(TRIM(company_name)) LIKE ? LIMIT 1", (f"%{invitee_name.lower()}%",)).fetchone()
+                if r:
+                    matched_lead = dict(r)
+
+            if matched_lead:
+                lid = matched_lead["id"]
+                cur.execute("UPDATE leads SET status = 'meeting_booked', human_handoff = 1 WHERE id = ?", (lid,))
+                cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lid,))
+                cur.execute(
+                    """
+                    INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, reply_snippet, action_taken, sent_at)
+                    VALUES (?, ?, 'email', 'Calendly Meeting Booked', '', 99, 'replied', 0, ?, 'CALENDLY_BOOKED', CURRENT_TIMESTAMP)
+                    """,
+                    (lid, matched_lead.get("assigned_account_id"), f"Calendly booked by {invitee_name or invitee_email} ({start_time or 'scheduled'})"),
+                )
+                conn.commit()
+        finally:
+            conn.close()
+
+    try:
+        from core.notifier import notifier
+        co_disp = matched_lead.get("company_name") if matched_lead else (invitee_name or "Prospect")
+        await notifier.send_telegram_alert(
+            f"📅 <b>CALENDLY MEETING BOOKED — {_html.escape(str(co_disp))}</b>\n\n"
+            f"👤 {_html.escape(invitee_name or 'Invitee')} (<code>{_html.escape(invitee_email or 'unknown')}</code>)\n"
+            f"🕒 Start: {_html.escape(start_time or 'See Calendly calendar')}\n"
+            f"🛑 Automation halted & handed over cleanly."
+        )
+    except Exception:
+        pass
+    return {"success": True, "matched_lead_id": matched_lead["id"] if matched_lead else None}
 
 
 @app.get("/activate/{slug}", response_class=HTMLResponse)
@@ -933,6 +1035,9 @@ async def submit_activation_page(
     )
     prov_slug = prov["client"].get("slug") or clean_slug
 
+    stripe_link = (getattr(settings, "STRIPE_PAYMENT_LINK", "") or "").strip()
+    target_status = "hot_deal_in_progress" if stripe_link else "won"
+
     if em_clean:
         conn = get_connection()
         try:
@@ -940,9 +1045,10 @@ async def submit_activation_page(
             row = cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (em_clean,)).fetchone()
             if row:
                 lid = row["id"]
-                cur.execute("UPDATE leads SET status = 'won' WHERE id = ?", (lid,))
+                cur.execute("UPDATE leads SET status = ?, human_handoff = 1 WHERE id = ?", (target_status, lid))
                 cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lid,))
-                cur.execute("UPDATE dossiers SET deal_outcome = 'won', deal_value = 596.0 WHERE lead_id = ?", (lid,))
+                if not stripe_link:
+                    cur.execute("UPDATE dossiers SET deal_outcome = 'won', deal_value = 596.0 WHERE lead_id = ?", (lid,))
             conn.commit()
         finally:
             conn.close()
@@ -959,13 +1065,14 @@ async def submit_activation_page(
     except Exception:
         pass
 
-    stripe_link = (getattr(settings, "STRIPE_PAYMENT_LINK", "") or "").strip()
     if stripe_link:
         from fastapi.responses import RedirectResponse
         return RedirectResponse(url=stripe_link, status_code=303)
 
     safe_co = _html.escape(co_clean)
-    safe_url = _html.escape(prov["client"]["live_intake_url"])
+    raw_url = str(prov["client"]["live_intake_url"] or "")
+    is_pub = raw_url.startswith("http") and "localhost" not in raw_url.lower() and "127.0.0.1" not in raw_url
+    portal_line = f'<div class="text-[11px] text-slate-500 font-mono">Portal URL: {_html.escape(raw_url)}</div>' if is_pub else '<div class="text-[11px] text-slate-400">Your dedicated portal link will be emailed once DNS provisioning completes.</div>'
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>Onboarding Reserved — {safe_co}</title><script src="https://cdn.tailwindcss.com"></script></head>
@@ -975,7 +1082,7 @@ async def submit_activation_page(
     <h1 class="text-2xl font-extrabold text-white">You're Reserved, {safe_co}!</h1>
     <p class="text-xs text-slate-300">Your custom emergency photo-intake portal is provisioned and Ansh has been notified right now to finish call-forwarding setup (~48h go-live, 30-day money-back guarantee).</p>
     <a href="/intake/{_html.escape(prov_slug)}" class="inline-block px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold">Preview Your Live Homeowner Intake Page →</a>
-    <div class="text-[11px] text-slate-500 font-mono">Portal URL: {safe_url}</div>
+    {portal_line}
   </div>
 </body></html>"""
 
@@ -995,16 +1102,34 @@ async def optimize_campaign(campaign_id: int):
 @app.post("/api/update-lead-status")
 async def update_status(req: UpdateStatusRequest):
     update_lead_status(req.lead_id, req.status)
-    if req.status in ("won", "lost"):
-        conn = get_connection()
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        if req.status in ("meeting_booked", "call_booked", "hot_deal_in_progress", "won"):
+            cursor.execute("UPDATE leads SET human_handoff = 1 WHERE id = ?", (req.lead_id,))
+        if req.status in ("won", "meeting_booked", "not_interested", "unsubscribed"):
+            cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (req.lead_id,))
+        lead_row = cursor.execute("SELECT * FROM leads WHERE id = ? LIMIT 1", (req.lead_id,)).fetchone()
+        if req.status in ("won", "lost"):
+            cursor.execute("UPDATE dossiers SET deal_outcome = ?, deal_value = ? WHERE lead_id = ?", (req.status, req.deal_value, req.lead_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+    if req.status == "won" and lead_row:
         try:
-            cursor = conn.cursor()
-            cursor.execute("""
-            UPDATE dossiers SET deal_outcome = ?, deal_value = ? WHERE lead_id = ?
-            """, (req.status, req.deal_value, req.lead_id))
-            conn.commit()
-        finally:
-            conn.close()
+            from service_delivery.provisioning_agent import ClientProvisioningAgent
+            domain_base = (getattr(settings, "PUBLIC_BASE_URL", "http://localhost:8000") or "http://localhost:8000").rstrip("/")
+            ClientProvisioningAgent().provision_client(
+                company_name=lead_row["company_name"] or "Partner Company",
+                owner_name=lead_row["decision_maker"] or "Owner",
+                contractor_cell=lead_row["phone"] or "",
+                city=lead_row["location"] or "USA",
+                email=lead_row["email"] or "",
+                domain_base=domain_base,
+            )
+        except Exception:
+            pass
     return {"success": True}
 
 @app.post("/api/imap/poll")

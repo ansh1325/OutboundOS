@@ -229,15 +229,23 @@ def score_email_confidence(
         signals.append("Domain accepts catch-all addresses")
         return min(72, score), "risky_catch_all", signals
 
-    # Port 25 blocked or unprobed fallback: reject weak generic prefixes on no-SPF / self-hosted / forwarding MX
+    # Port 25 blocked or unprobed fallback: reject weak generic prefixes and never mark unprobed role/freemail as 90+ verified
     if is_generic and smtp_state != "smtp_verified":
         if not domain_dns.get("has_spf") or domain_dns.get("self_hosted_mx") or domain_dns.get("forwarding_mx"):
             signals.append("High bounce risk: generic role address without SPF or hosted mail provider")
             return 38, "risky_unverified", signals
+        if domain_dns.get("provider") in ("GoDaddy", "Custom SMTP", "Hostinger / Namecheap") and not domain_dns.get("has_dmarc"):
+            signals.append("Unprobed role address on shared/custom MX without DMARC")
+            return 58, "risky_unverified", signals
 
     if on_site:
-        score = 78 + (8 if domain_dns.get("has_spf") else 0) + (5 if domain_dns.get("has_dmarc") else 0) + (3 if not is_generic else 0)
-        status = "verified" if score >= 85 else "likely_valid"
+        score = 76 + (8 if domain_dns.get("has_spf") else 0) + (5 if domain_dns.get("has_dmarc") else 0) + (3 if not is_generic else 0)
+        if smtp_state != "smtp_verified" and is_generic:
+            # Without Port-25 RCPT verification, role addresses are likely_valid at best, never smtp-verified
+            score = min(82, score)
+            status = "likely_valid"
+        else:
+            status = "verified" if score >= 85 else "likely_valid"
         return min(95, score), status, signals
 
     if matches_pattern:

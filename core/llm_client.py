@@ -91,6 +91,8 @@ class LLMClient:
             if not key:
                 continue
             try:
+                if name in ("groq", "glm", "openrouter", "openai"):
+                    return await caller(prompt, system_prompt, json_mode=json_mode)
                 return await caller(prompt, system_prompt)
             except Exception as e:
                 print(f"[LLM] {name} call failed: {e}, falling back...")
@@ -114,7 +116,7 @@ class LLMClient:
         # Built-in Fail-Closed Offline Mock
         return await self._call_heuristic_mock(prompt, system_prompt)
 
-    async def _call_zhipu_glm(self, prompt: str, system_prompt: str) -> str:
+    async def _call_zhipu_glm(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
         """Calls Zhipu AI GLM-4-Flash (Free, frontier reasoning model)."""
         url = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
         headers = {
@@ -129,6 +131,8 @@ class LLMClient:
             ],
             "temperature": 0.4
         }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
@@ -136,14 +140,16 @@ class LLMClient:
                 return data["choices"][0]["message"]["content"]
             raise Exception(f"GLM API Error {resp.status_code}: {resp.text}")
 
-    async def _call_groq(self, prompt: str, system_prompt: str) -> str:
+    async def _call_groq(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
         import asyncio as _asyncio
+        import re as _re
         url = "https://api.groq.com/openai/v1/chat/completions"
         headers = {"Authorization": f"Bearer {self.groq_key}"}
         candidate_models = []
         for m in (
             self.groq_model,
             "openai/gpt-oss-20b",
+            "llama-3.3-70b-versatile",
             "qwen/qwen3.8-27b",
         ):
             if m and m not in candidate_models:
@@ -171,9 +177,14 @@ class LLMClient:
                                 {"role": "user", "content": prompt}
                             ],
                             "temperature": 0.4,
-                            "max_tokens": 700,
+                            "max_tokens": 1000,
                         }
+                        if json_mode:
+                            payload["response_format"] = {"type": "json_object"}
                         resp = await client.post(url, headers=headers, json=payload)
+                        if resp.status_code == 400 and json_mode and "response_format" in resp.text.lower():
+                            payload.pop("response_format", None)
+                            resp = await client.post(url, headers=headers, json=payload)
                         if resp.status_code == 200:
                             return resp.json()["choices"][0]["message"]["content"]
                         last_err = f"Groq API error {resp.status_code} ({model_name}): {resp.text[:220]}"
@@ -184,7 +195,16 @@ class LLMClient:
                             except ValueError:
                                 ra = 2.0
                             if "tokens per day" in body_low or "tpd" in body_low:
-                                _GROQ_TPD_EXHAUSTED_UNTIL[model_name] = time.monotonic() + min(max(ra, 45.0), 180.0)
+                                m_reset = _re.search(r"try\s+again\s+in\s+(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", body_low)
+                                wait_tpd = ra
+                                if m_reset:
+                                    hrs = float(m_reset.group(1) or 0)
+                                    mins = float(m_reset.group(2) or 0)
+                                    secs = float(m_reset.group(3) or 0)
+                                    parsed_s = hrs * 3600.0 + mins * 60.0 + secs
+                                    if parsed_s > 0:
+                                        wait_tpd = max(wait_tpd, parsed_s)
+                                _GROQ_TPD_EXHAUSTED_UNTIL[model_name] = time.monotonic() + min(max(wait_tpd, 300.0), 3600.0)
                                 continue
                             saw_rpm_limit = True
                             best_wait = max(best_wait, min(max(ra, 1.5), 12.0))
@@ -196,7 +216,7 @@ class LLMClient:
                     await _asyncio.sleep(best_wait)
         raise Exception(last_err or "Groq API failed across all models")
 
-    async def _call_openrouter(self, prompt: str, system_prompt: str) -> str:
+    async def _call_openrouter(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
         url = "https://openrouter.ai/api/v1/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.openrouter_key}",
@@ -210,6 +230,8 @@ class LLMClient:
                 {"role": "user", "content": prompt}
             ]
         }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
@@ -230,7 +252,7 @@ class LLMClient:
                 return data["candidates"][0]["content"]["parts"][0]["text"]
             raise Exception(f"Gemini API error {resp.status_code}: {resp.text}")
 
-    async def _call_openai(self, prompt: str, system_prompt: str) -> str:
+    async def _call_openai(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
         url = "https://api.openai.com/v1/chat/completions"
         headers = {"Authorization": f"Bearer {self.openai_key}", "Content-Type": "application/json"}
         payload = {
@@ -241,6 +263,8 @@ class LLMClient:
             ],
             "temperature": 0.4,
         }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:

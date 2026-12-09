@@ -439,6 +439,9 @@ def add_email_account(email: str, smtp_user: str, smtp_pass: str, smtp_host: str
             is_warmup_enabled = excluded.is_warmup_enabled,
             status = 'active',
             health_status = 'healthy',
+            cooldown_until = NULL,
+            last_error_at = NULL,
+            health_reset_at = CURRENT_TIMESTAMP,
             last_error_message = NULL
         """, (clean_email, name, smtp_host, smtp_port, smtp_user.strip(), smtp_pass, daily_limit, is_warmup))
         cursor.execute("SELECT id FROM email_accounts WHERE LOWER(email) = ?", (clean_email,))
@@ -488,74 +491,76 @@ def _normalize_website_host(url: str) -> str:
 
 def save_lead(campaign_id: int, lead_data: dict) -> int:
     conn = get_connection()
-    cursor = conn.cursor()
-    lead_email = (lead_data.get("email") or "").strip().lower()
-    website = (lead_data.get("website") or "").strip()
-    website_host = _normalize_website_host(website)
-    company_name = (lead_data.get("company_name") or "").strip()
+    try:
+        cursor = conn.cursor()
+        lead_email = (lead_data.get("email") or "").strip().lower()
+        website = (lead_data.get("website") or "").strip()
+        website_host = _normalize_website_host(website)
+        company_name = (lead_data.get("company_name") or "").strip()
 
-    existing_id = None
-    if lead_email:
-        cursor.execute(
-            "SELECT id FROM leads WHERE campaign_id = ? AND LOWER(TRIM(COALESCE(email, ''))) = ? LIMIT 1",
-            (campaign_id, lead_email),
-        )
-        row = cursor.fetchone()
-        if row:
-            existing_id = row["id"]
+        existing_id = None
+        if lead_email:
+            cursor.execute(
+                "SELECT id FROM leads WHERE campaign_id = ? AND LOWER(TRIM(COALESCE(email, ''))) = ? LIMIT 1",
+                (campaign_id, lead_email),
+            )
+            row = cursor.fetchone()
+            if row:
+                existing_id = row["id"]
 
-    if existing_id is None and website_host:
-        cursor.execute(
-            "SELECT id, website FROM leads WHERE campaign_id = ? AND website IS NOT NULL AND website != ''",
-            (campaign_id,),
-        )
-        for cand in cursor.fetchall():
-            if _normalize_website_host(cand["website"]) == website_host:
-                existing_id = cand["id"]
-                break
+        if existing_id is None and website_host:
+            cursor.execute(
+                "SELECT id, website FROM leads WHERE campaign_id = ? AND website IS NOT NULL AND website != ''",
+                (campaign_id,),
+            )
+            for cand in cursor.fetchall():
+                if _normalize_website_host(cand["website"]) == website_host:
+                    existing_id = cand["id"]
+                    break
 
-    if existing_id is None and company_name:
-        cursor.execute(
-            "SELECT id, email, website FROM leads WHERE campaign_id = ? AND LOWER(TRIM(company_name)) = LOWER(?) LIMIT 1",
-            (campaign_id, company_name),
-        )
-        row = cursor.fetchone()
-        if row and (not lead_email and not website_host or (not row["email"] and not row["website"])):
-            existing_id = row["id"]
+        if existing_id is None and company_name:
+            cursor.execute(
+                "SELECT id, email, website FROM leads WHERE campaign_id = ? AND LOWER(TRIM(company_name)) = LOWER(?) LIMIT 1",
+                (campaign_id, company_name),
+            )
+            row = cursor.fetchone()
+            if row and (not lead_email and not website_host or (not row["email"] and not row["website"])):
+                existing_id = row["id"]
 
-    if existing_id is not None:
-        lead_id = existing_id
-    else:
-        cursor.execute("""
-        INSERT INTO leads (
-            campaign_id, company_name, website, email, phone, location, rating, review_count,
-            social_profiles, lead_score, decision_maker, mx_valid, site_signal,
-            email_confidence, email_verification_status, domain_pattern
-        )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            campaign_id,
-            company_name or "Unknown",
-            website,
-            lead_email or lead_data.get("email", ""),
-            lead_data.get("phone", ""),
-            lead_data.get("location", ""),
-            lead_data.get("rating", 0.0),
-            lead_data.get("review_count", 0),
-            json.dumps(lead_data.get("social_profiles", {})),
-            lead_data.get("lead_score", 0),
-            lead_data.get("decision_maker", ""),
-            1 if lead_data.get("mx_valid", True) else 0,
-            (lead_data.get("site_signal") or lead_data.get("pitch_angle") or "")[:300],
-            int(lead_data.get("email_confidence") or 0),
-            str(lead_data.get("email_verification_status") or ""),
-            str(lead_data.get("domain_pattern") or ""),
-        ))
-        lead_id = cursor.lastrowid
+        if existing_id is not None:
+            lead_id = existing_id
+        else:
+            cursor.execute("""
+            INSERT INTO leads (
+                campaign_id, company_name, website, email, phone, location, rating, review_count,
+                social_profiles, lead_score, decision_maker, mx_valid, site_signal,
+                email_confidence, email_verification_status, domain_pattern
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                campaign_id,
+                company_name or "Unknown",
+                website,
+                lead_email or lead_data.get("email", ""),
+                lead_data.get("phone", ""),
+                lead_data.get("location", ""),
+                lead_data.get("rating", 0.0),
+                lead_data.get("review_count", 0),
+                json.dumps(lead_data.get("social_profiles", {})),
+                lead_data.get("lead_score", 0),
+                lead_data.get("decision_maker", ""),
+                1 if lead_data.get("mx_valid", True) else 0,
+                (lead_data.get("site_signal") or lead_data.get("pitch_angle") or "")[:300],
+                int(lead_data.get("email_confidence") or 0),
+                str(lead_data.get("email_verification_status") or ""),
+                str(lead_data.get("domain_pattern") or ""),
+            ))
+            lead_id = cursor.lastrowid
 
-    conn.commit()
-    conn.close()
-    return lead_id
+        conn.commit()
+        return lead_id
+    finally:
+        conn.close()
 
 def update_lead_status(lead_id: int, status: str, lead_score: Optional[int] = None, score_breakdown: Optional[dict] = None):
     conn = get_connection()
@@ -731,11 +736,13 @@ def is_email_suppressed(email: str) -> bool:
     if not email:
         return True
     conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id FROM suppression_list WHERE LOWER(email) = LOWER(?)", (email.strip(),))
-    row = cursor.fetchone()
-    conn.close()
-    return bool(row)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM suppression_list WHERE LOWER(email) = LOWER(?)", (email.strip(),))
+        row = cursor.fetchone()
+        return bool(row)
+    finally:
+        conn.close()
 
 def add_to_suppression_list(email: str, reason: str = "unsubscribe", conn=None):
     """Adds an email to the permanent suppression list and blocks future outreach."""
@@ -745,14 +752,17 @@ def add_to_suppression_list(email: str, reason: str = "unsubscribe", conn=None):
     if conn is None:
         conn = get_connection()
         close_conn = True
-    cursor = conn.cursor()
-    cursor.execute("""
-    INSERT OR IGNORE INTO suppression_list (email, reason) 
-    VALUES (LOWER(?), ?)
-    """, (email.strip(), reason))
-    if close_conn:
-        conn.commit()
-        conn.close()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+        INSERT OR IGNORE INTO suppression_list (email, reason) 
+        VALUES (LOWER(?), ?)
+        """, (email.strip(), reason))
+        if close_conn:
+            conn.commit()
+    finally:
+        if close_conn:
+            conn.close()
 
 def get_kill_switch_status() -> bool:
     """Returns True if the Emergency Kill Switch is ACTIVE (all sending halted)."""

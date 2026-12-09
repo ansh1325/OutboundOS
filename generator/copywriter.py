@@ -16,7 +16,9 @@ async def generate_outreach_sequence(
     - SMS: Punchy conversational hook
     - LinkedIn: Direct peer observation
     """
-    public_url = f"{settings.PUBLIC_BASE_URL}/audit/{funnel_slug}"
+    raw_base = (getattr(settings, "PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
+    is_public_base = bool(raw_base and raw_base.startswith("http") and "localhost" not in raw_base.lower() and "127.0.0.1" not in raw_base)
+    public_url = f"{raw_base}/audit/{funnel_slug}" if is_public_base else "(private walkthrough on request)"
     pain_points = audit_data.get("identified_pain_points", [])
     primary_pain = pain_points[0] if pain_points else "friction in mobile intake"
     load_time = audit_data.get("load_seconds")

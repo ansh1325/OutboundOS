@@ -225,7 +225,10 @@ def get_llm_config_status() -> Dict[str, Any]:
 
 def save_llm_config(provider: str, api_key: str = "", cal_link: Optional[str] = None, anymailfinder_api_key: Optional[str] = None) -> Dict[str, Any]:
     """Saves API key & provider to .env and hot-reloads settings + llm singleton immediately."""
-    prov = (provider or "auto").strip().lower()
+    def _clean_env_val(raw_val: str) -> str:
+        return (raw_val or "").replace("\r", "").replace("\n", "").strip()
+
+    prov = _clean_env_val(provider or "auto").lower()
     env_path = BASE_DIR / ".env"
     example_path = BASE_DIR / ".env.example"
 
@@ -237,13 +240,13 @@ def save_llm_config(provider: str, api_key: str = "", cal_link: Optional[str] = 
     lines = env_path.read_text(encoding="utf-8").splitlines()
     updates: Dict[str, str] = {"DEFAULT_LLM_PROVIDER": prov}
 
-    clean_key = (api_key or "").strip()
+    clean_key = _clean_env_val(api_key or "")
     if prov in ENV_KEY_MAP and clean_key:
         updates[ENV_KEY_MAP[prov]] = clean_key
-    if cal_link and cal_link.strip():
-        updates["CALCOM_LINK"] = cal_link.strip()
-    if anymailfinder_api_key and anymailfinder_api_key.strip():
-        updates["ANYMAILFINDER_API_KEY"] = anymailfinder_api_key.strip()
+    if cal_link and _clean_env_val(cal_link):
+        updates["CALCOM_LINK"] = _clean_env_val(cal_link)
+    if anymailfinder_api_key and _clean_env_val(anymailfinder_api_key):
+        updates["ANYMAILFINDER_API_KEY"] = _clean_env_val(anymailfinder_api_key)
 
     seen = set()
     new_lines: List[str] = []

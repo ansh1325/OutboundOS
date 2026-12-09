@@ -23,7 +23,7 @@ class AutonomousReactivationAgent:
         try:
             cursor = conn.cursor()
 
-            # Find leads where they replied, AND their MOST RECENT outreach/reply was 5-14 days ago
+            # Find leads where they replied, AND their MOST RECENT outreach/reply was 2-14 days ago
             cursor.execute("""
             SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id,
                    c.name as campaign_name,
@@ -47,104 +47,6 @@ class AutonomousReactivationAgent:
             """)
             candidates = [dict(r) for r in cursor.fetchall()]
 
-            reactivated_count = 0
-
-            for cand in candidates:
-                lead_id = cand["id"]
-                assigned_acc_id = cand.get("assigned_account_id")
-
-                # Check if assigned account can send today and is not in cooldown
-                if not safe_mailer.can_send_today(account_id=assigned_acc_id):
-                    continue
-                if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=240):
-                    continue
-
-                # Fetch complete thread history between us and this lead
-                cursor.execute("""
-                SELECT sequence_step, subject, body, sent_at, reply_snippet
-                FROM outreach
-                WHERE lead_id = ?
-                ORDER BY id ASC
-                """, (lead_id,))
-                thread_rows = [dict(r) for r in cursor.fetchall()]
-
-                thread_text = []
-                for t in thread_rows:
-                    if t.get("reply_snippet"):
-                        thread_text.append(f"PROSPECT: {t['reply_snippet']}")
-                    elif t.get("body"):
-                        thread_text.append(f"ANSH: {t['body']}")
-
-                from core.reply_agent import is_explicit_opt_out, is_wrong_recipient_reply, is_polite_decline_reply
-                if any(t.get("reply_snippet") and is_explicit_opt_out(t["reply_snippet"]) for t in thread_rows):
-                    cursor.execute("UPDATE leads SET status = 'unsubscribed' WHERE id = ?", (lead_id,))
-                    from database import add_to_suppression_list
-                    add_to_suppression_list(cand.get("email", ""), reason="prospect_unsubscribed", conn=conn)
-                    conn.commit()
-                    print(f"[Reactivation] Opt-out detected in thread for {cand['company_name']}; suppressed permanently.")
-                    continue
-                if any(
-                    t.get("reply_snippet") and (is_wrong_recipient_reply(t["reply_snippet"]) or is_polite_decline_reply(t["reply_snippet"]))
-                    for t in thread_rows
-                ):
-                    cursor.execute("UPDATE leads SET status = 'not_interested' WHERE id = ?", (lead_id,))
-                    conn.commit()
-                    print(f"[Reactivation] Polite decline / wrong recipient detected in thread for {cand['company_name']}; skipping permanently.")
-                    continue
-
-                # Do not nudge casual ACKNOWLEDGEMENT survey replies where no active sales inquiry happened
-                last_intent_row = cursor.execute(
-                    "SELECT detected_intent FROM processed_inbox_messages WHERE LOWER(sender_email) = LOWER(?) ORDER BY id DESC LIMIT 1",
-                    (cand.get("email", ""),),
-                ).fetchone()
-                if last_intent_row and (last_intent_row["detected_intent"] or "").upper() in ("ACKNOWLEDGEMENT", "POLITE_DECLINE", "WRONG_PERSON", "OUT_OF_OFFICE", "UNSUBSCRIBE"):
-                    print(f"[Reactivation] Skipping {cand['company_name']}: prior intent was {last_intent_row['detected_intent']}.")
-                    continue
-
-                # AI Evaluation: Is this lead truly ghosted, or did they book/defer?
-                evaluation = await self._evaluate_and_draft_reactivation(
-                    company_name=cand["company_name"],
-                    thread_history="\n".join(thread_text[-6:])
-                )
-
-                if not evaluation.get("should_reactivate"):
-                    print(f"[Reactivation] Skipping {cand['company_name']}: {evaluation.get('reason', 'AI deemed ineligible')}")
-                    # If AI found that they already booked or opted out, update lead status
-                    if evaluation.get("detected_status"):
-                        cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (evaluation["detected_status"], lead_id))
-                        conn.commit()
-                    continue
-
-                draft_body = evaluation.get("message_body")
-                if not draft_body:
-                    continue
-
-                subject = (cand.get("subject") or "quick follow up").strip()
-                if not subject.lower().startswith("re:"):
-                    subject = f"Re: {subject}"
-
-                print(f"[Reactivation] Reviving ghosted lead: {cand['company_name']} ({cand['email']})...")
-                res = await safe_mailer.send_plain_email(
-                    to_email=cand["email"],
-                    subject=subject,
-                    body=draft_body,
-                    in_reply_to=cand.get("message_id"),
-                    preferred_account_id=assigned_acc_id
-                )
-
-                if res.get("success"):
-                    used_acc_id = res.get("account_id") or assigned_acc_id
-                    msg_id = res.get("message_id")
-                    # Record as sequence_step = 98 (One-Shot Reactivation)
-                    cursor.execute("""
-                    INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, sent_at)
-                    VALUES (?, ?, 'email', ?, ?, 98, 'sent', 0, ?, CURRENT_TIMESTAMP)
-                    """, (lead_id, used_acc_id, subject, draft_body, msg_id))
-                    conn.commit()
-                    reactivated_count += 1
-                    await safe_mailer.wait_human_delay()
-
-            # Phase 2: One-shot follow-up for stalled unbooked warm/meeting leads (> 48h silent, no step 97 yet)
             cursor.execute("""
             SELECT l.id, l.company_name, l.email, l.status, l.location, l.phone, l.assigned_account_id,
                    o.subject, o.message_id, o.action_taken
@@ -153,7 +55,7 @@ class AutonomousReactivationAgent:
                 SELECT MAX(o2.id) FROM outreach o2
                 WHERE o2.lead_id = l.id AND o2.status IN ('sent', 'replied')
             )
-            WHERE l.status IN ('hot_deal_in_progress', 'meeting_booked')
+            WHERE l.status = 'hot_deal_in_progress'
               AND COALESCE(l.human_handoff, 0) = 0
               AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
               AND o.sent_at <= datetime('now', '-48 hours')
@@ -163,77 +65,227 @@ class AutonomousReactivationAgent:
             LIMIT 10
             """)
             stalled_meetings = [dict(r) for r in cursor.fetchall()]
+        finally:
+            conn.close()
 
-            for sm in stalled_meetings:
-                from database import get_kill_switch_status
-                if get_kill_switch_status():
-                    break
-                lead_id = sm["id"]
-                assigned_acc_id = sm.get("assigned_account_id")
-                if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=180):
-                    continue
+        reactivated_count = 0
 
-                cursor.execute("SELECT reply_snippet FROM outreach WHERE lead_id = ? AND reply_snippet IS NOT NULL", (lead_id,))
-                sm_replies = [r["reply_snippet"] for r in cursor.fetchall()]
-                from core.reply_agent import is_explicit_opt_out, is_wrong_recipient_reply, is_polite_decline_reply
-                import re as _re
-                if any(
-                    rep and _re.search(r"\b(?:booked|scheduled\s+(?:on\s+)?calendly|calendar\s+invite|confirmed\s+(?:for|on)|see\s+you\s+(?:on|at)|locked\s+in)\b", rep, _re.IGNORECASE)
-                    for rep in sm_replies
-                ):
-                    continue
-                if any(is_explicit_opt_out(rep) for rep in sm_replies):
-                    cursor.execute("UPDATE leads SET status = 'unsubscribed' WHERE id = ?", (lead_id,))
+        for cand in candidates:
+            lead_id = cand["id"]
+            assigned_acc_id = cand.get("assigned_account_id")
+
+            if not safe_mailer.can_send_today(account_id=assigned_acc_id):
+                continue
+            if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=240):
+                continue
+
+            c_r = get_connection()
+            try:
+                cur_r = c_r.cursor()
+                cur_r.execute("""
+                SELECT sequence_step, subject, body, sent_at, reply_snippet
+                FROM outreach
+                WHERE lead_id = ?
+                ORDER BY id ASC
+                """, (lead_id,))
+                thread_rows = [dict(r) for r in cur_r.fetchall()]
+
+                last_intent_row = cur_r.execute(
+                    """
+                    SELECT pm.detected_intent FROM processed_inbox_messages pm
+                    WHERE (
+                        LOWER(TRIM(pm.sender_email)) = LOWER(TRIM(?))
+                        OR EXISTS (
+                            SELECT 1 FROM outreach o2
+                            WHERE o2.lead_id = ? AND LOWER(TRIM(o2.message_id)) = LOWER(TRIM(pm.message_id))
+                        )
+                        OR (
+                            pm.account_id = ?
+                            AND EXISTS (
+                                SELECT 1 FROM outreach o3
+                                WHERE o3.lead_id = ?
+                                  AND LOWER(TRIM(REPLACE(REPLACE(COALESCE(o3.subject,''), 'Re: ', ''), 're: ', ''))) =
+                                      LOWER(TRIM(REPLACE(REPLACE(COALESCE(pm.subject,''), 'Re: ', ''), 're: ', '')))
+                            )
+                        )
+                    )
+                    ORDER BY pm.id DESC LIMIT 1
+                    """,
+                    (cand.get("email", ""), lead_id, assigned_acc_id, lead_id),
+                ).fetchone()
+            finally:
+                c_r.close()
+
+            thread_text = []
+            for t in thread_rows:
+                if t.get("reply_snippet"):
+                    thread_text.append(f"PROSPECT: {t['reply_snippet']}")
+                elif t.get("body"):
+                    thread_text.append(f"ANSH: {t['body']}")
+
+            from core.reply_agent import is_explicit_opt_out, is_wrong_recipient_reply, is_polite_decline_reply
+            if any(t.get("reply_snippet") and is_explicit_opt_out(t["reply_snippet"]) for t in thread_rows):
+                c_u = get_connection()
+                try:
+                    c_u.execute("UPDATE leads SET status = 'unsubscribed' WHERE id = ?", (lead_id,))
                     from database import add_to_suppression_list
-                    add_to_suppression_list(sm.get("email", ""), reason="prospect_unsubscribed", conn=conn)
-                    conn.commit()
-                    continue
-                if any(is_wrong_recipient_reply(rep) or is_polite_decline_reply(rep) for rep in sm_replies):
-                    cursor.execute("UPDATE leads SET status = 'not_interested' WHERE id = ?", (lead_id,))
-                    conn.commit()
-                    continue
+                    add_to_suppression_list(cand.get("email", ""), reason="prospect_unsubscribed", conn=c_u)
+                    c_u.commit()
+                finally:
+                    c_u.close()
+                print(f"[Reactivation] Opt-out detected in thread for {cand['company_name']}; suppressed permanently.")
+                continue
+            if any(
+                t.get("reply_snippet") and (is_wrong_recipient_reply(t["reply_snippet"]) or is_polite_decline_reply(t["reply_snippet"]))
+                for t in thread_rows
+            ):
+                c_u = get_connection()
+                try:
+                    c_u.execute("UPDATE leads SET status = 'not_interested' WHERE id = ?", (lead_id,))
+                    c_u.commit()
+                finally:
+                    c_u.close()
+                print(f"[Reactivation] Polite decline / wrong recipient detected in thread for {cand['company_name']}; skipping permanently.")
+                continue
 
-                from core.timezone_helper import is_within_prospect_business_hours
-                in_win, _ = is_within_prospect_business_hours(sm.get("location", ""))
-                if not in_win:
-                    continue
+            if last_intent_row and (last_intent_row["detected_intent"] or "").upper() in ("ACKNOWLEDGEMENT", "POLITE_DECLINE", "WRONG_PERSON", "OUT_OF_OFFICE", "UNSUBSCRIBE"):
+                print(f"[Reactivation] Skipping {cand['company_name']}: prior intent was {last_intent_row['detected_intent']}.")
+                continue
 
-                from config import settings
-                co_name = sm.get("company_name") or "your team"
-                subject = (sm.get("subject") or "quick follow up").strip()
-                if not subject.lower().startswith("re:"):
-                    subject = f"Re: {subject}"
+            evaluation = await self._evaluate_and_draft_reactivation(
+                company_name=cand["company_name"],
+                thread_history="\n".join(thread_text[-6:])
+            )
 
-                nudge_body = (
-                    f"Hi there,\n\n"
-                    f"Just following up briefly on my note below for {co_name} in case things got busy on job sites this week.\n\n"
-                    f"If you'd still like to connect for a quick 15-minute walkthrough, feel free to grab any time on Calendly here: {settings.CALCOM_LINK}\n\n"
-                    f"Or just reply with two times that work and I'll send an invite right over.\n\n- Ansh"
-                )
+            if not evaluation.get("should_reactivate"):
+                print(f"[Reactivation] Skipping {cand['company_name']}: {evaluation.get('reason', 'AI deemed ineligible')}")
+                if evaluation.get("detected_status"):
+                    c_u = get_connection()
+                    try:
+                        c_u.execute("UPDATE leads SET status = ? WHERE id = ?", (evaluation["detected_status"], lead_id))
+                        c_u.commit()
+                    finally:
+                        c_u.close()
+                continue
 
-                res = await safe_mailer.send_plain_email(
-                    to_email=sm["email"],
-                    subject=subject,
-                    body=nudge_body,
-                    in_reply_to=sm.get("message_id"),
-                    preferred_account_id=assigned_acc_id,
-                    is_reply=True,
-                )
-                if res.get("success"):
-                    used_acc_id = res.get("account_id") or assigned_acc_id
-                    msg_id = res.get("message_id")
-                    cursor.execute("""
+            draft_body = evaluation.get("message_body")
+            if not draft_body:
+                continue
+
+            subject = (cand.get("subject") or "quick follow up").strip()
+            if not subject.lower().startswith("re:"):
+                subject = f"Re: {subject}"
+
+            print(f"[Reactivation] Reviving ghosted lead: {cand['company_name']} ({cand['email']})...")
+            res = await safe_mailer.send_plain_email(
+                to_email=cand["email"],
+                subject=subject,
+                body=draft_body,
+                in_reply_to=cand.get("message_id"),
+                preferred_account_id=assigned_acc_id
+            )
+
+            if res.get("success"):
+                used_acc_id = res.get("account_id") or assigned_acc_id
+                msg_id = res.get("message_id")
+                c_u = get_connection()
+                try:
+                    c_u.execute("""
+                    INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, sent_at)
+                    VALUES (?, ?, 'email', ?, ?, 98, 'sent', 0, ?, CURRENT_TIMESTAMP)
+                    """, (lead_id, used_acc_id, subject, draft_body, msg_id))
+                    c_u.commit()
+                finally:
+                    c_u.close()
+                reactivated_count += 1
+                await safe_mailer.wait_human_delay()
+
+        for sm in stalled_meetings:
+            from database import get_kill_switch_status
+            if get_kill_switch_status():
+                break
+            lead_id = sm["id"]
+            assigned_acc_id = sm.get("assigned_account_id")
+            if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=180):
+                continue
+
+            c_r = get_connection()
+            try:
+                sm_replies = [r["reply_snippet"] for r in c_r.execute(
+                    "SELECT reply_snippet FROM outreach WHERE lead_id = ? AND reply_snippet IS NOT NULL", (lead_id,)
+                ).fetchall()]
+            finally:
+                c_r.close()
+
+            from core.reply_agent import is_explicit_opt_out, is_wrong_recipient_reply, is_polite_decline_reply
+            import re as _re
+            if any(
+                rep and _re.search(r"\b(?:booked|scheduled\s+(?:on\s+)?calendly|calendar\s+invite|confirmed\s+(?:for|on)|see\s+you\s+(?:on|at)|locked\s+in)\b", rep, _re.IGNORECASE)
+                for rep in sm_replies
+            ):
+                continue
+            if any(is_explicit_opt_out(rep) for rep in sm_replies):
+                c_u = get_connection()
+                try:
+                    c_u.execute("UPDATE leads SET status = 'unsubscribed' WHERE id = ?", (lead_id,))
+                    from database import add_to_suppression_list
+                    add_to_suppression_list(sm.get("email", ""), reason="prospect_unsubscribed", conn=c_u)
+                    c_u.commit()
+                finally:
+                    c_u.close()
+                continue
+            if any(is_wrong_recipient_reply(rep) or is_polite_decline_reply(rep) for rep in sm_replies):
+                c_u = get_connection()
+                try:
+                    c_u.execute("UPDATE leads SET status = 'not_interested' WHERE id = ?", (lead_id,))
+                    c_u.commit()
+                finally:
+                    c_u.close()
+                continue
+
+            from core.timezone_helper import is_within_prospect_business_hours
+            in_win, _ = is_within_prospect_business_hours(sm.get("location", ""))
+            if not in_win:
+                continue
+
+            from config import settings
+            co_name = sm.get("company_name") or "your team"
+            subject = (sm.get("subject") or "quick follow up").strip()
+            if not subject.lower().startswith("re:"):
+                subject = f"Re: {subject}"
+
+            nudge_body = (
+                f"Hi there,\n\n"
+                f"Just following up briefly on my note below for {co_name} in case things got busy on job sites this week.\n\n"
+                f"If you'd still like to connect for a quick 15-minute walkthrough, feel free to grab any time on Calendly here: {settings.CALCOM_LINK}\n\n"
+                f"Or just reply with two times that work and I'll send an invite right over.\n\n- Ansh"
+            )
+
+            res = await safe_mailer.send_plain_email(
+                to_email=sm["email"],
+                subject=subject,
+                body=nudge_body,
+                in_reply_to=sm.get("message_id"),
+                preferred_account_id=assigned_acc_id,
+                is_reply=True,
+            )
+            if res.get("success"):
+                used_acc_id = res.get("account_id") or assigned_acc_id
+                msg_id = res.get("message_id")
+                c_u = get_connection()
+                try:
+                    c_u.execute("""
                     INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, action_taken, sent_at)
                     VALUES (?, ?, 'email', ?, ?, 97, 'sent', 0, ?, 'NONE', CURRENT_TIMESTAMP)
                     """, (lead_id, used_acc_id, subject, nudge_body, msg_id))
-                    conn.commit()
-                    reactivated_count += 1
-                    print(f"[Reactivation] Sent stalled meeting demo closer to {co_name} ({sm['email']}).")
-                    await safe_mailer.wait_human_delay()
+                    c_u.commit()
+                finally:
+                    c_u.close()
+                reactivated_count += 1
+                print(f"[Reactivation] Sent stalled meeting demo closer to {co_name} ({sm['email']}).")
+                await safe_mailer.wait_human_delay()
 
-            return {"status": "completed", "reactivated_count": reactivated_count}
-        finally:
-            conn.close()
+        return {"status": "completed", "reactivated_count": reactivated_count}
 
     async def _evaluate_and_draft_reactivation(self, company_name: str, thread_history: str) -> Dict[str, Any]:
         """Uses AI to inspect conversation context and decide whether to send a polite 1-sentence check-in."""

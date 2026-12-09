@@ -29,9 +29,6 @@ if errorlevel 1 (
 
 echo.
 echo [OK] GTM Autonomous Agent is LIVE on http://localhost:8000
-if exist "d:\radha can you buid it\scripts\promo_agent.py" (
-    start "" /B "d:\radha can you buid it\.venv\Scripts\pythonw.exe" "d:\radha can you buid it\scripts\promo_agent.py" --daemon
-)
 if not "%GTM_NO_BROWSER%"=="1" (
     start "" "http://localhost:8000/followups"
 )

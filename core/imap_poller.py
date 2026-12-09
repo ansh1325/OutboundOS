@@ -20,6 +20,10 @@ AUTOMATED_SENDER_PREFIXES = (
     "noreply@", "no-reply@", "donotreply@", "do-not-reply@",
     "newsletter@", "notifications@", "billing@", "receipts@", "support@google",
 )
+CALENDAR_BOOKING_SENDERS = (
+    "notifications@calendly.com",
+    "calendar-notification@google.com",
+)
 
 class IMAPPoller:
     """
@@ -56,10 +60,29 @@ class IMAPPoller:
     def _extract_body(self, msg) -> str:
         body = ""
         html_fallback = ""
+        dsn_extras: List[str] = []
+        x_failed = (msg.get("X-Failed-Recipients") or "").strip()
+        if x_failed:
+            dsn_extras.append(f"X-Failed-Recipients: {x_failed}")
         if msg.is_multipart():
             for part in msg.walk():
-                content_type = part.get_content_type()
+                content_type = (part.get_content_type() or "").lower()
                 content_disposition = str(part.get("Content-Disposition") or "")
+                if content_type in ("message/delivery-status", "text/rfc822-headers", "message/rfc822"):
+                    try:
+                        payload = part.get_payload(decode=True)
+                        if isinstance(payload, (bytes, bytearray)) and payload:
+                            dsn_extras.append(payload.decode(part.get_content_charset() or "utf-8", errors="replace")[:1500])
+                        elif isinstance(part.get_payload(), list):
+                            for sub in part.get_payload():
+                                dsn_extras.append(str(sub)[:1500])
+                        else:
+                            raw_p = str(part.get_payload() or "")
+                            if raw_p:
+                                dsn_extras.append(raw_p[:1500])
+                    except Exception:
+                        pass
+                    continue
                 if "attachment" in content_disposition:
                     continue
                 if content_type == "text/plain":
@@ -87,7 +110,9 @@ class IMAPPoller:
             clean_text = re.sub(r"<br\s*/?>|</p>|</div>|</li>", "\n", clean_text, flags=re.IGNORECASE)
             clean_text = re.sub(r"<[^>]+>", " ", clean_text)
             clean_text = re.sub(r"[ \t]+", " ", clean_text).strip()
-        return clean_text
+        if dsn_extras:
+            clean_text = f"{clean_text}\n\n" + "\n".join(dsn_extras)
+        return clean_text.strip()
 
     def _parse_sender_email(self, from_raw: str) -> str:
         parsed_addr = (email.utils.parseaddr(from_raw)[1] or "").strip().lower()
@@ -450,6 +475,9 @@ class IMAPPoller:
                             is_bounce = any(d in from_addr for d in ("mailer-daemon", "postmaster", "mail-daemon", "daemon")) or any(
                                 w in subj_low for w in ("delivery status notification", "undelivered", "returned to sender", "undeliverable")
                             )
+                            is_calendar = (from_addr in CALENDAR_BOOKING_SENDERS) or (
+                                "calendly.com" in from_addr and any(k in subj_low for k in ("new event", "scheduled", "confirmed", "invitation"))
+                            )
                             ref_hit = (in_rep in outreach_msgids) or any(t in outreach_msgids for t in refs.split())
                             dom = from_addr.split("@", 1)[1] if "@" in from_addr else ""
                             lead_hit = (from_addr in lead_emails) or (
@@ -459,7 +487,7 @@ class IMAPPoller:
                                 and (bool(in_rep) or bool(refs) or subj_low.startswith(("re:", "automatic reply", "out of office", "limited email")))
                             )
 
-                            if is_peer or is_bounce or ref_hit or lead_hit:
+                            if is_peer or is_bounce or is_calendar or ref_hit or lead_hit:
                                 uids_to_fetch.append((uid_bytes, is_peer, msg_id))
 
                         if check_spam_only and rescued_spam:
@@ -479,6 +507,7 @@ class IMAPPoller:
                                 uid_str = uid_b.decode("utf-8", errors="ignore")
                                 msg_id = (msg.get("Message-ID") or "").strip() or expected_msg_id or f"<inbox_{account['id']}_{uid_str}>"
                                 from_raw = self._clean_header(msg.get("From", ""))
+                                parsed_dn, _ = email.utils.parseaddr(from_raw)
                                 from_addr = self._parse_sender_email(from_raw)
                                 if not from_addr:
                                     continue
@@ -501,11 +530,12 @@ class IMAPPoller:
                                     "folder": folder_name,
                                     "message_id": msg_id,
                                     "from_email": from_addr,
+                                    "from_name": (parsed_dn or "").strip(),
                                     "subject": subject_raw,
                                     "in_reply_to": in_reply_to,
                                     "references": references,
                                     "date": date_hdr,
-                                    "body": body_text[:2000],
+                                    "body": body_text[:2800],
                                     "flagged_inline": flagged_inline,
                                 })
 
@@ -627,7 +657,7 @@ class IMAPPoller:
                         except Exception:
                             pass
                         return [], []
-                    is_transient = any(tok in err_low for tok in ("timed out", "timeout", "eof", "reset", "handshake", "temporarily", "11001", "getaddrinfo", "name resolution"))
+                    is_transient = any(tok in err_low for tok in ("timed out", "timeout", "eof", "reset", "handshake", "temporarily", "11001", "getaddrinfo", "name resolution", "10051", "10054", "10060", "10061", "unreachable"))
                     if is_transient and attempt < max_tries:
                         time.sleep(1.5)
                         new_replies = []
@@ -759,7 +789,9 @@ class IMAPPoller:
 
                         b_lead_id = matched_lead["id"]
                         b_email = matched_lead["email"]
-                        print(f"[IMAPPoller] 🛑 Inbound Hard Bounce detected for {b_email} ({matched_lead['company_name']}).")
+                        diag_m = re.search(r"(?:Diagnostic-Code:[^\n]*|55[0-9]\s+[^\r\n]{8,140})", reply["body"], re.IGNORECASE)
+                        diag_txt = diag_m.group(0).strip()[:180] if diag_m else "Mailer-daemon delivery failure"
+                        print(f"[IMAPPoller] 🛑 Inbound Hard Bounce detected for {b_email} ({matched_lead['company_name']}): {diag_txt}")
 
                         cursor.execute("""
                         INSERT OR IGNORE INTO suppression_list (email, reason)
@@ -767,13 +799,86 @@ class IMAPPoller:
                         """, (b_email.strip(),))
                         cursor.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (b_lead_id,))
                         cursor.execute("""
-                        UPDATE outreach SET status = 'bounced', error_message = 'Mailer-daemon delivery failure'
+                        UPDATE outreach SET status = 'bounced', error_message = ?
                         WHERE id = (SELECT id FROM outreach WHERE lead_id = ? AND status = 'sent' ORDER BY id DESC LIMIT 1)
-                        """, (b_lead_id,))
+                        """, (diag_txt, b_lead_id))
                         cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (b_lead_id,))
                         conn.commit()
 
                         loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
+                    continue
+
+                # 0.6 CALENDLY / GOOGLE CALENDAR BOOKING CONFIRMATION SYNC
+                is_calendar_booking = (from_email in CALENDAR_BOOKING_SENDERS) or (
+                    "calendly.com" in from_email and any(k in reply.get("subject", "").lower() for k in ("new event", "scheduled", "confirmed", "invitation"))
+                )
+                if is_calendar_booking:
+                    msg_id = reply["message_id"]
+                    if cursor.execute("SELECT id FROM processed_inbox_messages WHERE LOWER(message_id) = LOWER(?)", (msg_id,)).fetchone():
+                        continue
+                    body_low = reply.get("body", "")
+                    cal_emails = re.findall(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+", body_low)
+                    cal_lead = None
+                    matched_invitee = ""
+                    for ce in cal_emails:
+                        ce_low = ce.strip().lower()
+                        if ce_low == acc_email_low or any(skip_d in ce_low for skip_d in ("calendly.com", "google.com", "noreply", "no-reply", "notifications@")):
+                            continue
+                        cal_lead = self._resolve_lead_for_inbound(
+                            cursor=cursor,
+                            account_id=account.get("id"),
+                            from_email=ce_low,
+                            subject=reply.get("subject", ""),
+                            in_reply_to="",
+                            references="",
+                        )
+                        if cal_lead:
+                            matched_invitee = ce_low
+                            break
+                    if cal_lead:
+                        cursor.execute(
+                            "INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent) VALUES (?, ?, ?, ?, 'CALENDLY_BOOKED')",
+                            (account.get("id"), msg_id, matched_invitee or from_email, reply.get("subject", "")),
+                        )
+                        cursor.execute("UPDATE leads SET status = 'meeting_booked', human_handoff = 1 WHERE id = ?", (cal_lead["id"],))
+                        cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (cal_lead["id"],))
+                        cursor.execute(
+                            """
+                            INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, reply_snippet, action_taken, sent_at)
+                            VALUES (?, ?, 'email', ?, '', 99, 'replied', 0, ?, ?, 'CALENDLY_BOOKED', CURRENT_TIMESTAMP)
+                            """,
+                            (cal_lead["id"], account.get("id"), reply.get("subject", "Calendly Event"), msg_id, reply.get("body", "")[:600]),
+                        )
+                        conn.commit()
+                        if reply.get("folder") == "INBOX":
+                            loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
+                        try:
+                            from core.notifier import notifier
+                            await notifier.dispatch_hot_lead_alert(
+                                company_name=cal_lead.get("company_name", "Prospective Client"),
+                                prospect_email=matched_invitee or cal_lead.get("email", ""),
+                                intent="MEETING_READY",
+                                prospect_reply=f"Calendly Confirmation: {reply.get('subject', '')}\n{reply.get('body', '')[:300]}",
+                                recommended_reply="",
+                                website=cal_lead.get("website", ""),
+                                location=cal_lead.get("location", ""),
+                                inbox_email=account.get("email", ""),
+                                conversation_summary="Meeting auto-booked via Calendly notification; all outreach paused and handed to Ansh.",
+                                dedup_key=f"cal_{msg_id}",
+                                auto_replied=False,
+                            )
+                        except Exception:
+                            pass
+                        processed_events.append({
+                            "lead_id": cal_lead["id"],
+                            "company_name": cal_lead.get("company_name", ""),
+                            "from_email": matched_invitee or from_email,
+                            "subject": reply.get("subject", ""),
+                            "body": reply.get("body", "")[:200],
+                            "intent": "CALENDLY_BOOKED",
+                            "suggested_response": "",
+                        })
+                        print(f"[IMAPPoller] 📅 Calendly booking auto-synced for {cal_lead.get('company_name')} ({matched_invitee}).")
                     continue
 
                 # 1. PERSONAL INBOX SAFETY CHECK
@@ -840,7 +945,8 @@ class IMAPPoller:
                             location=lead.get("location", ""),
                             inbox_email=account.get("email", ""),
                             conversation_summary="Human handoff active — agent stayed completely silent so you can reply 1-on-1.",
-                            dedup_key=msg_id,
+                            dedup_key=f"human_{msg_id}",
+                            auto_replied=False,
                         )
                     except Exception:
                         pass
@@ -884,6 +990,7 @@ class IMAPPoller:
                         reply_from_email=from_email,
                         reply_date=reply.get("date", ""),
                         reply_subject=reply.get("subject", ""),
+                        reply_from_name=reply.get("from_name", ""),
                     )
                     detected_intent = analysis.get("intent", "QUESTION")
                 except Exception as err:

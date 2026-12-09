@@ -808,7 +808,11 @@
                             placeholder="e.g. 'Hey, how much do you charge for this?' or 'Sounds interesting, send over a calendar link' or 'Not interested, take me off your list'"></textarea>
                     </div>
 
-                    <div class="flex justify-between items-center">
+                    <div class="flex justify-between items-center gap-3">
+                        <label class="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                            <input type="checkbox" id="replyDryRunCheck" checked class="rounded border-slate-700 bg-slate-900 text-blue-500">
+                            Dry-Run Simulation Only (does not mutate lead or email prospect)
+                        </label>
                         <button onclick="testInboundReply()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 font-bold text-xs text-white transition">
                             Analyze & Draft Response →
                         </button>
@@ -880,18 +884,21 @@
         async function testInboundReply() {
             const replyText = document.getElementById("incomingReplyInput").value;
             if (!replyText.trim()) return alert("Please enter a sample reply.");
+            const dryRunEl = document.getElementById("replyDryRunCheck");
+            const dryRun = dryRunEl ? dryRunEl.checked : true;
 
             try {
                 const res = await fetch("/api/handle-reply", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ lead_id: currentLeadData.id, reply_text: replyText })
+                    body: JSON.stringify({ lead_id: currentLeadData.id, reply_text: replyText, dry_run: dryRun })
                 });
                 const data = await res.json().catch(() => ({}));
                 if (res.ok && data.success) {
                     const box = document.getElementById("replyResultBox");
                     box.classList.remove("hidden");
-                    document.getElementById("replyIntentBadge").innerText = `CLASSIFIED INTENT: ${data.data.intent}`;
+                    const modeTag = dryRun ? " [DRY RUN]" : "";
+                    document.getElementById("replyIntentBadge").innerText = `CLASSIFIED INTENT: ${data.data.intent}${modeTag}`;
                     document.getElementById("replyHotBadge").innerText = data.data.is_hot_lead ? "🔥 High Priority Lead" : "Standard Inquiry";
                     document.getElementById("replyDraftText").innerText = data.data.response_draft;
                 } else {

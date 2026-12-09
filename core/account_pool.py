@@ -41,16 +41,18 @@ class AccountPoolManager:
         """Counts distinct Pacific-time sending days (warmup + cold) including today, so laptop-off days never skip ramp steps."""
         today_pt = datetime.now(PACIFIC_TZ).date()
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-        SELECT DISTINCT strftime('%Y-%m-%d %H', sent_at) AS sent_hour
-        FROM outreach
-        WHERE account_id = ?
-          AND status IN ('sent', 'bounced')
-          AND sent_at IS NOT NULL
-        """, (account_id,))
-        rows = cursor.fetchall()
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT DISTINCT strftime('%Y-%m-%d %H', sent_at) AS sent_hour
+            FROM outreach
+            WHERE account_id = ?
+              AND status IN ('sent', 'bounced')
+              AND sent_at IS NOT NULL
+            """, (account_id,))
+            rows = cursor.fetchall()
+        finally:
+            conn.close()
 
         active_dates = {today_pt}
         for r in rows:
@@ -81,6 +83,7 @@ class AccountPoolManager:
             FROM outreach
             WHERE account_id = ?
               AND COALESCE(is_warmup, 0) = 0
+              AND status IN ('sent', 'bounced')
               AND COALESCE(sent_at, created_at) >= MAX(datetime('now', '-7 days'), ?)
             """, (account_id, reset_at))
             row = cursor.fetchone()
@@ -198,19 +201,24 @@ class AccountPoolManager:
             if account.get("status") != "warmup_only":
                 print(f"[HealthGate] 🚨 Account {account['email']} in critical state (Blocks: {blocks}, Bounces: {bounces}, Total: {total_sent}). Auto-transitioning to 24h warmup cooldown to protect domain reputation.")
                 conn = get_connection()
-                cursor = conn.cursor()
-                cursor.execute(
-                    """UPDATE email_accounts 
-                       SET status = 'warmup_only', 
-                           cooldown_until = datetime('now', '+24 hours'), 
-                           health_status = 'degraded',
-                           last_error_message = 'Auto-rehabilitating by Health Gate: 24h warmup rest to protect domain reputation', 
-                           last_error_at = CURRENT_TIMESTAMP 
-                       WHERE id = ?""",
-                    (account["id"],),
-                )
-                conn.commit()
-                conn.close()
+                try:
+                    cursor = conn.cursor()
+                    cursor.execute(
+                        """UPDATE email_accounts 
+                           SET status = 'warmup_only', 
+                               cooldown_until = datetime('now', '+24 hours'), 
+                               health_status = 'degraded',
+                               last_error_message = 'Auto-rehabilitating by Health Gate: 24h warmup rest to protect domain reputation', 
+                               last_error_at = CURRENT_TIMESTAMP 
+                           WHERE id = ?""",
+                        (account["id"],),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                account["status"] = "warmup_only"
+                account["health_status"] = "degraded"
+                self.invalidate_cache()
             return 0
         elif warning_bounce or blocks == 1:
             now_mono = time.monotonic()
@@ -376,12 +384,19 @@ class AccountPoolManager:
             host = imap_poller._get_imap_host(str(acc.get("smtp_host") or "smtp.gmail.com"))
 
             success = False
+            transient_net_err = False
             client = None
             try:
                 client = imaplib.IMAP4_SSL(host, 993, timeout=6)
                 client.login(user, pwd)
                 success = True
-            except Exception:
+            except Exception as exc:
+                err_low = str(exc).lower()
+                transient_net_err = isinstance(exc, (OSError, TimeoutError)) and not any(
+                    tok in err_low for tok in ("authenticationfailed", "invalid credentials", "application-specific", "535")
+                ) and any(
+                    tok in err_low for tok in ("11001", "getaddrinfo", "10051", "10054", "10060", "10061", "timed out", "timeout", "unreachable", "reset")
+                )
                 success = False
             finally:
                 if client:
@@ -408,8 +423,9 @@ class AccountPoolManager:
                     """, (acc["id"],))
                     conn.commit()
                     recovered.append(acc["email"])
+                    self.invalidate_cache()
                     print(f"[AccountPool] 🎉 Auto-recovered credentials for {acc['email']}! Account restored to ACTIVE pool.")
-                else:
+                elif not transient_net_err:
                     cur.execute("""
                     UPDATE email_accounts 
                     SET last_error_at = CURRENT_TIMESTAMP 
@@ -424,10 +440,12 @@ class AccountPoolManager:
     def is_account_in_cooldown(self, account_id: int, min_cooldown_seconds: int = 240) -> bool:
         """Returns True if the specific active account sent an email within the last min_cooldown_seconds (plus jitter)."""
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT id, status, last_sent_at FROM email_accounts WHERE id = ?", (account_id,))
-        row = cursor.fetchone()
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id, status, last_sent_at FROM email_accounts WHERE id = ?", (account_id,))
+            row = cursor.fetchone()
+        finally:
+            conn.close()
         if not row or row["status"] != "active":
             return False
         last_sent_str = row["last_sent_at"]
@@ -455,10 +473,12 @@ class AccountPoolManager:
         """
         self.check_and_resume_cooldown_accounts()
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM email_accounts WHERE status = 'active' ORDER BY id ASC")
-        accounts = [dict(r) for r in cursor.fetchall()]
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM email_accounts WHERE status = 'active' ORDER BY id ASC")
+            accounts = [dict(r) for r in cursor.fetchall()]
+        finally:
+            conn.close()
 
         if not accounts:
             return None
@@ -505,10 +525,12 @@ class AccountPoolManager:
         Enforces 4-minute (240s) per-account rest.
         """
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM email_accounts WHERE status = 'active' ORDER BY id ASC")
-        accounts = [dict(r) for r in cursor.fetchall()]
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM email_accounts WHERE status = 'active' ORDER BY id ASC")
+            accounts = [dict(r) for r in cursor.fetchall()]
+        finally:
+            conn.close()
 
         if not accounts:
             return None

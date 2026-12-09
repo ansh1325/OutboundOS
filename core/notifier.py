@@ -716,7 +716,7 @@ class RemoteNotifier:
         elif auto_replied is False and auto_reply_error:
             reply_label_plain = f"⚠️ Auto-Reply Failed ({auto_reply_error[:120]})"
             reply_label_html = "⚠️ <b>Auto-Reply Failed:</b>"
-        elif intent == "NEEDS_HUMAN_REVIEW":
+        elif intent == "NEEDS_HUMAN_REVIEW" or (auto_replied is False and not (recommended_reply or "").strip()):
             reply_label_plain = "🙋 Held for your personal reply (nothing auto-sent)"
             reply_label_html = "🙋 <b>Held For Your Personal Reply:</b>"
         elif auto_replied is False:
