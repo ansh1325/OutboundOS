@@ -1,6 +1,12 @@
 # ⚡ OutboundOS: Open-Source Autonomous Cold Outreach & Deliverability OS
 
+[![GitHub Stars](https://img.shields.io/github/stars/ansh1325/OutboundOS?style=for-the-badge&logo=github&color=f59e0b)](https://github.com/ansh1325/OutboundOS/stargazers)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](requirements.txt)
+
 **The $0/month, self-hosted alternative to Instantly ($97/mo), Smartlead ($94/mo), and Lemlist ($149/mo).**
+
+> ⭐ Thank you for our first GitHub star! If OutboundOS saves you \$100+/month on cold email SaaS, drop a star on the repo to help other builders find it.
 
 Built with Python, FastAPI, and SQLite (WAL mode). Clone it, paste your free LLM API key right inside the chat UI, connect 1 to 100+ email domains (Namecheap, Gmail/Google Workspace, Outlook, Zoho, or custom SMTP), agree on your ideal target customer in plain English, and let OutboundOS run **24/7** on your laptop or an **Oracle Cloud Always Free 24 GB RAM VPS**.
 
@@ -59,12 +65,19 @@ The AI Strategist will ask smart follow-ups until you both agree on the exact cu
 
 ## 🔥 What Just Dropped
 
+- **🙋 1-on-1 Human Handoff, Gmail Sent Sync & 5-Touch Spaced Follow-Up Reminders (`core/human_followup_tracker.py`, `core/imap_poller.py`):**
+  - Automatically locks `human_handoff = 1` when a prospect requests a demo/walkthrough or reaches booking/deal stage so AI automation steps back completely.
+  - Syncs manual replies you send directly inside Gmail (`[Gmail]/Sent Mail`) and pings you on Telegram at progressive closing intervals (**`+2d → +3d → +4d → +5d → +6d`**, capped at **5 reminders**), then stays quiet permanently unless the prospect replies.
+- **📅 Zero-Setup Calendly Auto-Booking Sync (`IMAPPoller` & `POST /api/webhooks/calendly`):**
+  - Automatically matches `notifications@calendly.com` and Google Calendar confirmations to your CRM lead, promotes them to `meeting_booked`, cancels queued follow-ups, generates the pre-call brief, and alerts you on Telegram.
+- **📊 Unified CRM Pipeline, Hunter Verifier & Live Simulator (`/crm`, `/demo`, `core/crm_engine.py`, `core/hunter_engine.py`):**
+  - Full deal pipeline board (`/crm`) with thread timeline, manual in-thread reply composer, 1-on-1 handoff lock, Hunter-equivalent DNS/MX/SPF/DMARC domain inspection, and an interactive `/demo` missed-call simulator.
 - **🏢 Full-Stack Autonomous Sales Team Suite:**
   - **VP of Sales Pre-Send QA Gate (`core/sales_qa_gate.py`):** Grades every cold Touch 1–5 email (`0–100`) before SMTP dispatch — blocking spam triggers, unresolved placeholders, raw cold URLs, and fabricated facts, with automatic 1-shot LLM rewrite when needed.
   - **Account Executive (AE) Deal Room & Objection Playbooks (`core/ae_deal_room.py`):** Detects common B2B objections (`answering_service`, `too_busy`, `send_info`, `skeptical_ai`), injects peer-to-peer AE counter-playbooks into `ReplyAgent`, and auto-generates a 15-minute Pre-Call Cheat Sheet in `dossiers` for `MEETING_READY` / `ASYNC_DEAL_READY` leads.
   - **CRO & RevOps Executive Intelligence (`core/revops_intel.py` & `GET /api/revops/executive-summary`):** Live pipeline funnel, conversion rates, sequence step attribution (Touches 1–5), Lead Quality Tiering (`Tier A/B/C`), top-converting subjects, and CRO action recommendations.
   - **Sender Domain SPF/DMARC Health Audit (`GET /api/accounts/dns-health`):** Checks `v=spf1` and `_dmarc.<domain>` DNS TXT records across all active and warmup sender domains.
-  - **Enterprise Reliability & Opt-Out Hardening:** Deterministic pre-LLM opt-out shield (`stop`, `unsubscribe`, quoted-thread stripping), priority lead scoring (`personal@` over `info@`, blocking `.gov`/`.edu`/`chamber.`/`directory`), anti-hallucination `SecondBrainOS` memory guard, UTC-accurate 12-hour inbox soak windows, and transient-network retry protection.
+  - **Enterprise Reliability, RFC Bounce Shield & DB Maintenance:** Deterministic pre-LLM opt-out shield (`unsubscribe`, `stop emailing`), RFC `message/delivery-status` + `X-Failed-Recipients` hard-bounce parsing (`core/imap_poller.py`), doorway/rank-and-rent domain filtering, honest unprobed role-email scoring (`core/hunter_engine.py`), `SecondBrainOS` anti-hallucination guard, 12h SQLite WAL checkpoints with rolling 5-day backups, and transient-network retry protection.
 - **💬 Antigravity-Style Targeting Workspace (`/chat` & `python chat.py`):**
   - Configure **any LLM API key** (**OpenAI ChatGPT**, **Anthropic Claude**, **Google Gemini**, **Groq**, **OpenRouter**, **Zhipu GLM**, or **Local Llama via Ollama**) directly in the UI with **Auto-Fallback** across configured keys — plus optional **Anymail Finder** enrichment.
   - Talk to the **AI Targeting Strategist** like ChatGPT/Claude: start vague (*"plumbers"* or *"SaaS"*), let the agent push back, refine niche/location/decision-maker together, and confirm in plain English (*"looks good, start targeting"*) to launch immediately.
@@ -143,7 +156,7 @@ python -m uvicorn app:app --host 0.0.0.0 --port 8000
   1. Click **🧠 API Key** in the top bar → pick your provider (**Groq**, **GLM**, **Gemini**, **OpenRouter**, or **Ollama**) and paste your key.
   2. Click **🌐 Connect Domains** → paste 1 to 100+ `email,password` lines (or upload `.csv`), pick **28-day**, **14-day**, or **0-day** warmup, and set max send limit (**30–35/day**).
   3. Chat with the **Targeting Strategist** until you both agree on your target customer, then confirm in plain English (*"go ahead"*) to start targeting.
-* **Dashboard & Pipeline:** `http://localhost:8000` and `http://localhost:8000/followups`
+* **Dashboard, Follow-Ups, CRM & Demo Simulator:** `http://localhost:8000`, `http://localhost:8000/followups`, `http://localhost:8000/crm`, and `http://localhost:8000/demo`
 * **Terminal CLI Chat (No Browser Needed):**
   ```bash
   python chat.py
@@ -188,17 +201,23 @@ docker compose up -d --build
 ├── templates/
 │   ├── chat.html               # ChatGPT-style /chat UI + API Key & Domain Modals
 │   ├── dashboard.html          # Mission Control Dashboard
-│   └── followups.html          # Active 5-touch sequences & replies view
+│   ├── followups.html          # Active 5-touch sequences & replies view
+│   ├── crm.html                # Unified CRM Kanban, Lead Drawer & Hunter Domain Enricher
+│   └── demo_walkthrough.html   # Interactive /demo missed-call & photo-intake simulator
 ├── core/
 │   ├── targeting_chat.py       # Conversational ICP strategist & chat launcher
 │   ├── domain_onboarder.py     # Bulk 1-100+ domain importer, warmup math & .env setup
 │   ├── nominative_enricher.py  # Catch-all-safe corporate email permutation & SMTP verifier
+│   ├── hunter_engine.py        # Domain DNS/MX/SPF/DMARC audit & confidence scorer
+│   ├── crm_engine.py           # Pipeline stages, lead drawer, notes & Hunter queue bridge
 │   ├── account_pool.py         # Multi-inbox rotation, 14d/28d ramp & HealthGate
-│   ├── auto_scheduler.py       # 24/7 autonomous daemon & boot catch-up
+│   ├── auto_scheduler.py       # 24/7 autonomous daemon, boot catch-up & DB backups
 │   ├── safe_mailer.py          # SMTP dispatcher, pacing & bounce suppression
-│   ├── imap_poller.py          # 2.5-min inbox listener, spam rescue & auto-starring
+│   ├── imap_poller.py          # 2.5-min inbox listener, DSN bounce, Calendly & Sent Mail sync
 │   ├── peer_warmup_engine.py   # $0 P2P warmup mesh & deliverability sweeper
 │   ├── reply_agent.py          # AI inbound sentiment, opt-out shield & AE closer
+│   ├── human_followup_tracker.py # 5-touch spaced Telegram reminders for 1-on-1 handoffs
+│   ├── prospect_actions.py     # Micro-tasks & site intake preview helpers
 │   ├── ae_deal_room.py         # AE objection counter-playbooks & pre-call deal briefs
 │   ├── sales_qa_gate.py        # VP of Sales pre-send copy, spam & hallucination QA gate
 │   ├── revops_intel.py         # CRO pipeline funnel, step attribution & tiering API
