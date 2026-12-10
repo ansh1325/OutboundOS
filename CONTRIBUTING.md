@@ -18,6 +18,6 @@ Thanks for helping make **OutboundOS** better!
    ```
 3. Run tests before opening a pull request:
    ```bash
-   pytest
+   python -m unittest discover -s tests -v
    ```
 4. Never commit `.env`, SQLite `.db` files, or personal email credentials.

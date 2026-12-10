@@ -21,6 +21,15 @@ service_delivery/
 
 # Scratch & Errant files
 =
+demo_video/
+static/demo/
+templates/demo_walkthrough.html
+core/build_water_damage_batch.py
+core/ingest_pilot_batch.py
+core/ingest_water_damage_25.py
+knowledge_base/transcript_*.txt
+knowledge_base/extracted_masterclass_snippets.json
+data/
 
 # Upstream Clones & Third-Party Repos
 repos/

@@ -1,3 +1,4 @@
+import os
 import sqlite3
 import json
 from datetime import datetime, date
@@ -5,6 +6,9 @@ from typing import Dict, Any, List, Optional
 from config import settings
 
 def get_connection():
+    db_dir = os.path.dirname(os.path.abspath(settings.DATABASE_PATH))
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(settings.DATABASE_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
     # High-Performance Pragma Configurations for Enterprise Scale
