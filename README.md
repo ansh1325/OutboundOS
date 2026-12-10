@@ -75,8 +75,9 @@ flowchart TD
 - **1-on-1 Human Handoff & `[Gmail]/Sent Mail` Sync (`core/human_followup_tracker.py`, `core/imap_poller.py`):**
   - Resolves cross-domain conversation threads using `In-Reply-To`/`References` headers and `processed_inbox_messages`, synchronizes manual replies sent directly inside Gmail (`HUMAN_GMAIL_SENT`), and updates `human_last_outbound_at` and `human_last_nudge_at`.
   - Sets `human_handoff = 1` on demo/walkthrough requests, `MEETING_READY`, `ASYNC_DEAL_READY`, and CRM locks to halt automated sequences and reactivation sweeps. Fires spaced reminders (`+48h -> +72h -> +96h -> +120h -> +144h`, quiet-hour gated, capped at 5), then switches permanently to reply-only alerts.
-- **RFC 3464 Bounce Telemetry, SERP/Crawl Resilience & HealthGate (`core/imap_poller.py`, `core/lead_replenisher.py`, `core/hunter_engine.py`, `core/account_pool.py`):**
-  - Parses `X-Failed-Recipients`, `message/delivery-status`, `message/rfc822`, and raw SMTP diagnostic codes (`451`/`550`) from MIME bounce reports for immediate suppression attribution.
+- **RFC 3464 Bounce Telemetry, SERP/Crawl Resilience & HealthGate (`core/imap_poller.py`, `core/delivery_recovery.py`, `core/lead_replenisher.py`, `core/hunter_engine.py`, `core/account_pool.py`):**
+  - Parses `X-Failed-Recipients`, `message/delivery-status`, `message/rfc822`, and raw SMTP diagnostic codes (`451`/`550`/`552`/`69585`) from MIME bounce reports and separates sender-side reputation blocks (`sender_blocked`), temporary deferrals (`4xx`/`552` OverQuota), transient DNS timeouts, dead domains (`NXDOMAIN`), and genuine recipient hard bounces (`550 5.1.1`).
+  - Protects innocent prospects on sender blocks by re-routing undone sends to healthy inboxes with fresh copy while tripping `HealthGate` warmup cooldowns on blocked sender accounts, and runs periodic website alternate-email rescue (`rescue_bounced_leads_batch`) for hard-bounced or full-mailbox leads on live domains.
   - Filters relative SERP redirects (`/go/v1/`), supports throttled Yahoo organic `/RU=` extraction alongside `DDGS`, isolates per-host `asyncio.wait_for` crawl timeouts (`11s`), blocks SEO doorway domains, and prevents unprobed role addresses from receiving false `verified` scores when outbound Port 25 is blocked.
   - Computes inbox bounce rates over `status IN ('sent', 'bounced')`, resets telemetry windows via `health_reset_at` on credential re-import, keeps `warmup_only` accounts in peer warmup rotation, holds follow-ups during 24h `warmup_only` rests to preserve thread integrity, and separates transient socket timeouts from credential lockouts.
 - **Calendly Booking Sync & Reactivation Guard (`core/imap_poller.py`, `core/reactivation_agent.py`, `app.py`):**
@@ -158,6 +159,7 @@ python -m unittest discover -s tests -v
 │   ├── account_pool.py             # Inbox rotation, 14d/28d ramp & HealthGate
 │   ├── auto_scheduler.py           # Autonomous cycle runner, boot catch-up & WAL backups
 │   ├── safe_mailer.py              # Paced SMTP dispatcher & suppression enforcement
+│   ├── delivery_recovery.py        # Failure classifier, sender-block rerouting & bounce rescue
 │   ├── imap_poller.py              # IMAP listener, DSN bounce, Calendly & Sent Mail sync
 │   ├── peer_warmup_engine.py       # P2P warmup generator & spam/star sweeper
 │   ├── reply_agent.py              # Inbound classification, opt-out guard & AE closer

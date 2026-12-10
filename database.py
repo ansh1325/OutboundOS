@@ -273,6 +273,9 @@ def init_db():
         cursor.execute("ALTER TABLE outreach ADD COLUMN message_id TEXT")
     if "action_taken" not in existing_outreach_cols:
         cursor.execute("ALTER TABLE outreach ADD COLUMN action_taken TEXT")
+    if "retry_after" not in existing_outreach_cols:
+        cursor.execute("ALTER TABLE outreach ADD COLUMN retry_after TIMESTAMP")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_outreach_status_retry ON outreach(status, retry_after)")
 
     # CRM / Hunter / Pipedrive / Close Workspace Migrations
     cursor.execute("PRAGMA table_info(leads)")
@@ -284,6 +287,7 @@ def init_db():
         ("next_action", "TEXT DEFAULT ''"),
         ("next_action_at", "TIMESTAMP"),
         ("custom_demo_url", "TEXT DEFAULT ''"),
+        ("rescue_attempted_at", "TIMESTAMP"),
     ):
         if col_name not in existing_lead_cols:
             cursor.execute(f"ALTER TABLE leads ADD COLUMN {col_name} {col_def}")
@@ -764,6 +768,32 @@ def add_to_suppression_list(email: str, reason: str = "unsubscribe", conn=None):
         """, (email.strip(), reason))
         if close_conn:
             conn.commit()
+    finally:
+        if close_conn:
+            conn.close()
+
+def remove_from_suppression_list(email: str, reasons: Optional[tuple] = None, conn=None) -> int:
+    """Removes a falsely suppressed email (optionally filtered by reason) and returns rows deleted."""
+    if not email:
+        return 0
+    close_conn = False
+    if conn is None:
+        conn = get_connection()
+        close_conn = True
+    try:
+        cursor = conn.cursor()
+        if reasons:
+            placeholders = ",".join("?" for _ in reasons)
+            cursor.execute(
+                f"DELETE FROM suppression_list WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) AND reason IN ({placeholders})",
+                (email.strip(), *reasons),
+            )
+        else:
+            cursor.execute("DELETE FROM suppression_list WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))", (email.strip(),))
+        deleted = int(cursor.rowcount or 0)
+        if close_conn:
+            conn.commit()
+        return deleted
     finally:
         if close_conn:
             conn.close()

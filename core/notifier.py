@@ -108,6 +108,8 @@ class RemoteNotifier:
         warmups_win = int(summary.get("warmups_window", 0) or 0)
         leads_win = int(summary.get("leads_added_window", 0) or 0)
         bounces_win = int(summary.get("bounces_window", 0) or 0)
+        rerouted_win = int(summary.get("rerouted_window", 0) or 0)
+        rescued_win = int(summary.get("rescued_window", 0) or 0)
         inbox_rows = summary.get("per_inbox_summary") or []
 
         sent_today = int(summary.get("sent_today", 0) or 0)
@@ -136,6 +138,12 @@ class RemoteNotifier:
             f"• <b>New Leads Scraped &amp; Verified:</b> +{leads_win}",
             f"• <b>P2P Warmup Emails:</b> {warmups_win}",
             f"• <b>Bounces Caught &amp; Cleaned:</b> {bounces_win}",
+        ]
+        if rerouted_win or rescued_win:
+            lines.append(
+                f"• <b>Delivery Recovery ({window_h}h):</b> {rerouted_win} blocked/deferred re-routed | {rescued_win} alt emails rescued"
+            )
+        lines.extend([
             "",
             "<b>Today's Pipeline &amp; Totals:</b>",
             f"• <b>Emails Sent Today (PT):</b> {sent_today}" + (f" / {total_cap} cap" if total_cap else "") + f" ({new_today} new leads + {fu_today} follow-ups)",
@@ -144,7 +152,7 @@ class RemoteNotifier:
             f"• <b>Ready Lead Buffer:</b> {discovered_ready}",
             f"• <b>Genuine Replies:</b> {replied} ({rep_pct}% vs 5% YC goal) | <b>Meetings Ready:</b> {meetings} ({demo_pct}% vs 50% YC goal) | <b>Won:</b> {won_deals} (Goal: 2+ = $1k+/mo)",
             f"• <b>Warmups Today:</b> {warmups_today} | <b>Active Inboxes:</b> {active_accounts}" + (f" | <b>Auto-Retrying Inboxes:</b> {auth_retrying}" if auth_retrying else ""),
-        ]
+        ])
 
         hot_leads = summary.get("hot_pipeline_leads") or []
         if hot_leads:
@@ -426,6 +434,20 @@ class RemoteNotifier:
             cur.execute(
                 """
                 SELECT
+                    SUM(CASE WHEN status IN ('blocked', 'deferred') OR COALESCE(action_taken, '') IN ('REROUTE_AFTER_BLOCK', 'DEFERRED_RETRY') THEN 1 ELSE 0 END) as rerouted_cnt,
+                    SUM(CASE WHEN COALESCE(action_taken, '') = 'RESCUED_ALT_EMAIL' THEN 1 ELSE 0 END) as rescued_cnt
+                FROM outreach
+                WHERE created_at >= datetime('now', ?)
+                """,
+                (win_modifier,),
+            )
+            rec_row = cur.fetchone()
+            rerouted_window = int((rec_row["rerouted_cnt"] if rec_row else 0) or 0)
+            rescued_window = int((rec_row["rescued_cnt"] if rec_row else 0) or 0)
+
+            cur.execute(
+                """
+                SELECT
                     SUM(CASE WHEN sequence_step = 1 THEN 1 ELSE 0 END) as new_today,
                     SUM(CASE WHEN sequence_step BETWEEN 2 AND 5 THEN 1 ELSE 0 END) as fu_today
                 FROM outreach
@@ -580,6 +602,8 @@ class RemoteNotifier:
                 "warmups_window": warmups_window,
                 "leads_added_window": leads_added_window,
                 "bounces_window": bounces_window,
+                "rerouted_window": rerouted_window,
+                "rescued_window": rescued_window,
                 "per_inbox_summary": per_inbox_summary,
                 "sent_today": sent_today,
                 "new_leads_sent_today": new_leads_sent_today,

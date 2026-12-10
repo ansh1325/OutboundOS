@@ -47,6 +47,76 @@ class SequenceManager:
             return max(45, min(180, int((secs_left * 0.65) / per_acc_remaining)))
         return 180
 
+    @staticmethod
+    def _get_dead_domains(cursor) -> set:
+        """
+        Returns custom domains confirmed dead (NXDOMAIN / Null MX / domain_dead_mx / preflight dead DNS)
+        or with 2+ distinct bounced/suppressed addresses — never blacklists an entire live domain
+        after one remediable 550 5.1.1 individual-mailbox bounce.
+        """
+        from core.lead_replenisher import FREE_EMAIL_DOMAINS
+        dead = set()
+        cursor.execute("""
+            SELECT l.email, COALESCE(o.error_message, '') AS err
+            FROM leads l
+            LEFT JOIN outreach o ON o.lead_id = l.id AND o.status = 'bounced'
+            WHERE l.status = 'bounced' AND l.email LIKE '%@%'
+        """)
+        per_dom_emails: Dict[str, set] = {}
+        for r in cursor.fetchall():
+            em = (r["email"] or "").strip().lower()
+            if "@" not in em:
+                continue
+            dom = em.split("@", 1)[1].strip()
+            if not dom or dom in FREE_EMAIL_DOMAINS:
+                continue
+            err_low = (r["err"] or "").lower()
+            if any(tok in err_low for tok in ("nxdomain", "host or domain name not found", "name service error", "no mx", "null mx", "pre-flight mx")):
+                dead.add(dom)
+            else:
+                per_dom_emails.setdefault(dom, set()).add(em)
+        for dom, ems in per_dom_emails.items():
+            if len(ems) >= 2:
+                dead.add(dom)
+        return dead
+
+    @staticmethod
+    def _handle_dispatch_failure(
+        lead_id: int,
+        outreach_id: int,
+        account_id: Optional[int],
+        step: int,
+        to_email: str,
+        company_name: str,
+        res: Dict[str, Any],
+    ):
+        """Routes SMTP/preflight failures through unified recovery & HealthGate without duplicating cadence code."""
+        from core.delivery_recovery import handle_delivery_failure
+
+        raw_err = res.get("error") or "SMTP send failure"
+        is_pf = bool(res.get("preflight"))
+        rec = handle_delivery_failure(
+            lead_id=lead_id,
+            outreach_id=outreach_id,
+            account_id=None if is_pf else account_id,
+            sequence_step=step,
+            to_email=to_email,
+            raw_error=raw_err,
+            via_imap=False,
+            is_preflight=is_pf,
+        )
+        cat = rec.get("category")
+        if cat == "sender_blocked":
+            print(f"[DeliveryRecovery] 🛡️ Inbox blocked on Touch {step} for {company_name} ({to_email}). Rerouted={rec.get('rerouted')}.")
+            if not is_pf and account_id:
+                account_pool.evaluate_and_protect_account(account_id)
+        elif cat == "soft_bounce_temp":
+            print(f"[DeliveryRecovery] ⏳ Soft deferral on Touch {step} for {company_name} ({to_email}): {rec.get('diag')}.")
+        elif cat in ("recipient_hard_bounce", "domain_dead"):
+            print(f"[DeliveryRecovery] 🛑 Hard bounce ({cat}) for {company_name} ({to_email}). Suppressed cleanly.")
+            if not is_pf and account_id:
+                account_pool.evaluate_and_protect_account(account_id)
+
     async def process_active_cadence(self, cooldown_seconds: Optional[int] = None) -> Dict[str, Any]:
         """Runs cadence check and sends due follow-ups based on optimal spacing without holding SQLite locks."""
         from core.lead_replenisher import FREE_EMAIL_DOMAINS, is_clean_lead_email
@@ -68,12 +138,7 @@ class SequenceManager:
             """)
             active_leads = [dict(r) for r in cursor.fetchall()]
 
-            cursor.execute("SELECT email FROM leads WHERE status = 'bounced' AND email LIKE '%@%'")
-            bounced_domains = {
-                r["email"].split("@", 1)[1].strip().lower()
-                for r in cursor.fetchall()
-                if "@" in (r["email"] or "") and r["email"].split("@", 1)[1].strip().lower() not in FREE_EMAIL_DOMAINS
-            }
+            bounced_domains = self._get_dead_domains(cursor)
         finally:
             conn.close()
 
@@ -177,24 +242,49 @@ class SequenceManager:
                 try:
                     cur_r = c_r.cursor()
                     draft_row = cur_r.execute(
-                        "SELECT * FROM outreach WHERE lead_id = ? AND sequence_step = ? AND status = 'drafted'",
+                        "SELECT * FROM outreach WHERE lead_id = ? AND sequence_step = ? AND status = 'drafted' ORDER BY id DESC LIMIT 1",
                         (lead_id, next_step),
                     ).fetchone()
                     draft = dict(draft_row) if draft_row else None
+                    # Respect deferred/reroute cooldown window before retrying this step
+                    if draft and draft.get("retry_after"):
+                        try:
+                            ra_dt = datetime.fromisoformat(str(draft["retry_after"]).replace("Z", "+00:00"))
+                            if ra_dt.tzinfo is not None:
+                                ra_dt = ra_dt.astimezone(timezone.utc).replace(tzinfo=None)
+                            if ra_dt > now_utc:
+                                held_cooldown += 1
+                                continue
+                        except Exception:
+                            pass
+                    blocked_accs_rows = cur_r.execute(
+                        "SELECT DISTINCT account_id FROM outreach WHERE lead_id = ? AND sequence_step = ? AND account_id IS NOT NULL AND status IN ('blocked', 'deferred')",
+                        (lead_id, next_step),
+                    ).fetchall()
+                    excluded_acc_ids = {int(r["account_id"]) for r in blocked_accs_rows if r["account_id"] is not None}
                     prev_mid = cur_r.execute(
-                        "SELECT message_id FROM outreach WHERE lead_id = ? AND status = 'sent' AND message_id IS NOT NULL ORDER BY sequence_step DESC LIMIT 1",
+                        "SELECT message_id, account_id FROM outreach WHERE lead_id = ? AND status = 'sent' AND COALESCE(is_warmup, 0) = 0 AND message_id IS NOT NULL ORDER BY sequence_step DESC LIMIT 1",
                         (lead_id,),
                     ).fetchone()
                     fallback_mid = prev_mid["message_id"] if prev_mid else None
+                    prev_sent_acc = prev_mid["account_id"] if prev_mid else None
                 finally:
                     c_r.close()
 
-                # Just-In-Time Dynamic Generation: Only write the followup when ready to dispatch
-                if not draft:
+                # Just-In-Time Dynamic Generation (also regenerates empty body after block/deferral reroute)
+                if not draft or not (draft.get("body") or "").strip():
+                    stale_id = draft["id"] if draft else None
                     draft = await self.generate_just_in_time_followup(latest, next_step, None, None)
+                    if stale_id and draft and draft.get("id") != stale_id:
+                        _exec_write([("DELETE FROM outreach WHERE id = ?", (stale_id,))])
 
                 if draft:
-                    in_reply_to_id = latest.get("message_id") or fallback_mid
+                    use_pref_acc = None if (assigned_acc_id in excluded_acc_ids) else assigned_acc_id
+                    in_reply_to_id = (
+                        (latest.get("message_id") or fallback_mid)
+                        if (use_pref_acc and prev_sent_acc == use_pref_acc)
+                        else None
+                    )
 
                     from core.sales_qa_gate import sales_qa_gate
                     if any(tok in (draft.get("subject") or "").lower() for tok in self._BAD_SUBJ_TOKENS):
@@ -214,10 +304,11 @@ class SequenceManager:
                         subject=draft["subject"],
                         body=draft["body"],
                         in_reply_to=in_reply_to_id,
-                        preferred_account_id=assigned_acc_id
+                        preferred_account_id=use_pref_acc,
+                        exclude_account_ids=excluded_acc_ids,
                     )
                     if res.get("success"):
-                        used_acc_id = res.get("account_id") or assigned_acc_id
+                        used_acc_id = res.get("account_id") or use_pref_acc
                         msg_id = res.get("message_id")
                         ops = [(
                             "UPDATE outreach SET status = 'sent', account_id = ?, message_id = COALESCE(?, message_id), sent_at = CURRENT_TIMESTAMP WHERE id = ?",
@@ -231,24 +322,16 @@ class SequenceManager:
                     elif res.get("limit_exceeded"):
                         print(f"[Cadence] ⏳ Account {assigned_acc_id} reached Google rolling daily limit. Preserving Touch {next_step} for next cycle.")
                         continue
-                    elif res.get("bounced"):
-                        err_text = res.get("error", "SMTP 550 bounce")
-                        b_acc_id = res.get("account_id") or assigned_acc_id
-                        _exec_write([
-                            ("UPDATE outreach SET status = 'bounced', account_id = COALESCE(account_id, ?), sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP), error_message = ? WHERE id = ?", (b_acc_id, err_text, draft["id"])),
-                            ("UPDATE leads SET status = 'bounced' WHERE id = ?", (lead_id,)),
-                            ("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,)),
-                        ])
-                        print(f"[Cadence] 🛑 Lead {latest['company_name']} ({latest['email']}) hard bounced. Sequence cancelled & suppressed.")
-                    elif not res.get("held"):
-                        err_text = res.get("error", "SMTP send failure")
-                        f_acc_id = res.get("account_id") or assigned_acc_id
-                        err_low = err_text.lower()
-                        is_transient = any(tok in err_low for tok in ("11001", "getaddrinfo", "10051", "10054", "10060", "timed out", "timeout", "connection refused", "network unreachable"))
-                        if is_transient:
-                            _exec_write([("UPDATE outreach SET error_message = ? WHERE id = ?", (err_text, draft["id"]))])
-                        else:
-                            _exec_write([("UPDATE outreach SET status = 'failed', account_id = COALESCE(account_id, ?), sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP), error_message = ? WHERE id = ?", (f_acc_id, err_text, draft["id"]))])
+                    elif not res.get("held") or res.get("transient"):
+                        self._handle_dispatch_failure(
+                            lead_id=lead_id,
+                            outreach_id=draft["id"],
+                            account_id=res.get("account_id") or use_pref_acc,
+                            step=next_step,
+                            to_email=latest["email"],
+                            company_name=latest["company_name"],
+                            res=res,
+                        )
 
         return {"followups_sent": sent_followups, "held_outside_hours": held_outside_hours, "held_cooldown": held_cooldown}
 
@@ -278,14 +361,16 @@ class SequenceManager:
         try:
             cursor = conn.cursor()
             cursor.execute("""
-            SELECT l.id, l.company_name, l.email, l.location, l.campaign_id,
-                   c.icp_description, c.name as campaign_name,
-                   o.id as outreach_id, o.subject, o.body
+            SELECT l.id, l.company_name, l.email, l.location, l.campaign_id, l.decision_maker,
+                   COALESCE(l.site_signal, '') as site_signal,
+                   c.icp_description, c.offer_description, c.name as campaign_name,
+                   o.id as outreach_id, o.subject, o.body, COALESCE(o.action_taken, '') as action_taken
             FROM leads l
             JOIN campaigns c ON l.campaign_id = c.id
             JOIN outreach o ON l.id = o.lead_id
             WHERE l.status IN ('ready_for_outreach', 'audited', 'discovered')
               AND o.sequence_step = 1 AND o.status = 'drafted'
+              AND (o.retry_after IS NULL OR o.retry_after <= CURRENT_TIMESTAMP)
               AND l.email != '' AND l.email IS NOT NULL
               AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
               AND c.status = 'active'
@@ -294,12 +379,7 @@ class SequenceManager:
             """)
             pending_new_leads = [dict(r) for r in cursor.fetchall()]
 
-            cursor.execute("SELECT email FROM leads WHERE status = 'bounced' AND email LIKE '%@%'")
-            bounced_domains = {
-                r["email"].split("@", 1)[1].strip().lower()
-                for r in cursor.fetchall()
-                if "@" in (r["email"] or "") and r["email"].split("@", 1)[1].strip().lower() not in FREE_EMAIL_DOMAINS
-            }
+            bounced_domains = self._get_dead_domains(cursor)
         finally:
             conn.close()
 
@@ -336,8 +416,12 @@ class SequenceManager:
                 held_outside_hours += 1
                 continue
 
-            # Ensure an account is available and cooled down (adaptive per-account pacing across all N inboxes)
-            account = account_pool.get_next_available_account(min_cooldown_seconds=eff_cooldown)
+            # Exclude accounts that already suffered a block/deferral for this lead
+            from core.delivery_recovery import get_blocked_account_ids_for_lead
+            excluded_accs = get_blocked_account_ids_for_lead(lead["id"], sequence_step=1)
+
+            # Ensure a healthy account is available and cooled down
+            account = account_pool.get_next_available_account(min_cooldown_seconds=eff_cooldown, exclude_account_ids=excluded_accs)
             if not account:
                 wait_sec = account_pool.get_min_wait_for_available_account(min_cooldown_seconds=eff_cooldown)
                 if wait_sec is None:
@@ -346,9 +430,32 @@ class SequenceManager:
                 sleep_sec = min(max(wait_sec + 1.5, 5.0), 300.0)
                 print(f"[DailyCycle] Waiting {int(sleep_sec)}s for next account cooldown before dispatching {lead['company_name']}...")
                 await asyncio.sleep(sleep_sec)
-                account = account_pool.get_next_available_account(min_cooldown_seconds=eff_cooldown)
+                account = account_pool.get_next_available_account(min_cooldown_seconds=eff_cooldown, exclude_account_ids=excluded_accs)
                 if not account:
                     continue
+
+            # Regenerate fresh wording when rerouted from a spam-blocked inbox or rescued to a new mailbox
+            if not (lead.get("body") or "").strip() or lead.get("action_taken") in ("REROUTE_AFTER_BLOCK", "RESCUED_ALT_EMAIL"):
+                try:
+                    from core.clean_copywriter import generate_dynamic_touch1
+                    fresh = await generate_dynamic_touch1(
+                        company_name=lead["company_name"],
+                        city=lead.get("location") or "",
+                        decision_maker=lead.get("decision_maker"),
+                        lead_idx=int(lead["id"]) + 1,
+                        offer=lead.get("offer_description"),
+                        icp=lead.get("icp_description"),
+                        pitch_angle=lead.get("site_signal") or None,
+                    )
+                    if fresh and fresh.get("body"):
+                        lead["subject"] = fresh.get("subject") or lead["subject"]
+                        lead["body"] = fresh["body"]
+                        _exec_new_write([(
+                            "UPDATE outreach SET subject = ?, body = ?, angle_tag = COALESCE(?, angle_tag), action_taken = 'READY_FRESH' WHERE id = ?",
+                            (lead["subject"], lead["body"], fresh.get("angle_tag"), lead["outreach_id"]),
+                        )])
+                except Exception:
+                    pass
 
             from core.sales_qa_gate import sales_qa_gate
             qa_subj, qa_body, qa_report = await sales_qa_gate.ensure_send_ready(
@@ -364,7 +471,8 @@ class SequenceManager:
                 to_email=lead["email"],
                 subject=lead["subject"],
                 body=lead["body"],
-                preferred_account_id=account["id"]
+                preferred_account_id=account["id"],
+                exclude_account_ids=excluded_accs,
             )
             if res.get("success"):
                 acc_id = res.get("account_id")
@@ -378,24 +486,16 @@ class SequenceManager:
             elif res.get("limit_exceeded"):
                 print(f"[DailyCycle] ⏳ Account {account['email']} reached Google rolling daily limit. Preserving {lead['company_name']} for next cycle.")
                 continue
-            elif res.get("bounced"):
-                err_text = res.get("error", "SMTP 550 bounce")
-                b_acc_id = res.get("account_id") or account["id"]
-                _exec_new_write([
-                    ("UPDATE outreach SET status = 'bounced', account_id = COALESCE(account_id, ?), sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP), error_message = ? WHERE id = ?", (b_acc_id, err_text, lead["outreach_id"])),
-                    ("UPDATE leads SET status = 'bounced' WHERE id = ?", (lead["id"],)),
-                    ("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead["id"],)),
-                ])
-                print(f"[DailyCycle] 🛑 Lead {lead['company_name']} ({lead['email']}) hard bounced. Added to suppression list.")
-            elif not res.get("held"):
-                err_text = res.get("error", "SMTP send failure")
-                f_acc_id = res.get("account_id") or account["id"]
-                err_low = err_text.lower()
-                is_transient = any(tok in err_low for tok in ("11001", "getaddrinfo", "10051", "10054", "10060", "timed out", "timeout", "connection refused", "network unreachable"))
-                if is_transient:
-                    _exec_new_write([("UPDATE outreach SET error_message = ? WHERE id = ?", (err_text, lead["outreach_id"]))])
-                else:
-                    _exec_new_write([("UPDATE outreach SET status = 'failed', account_id = COALESCE(account_id, ?), sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP), error_message = ? WHERE id = ?", (f_acc_id, err_text, lead["outreach_id"]))])
+            elif not res.get("held") or res.get("transient"):
+                self._handle_dispatch_failure(
+                    lead_id=lead["id"],
+                    outreach_id=lead["outreach_id"],
+                    account_id=res.get("account_id") or account["id"],
+                    step=1,
+                    to_email=lead["email"],
+                    company_name=lead["company_name"],
+                    res=res,
+                )
 
         # Step 3: Run inbox reply poll (skip if background 2.5m listener just polled)
         from core.imap_poller import imap_poller

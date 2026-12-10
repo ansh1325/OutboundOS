@@ -8,11 +8,11 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import make_msgid
 from datetime import datetime, date, timezone
-from typing import Dict, Any, Optional, Tuple, List
+from typing import Dict, Any, Optional, Tuple, List, Set
 from database import get_connection
 from config import settings
 from core.account_pool import account_pool, get_pacific_day_start_utc_str
-from core.lead_replenisher import verify_mx
+from core.lead_replenisher import verify_mx, verify_mx_detailed
 
 class SafeMailer:
     """
@@ -94,6 +94,7 @@ class SafeMailer:
         preferred_account_id: Optional[int] = None,
         attachments: Optional[List[Dict[str, Any]]] = None,
         is_reply: bool = False,
+        exclude_account_ids: Optional[Set[int]] = None,
     ) -> Dict[str, Any]:
         """
         Dispatches plain-text email respecting assigned account continuity, strict 30/day limits,
@@ -141,14 +142,29 @@ class SafeMailer:
         # Zero-Bounce Pre-Flight Mailbox Verification (protects Gmail sender reputation from hard bounces)
         if not is_reply:
             try:
-                from core.lead_replenisher import verify_mx
                 loop = asyncio.get_running_loop()
-                mx_valid = await loop.run_in_executor(None, verify_mx, to_email)
-                if not mx_valid:
+                mx_res = await loop.run_in_executor(None, verify_mx_detailed, to_email)
+                mx_state = mx_res.get("state", "invalid")
+                if mx_state == "transient":
+                    return {
+                        "success": False,
+                        "held": True,
+                        "transient": True,
+                        "bounced": False,
+                        "error": f"Transient DNS/network check ({mx_res.get('reason')}); holding safely.",
+                    }
+                if mx_state != "valid":
                     from database import add_to_suppression_list
                     add_to_suppression_list(to_email, reason="preflight_mx_failed")
-                    print(f"[SafeMailer] 🛑 Pre-flight verification failed for {to_email}. Address suppressed WITHOUT sending from Gmail.")
-                    return {"success": False, "held": False, "bounced": True, "error": "Pre-flight MX verification failed (dead domain or non-existent recipient)."}
+                    print(f"[SafeMailer] 🛑 Pre-flight verification failed for {to_email} ({mx_res.get('reason')}). Suppressed WITHOUT touching Gmail.")
+                    return {
+                        "success": False,
+                        "held": False,
+                        "bounced": True,
+                        "preflight": True,
+                        "category": "domain_dead" if "dns_" in str(mx_res.get("reason") or "") or "mx" in str(mx_res.get("reason") or "") else "recipient_hard_bounce",
+                        "error": f"Pre-flight MX verification failed ({mx_res.get('reason')}).",
+                    }
             except Exception:
                 pass
 
@@ -179,13 +195,13 @@ class SafeMailer:
                     }
 
         if not account:
-            account = account_pool.get_next_available_account()
+            account = account_pool.get_next_available_account(exclude_account_ids=exclude_account_ids)
             if not account:
                 summary = account_pool.get_pool_summary()
                 if summary.get("remaining_capacity", 0) > 0:
                     wait_sec = min(60, max(5, int(getattr(account_pool, "get_min_wait_for_available_account", lambda: 15)())))
                     await asyncio.sleep(wait_sec)
-                    account = account_pool.get_next_available_account()
+                    account = account_pool.get_next_available_account(exclude_account_ids=exclude_account_ids)
                     if not account and account_pool.get_pool_summary().get("remaining_capacity", 0) > 0:
                         return {
                             "success": False,
@@ -413,23 +429,26 @@ class SafeMailer:
                 "account_id": acc_id
             }
 
-        is_bounce = any(token in err_low for token in ["user unknown", "recipient address rejected", "mailbox unavailable", "no such user", "does not exist", "5.1.1", "550"])
+        from core.delivery_recovery import classify_delivery_failure
+
+        cls = classify_delivery_failure(err_msg)
+        cat = cls["category"]
+        is_bounce = cat in ("recipient_hard_bounce", "domain_dead")
         is_auth_err = any(token in err_low for token in ["535", "authentication", "username and password not accepted", "invalid credentials", "application-specific password"])
-        is_block = any(token in err_low for token in ["554", "535", "blocked", "denied", "spam detected", "suspicious activity", "blacklist"])
-        
+        is_block = (cat == "sender_blocked") or is_auth_err
+        is_soft_deferred = (cat == "soft_bounce_temp")
+        is_transient = (not is_auth_err) and (cat == "transient_network")
+
         if is_bounce:
             from database import add_to_suppression_list
-            add_to_suppression_list(to_email, reason="smtp_hard_bounce")
-            print(f"[SafeMailer] 🛑 Bounce detected for {to_email}. Address added to permanent suppression list.")
+            add_to_suppression_list(to_email, reason="domain_dead_mx" if cat == "domain_dead" else "smtp_hard_bounce")
+            print(f"[SafeMailer] 🛑 Hard bounce ({cat}) for {to_email}. Added to permanent suppression list.")
 
         if acc_id:
             conn = get_connection()
             try:
                 cursor = conn.cursor()
                 status_update = "degraded" if (is_bounce or is_block or is_auth_err) else "healthy"
-                is_transient = (not is_auth_err and not is_bounce) and any(
-                    token in err_low for token in ["11001", "getaddrinfo", "10051", "10054", "10060", "10061", "timed out", "timeout", "connection refused", "network unreachable"]
-                )
                 if is_auth_err:
                     cursor.execute("""
                     UPDATE email_accounts
@@ -453,12 +472,15 @@ class SafeMailer:
             account_pool.invalidate_cache()
 
         return {
-            "success": False, 
-            "bounced": is_bounce, 
-            "blocked": is_block, 
-            "error": err_msg, 
-            "account_used": from_email, 
-            "account_id": acc_id
+            "success": False,
+            "category": cat,
+            "bounced": is_bounce,
+            "blocked": is_block,
+            "soft_deferred": is_soft_deferred,
+            "transient": is_transient,
+            "error": err_msg,
+            "account_used": from_email,
+            "account_id": acc_id,
         }
 
     async def wait_human_delay(self, active_accounts: int = 1, catchup_mode: bool = False):

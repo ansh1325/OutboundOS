@@ -111,7 +111,8 @@ class IMAPPoller:
             clean_text = re.sub(r"<[^>]+>", " ", clean_text)
             clean_text = re.sub(r"[ \t]+", " ", clean_text).strip()
         if dsn_extras:
-            clean_text = f"{clean_text}\n\n" + "\n".join(dsn_extras)
+            dsn_block = "\n".join(dsn_extras)
+            clean_text = f"{dsn_block}\n\n{clean_text}" if clean_text else dsn_block
         return clean_text.strip()
 
     def _parse_sender_email(self, from_raw: str) -> str:
@@ -407,6 +408,7 @@ class IMAPPoller:
                                 ("UNSEEN", 60),
                                 (f'(SINCE "{since_str}")', 60),
                                 ('(FROM "mailer-daemon")', 10),
+                                ('(FROM "postmaster")', 10),
                             ):
                                 try:
                                     st_q, q_msgs = mail.uid("search", None, query_expr)
@@ -535,7 +537,7 @@ class IMAPPoller:
                                     "in_reply_to": in_reply_to,
                                     "references": references,
                                     "date": date_hdr,
-                                    "body": body_text[:2800],
+                                    "body": body_text[:4500],
                                     "flagged_inline": flagged_inline,
                                 })
 
@@ -769,11 +771,29 @@ class IMAPPoller:
                     if cursor.fetchone():
                         continue
 
-                    found_emails = re.findall(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', reply["body"])
+                    from core.delivery_recovery import handle_delivery_failure
+
+                    body_txt = reply.get("body") or ""
+                    priority_chunks = re.findall(
+                        r"(?:X-Failed-Recipients|Final-Recipient|Original-Recipient)\s*:[^\r\n]+",
+                        body_txt,
+                        re.IGNORECASE,
+                    )
+                    priority_emails = []
+                    for ch in priority_chunks:
+                        priority_emails.extend(re.findall(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', ch))
+                    all_body_emails = re.findall(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', body_txt)
+                    found_emails = list(dict.fromkeys(priority_emails + all_body_emails))
+
                     matched_lead = None
                     for candidate_email in found_emails:
                         cand_clean = candidate_email.lower()
-                        if cand_clean == account.get("email", "").lower() or "google" in cand_clean or "microsoft" in cand_clean:
+                        if (
+                            cand_clean == account.get("email", "").lower()
+                            or "google" in cand_clean
+                            or "microsoft" in cand_clean
+                            or cand_clean.startswith(("mailer-daemon@", "postmaster@", "noreply@", "no-reply@"))
+                        ):
                             continue
                         cursor.execute("SELECT id, company_name, email FROM leads WHERE lower(email) = ?", (cand_clean,))
                         row = cursor.fetchone()
@@ -789,21 +809,67 @@ class IMAPPoller:
 
                         b_lead_id = matched_lead["id"]
                         b_email = matched_lead["email"]
-                        diag_m = re.search(r"(?:Diagnostic-Code:[^\n]*|55[0-9]\s+[^\r\n]{8,140})", reply["body"], re.IGNORECASE)
-                        diag_txt = diag_m.group(0).strip()[:180] if diag_m else "Mailer-daemon delivery failure"
-                        print(f"[IMAPPoller] 🛑 Inbound Hard Bounce detected for {b_email} ({matched_lead['company_name']}): {diag_txt}")
+                        poll_acc_id = account.get("id")
+                        outreach_hit = cursor.execute(
+                            """
+                            SELECT id, account_id, sequence_step
+                            FROM outreach
+                            WHERE lead_id = ? AND status = 'sent' AND COALESCE(is_warmup, 0) = 0
+                            ORDER BY CASE WHEN account_id = ? THEN 0 ELSE 1 END, id DESC
+                            LIMIT 1
+                            """,
+                            (b_lead_id, poll_acc_id),
+                        ).fetchone()
+                        b_outreach_id = outreach_hit["id"] if outreach_hit else None
+                        attributed_acc_id = (outreach_hit["account_id"] if outreach_hit and outreach_hit["account_id"] else poll_acc_id)
+                        b_step = int(outreach_hit["sequence_step"]) if outreach_hit and outreach_hit["sequence_step"] else 1
 
-                        cursor.execute("""
-                        INSERT OR IGNORE INTO suppression_list (email, reason)
-                        VALUES (LOWER(?), 'imap_bounce_daemon')
-                        """, (b_email.strip(),))
-                        cursor.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (b_lead_id,))
-                        cursor.execute("""
-                        UPDATE outreach SET status = 'bounced', error_message = ?
-                        WHERE id = (SELECT id FROM outreach WHERE lead_id = ? AND status = 'sent' ORDER BY id DESC LIMIT 1)
-                        """, (diag_txt, b_lead_id))
-                        cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (b_lead_id,))
+                        rec = handle_delivery_failure(
+                            lead_id=b_lead_id,
+                            outreach_id=b_outreach_id,
+                            account_id=attributed_acc_id,
+                            sequence_step=b_step,
+                            to_email=b_email,
+                            raw_error=body_txt,
+                            via_imap=True,
+                            conn=conn,
+                        )
                         conn.commit()
+
+                        cat = rec.get("category")
+                        if cat == "sender_blocked":
+                            print(
+                                f"[IMAPPoller] 🛡️ Sender Block detected on {account.get('email')} for {b_email} "
+                                f"({matched_lead['company_name']}): {rec.get('diag')}. Prospect protected & rerouted={rec.get('rerouted')}."
+                            )
+                        elif cat == "soft_bounce_temp":
+                            print(
+                                f"[IMAPPoller] ⏳ Soft deferral for {b_email} ({matched_lead['company_name']}): "
+                                f"{rec.get('diag')}. Deferred safely (rerouted={rec.get('rerouted')})."
+                            )
+                        else:
+                            print(
+                                f"[IMAPPoller] 🛑 Hard Bounce ({cat}) for {b_email} ({matched_lead['company_name']}): "
+                                f"{rec.get('diag')}"
+                            )
+
+                        if cat in ("sender_blocked", "recipient_hard_bounce", "domain_dead"):
+                            gate_res = account_pool.evaluate_and_protect_account(attributed_acc_id)
+                            if gate_res.get("tripped_cooldown"):
+                                try:
+                                    from core.notifier import notifier
+                                    import html as _h
+                                    asyncio.ensure_future(
+                                        notifier.send_telegram_alert(
+                                            f"⚠️ <b>Inbox Protected by HealthGate</b>\n"
+                                            f"Inbox <code>{_h.escape(str(account.get('email') or ''))}</code> moved to <b>24h Warmup Rest</b> "
+                                            f"due to {cat.replace('_', ' ')} rejections (Blocks 7d: {gate_res['health'].get('blocks_7d', 0)}, "
+                                            f"Bounces 7d: {gate_res['health'].get('bounces_7d', 0)}).\n"
+                                            f"Pending leads automatically routed to healthy inboxes."
+                                        )
+                                    )
+                                except Exception:
+                                    pass
 
                         loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
                     continue

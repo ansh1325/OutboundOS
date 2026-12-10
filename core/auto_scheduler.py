@@ -335,6 +335,21 @@ class AutoScheduler:
             except Exception as e:
                 print(f"[AutoScheduler] Human follow-up tracker notice: {e}")
 
+            # 3d. Autonomous Undelivered & Bounce Recovery (heal misclassified blocks + website alt-email rescue)
+            try:
+                from core.delivery_recovery import heal_misclassified_deliveries_once, rescue_bounced_leads_batch
+                heal_misclassified_deliveries_once()
+                if self._hours_since_state("last_bounce_rescue_run", min_hours=1.5):
+                    rescue_res = await asyncio.wait_for(rescue_bounced_leads_batch(max_leads=5), timeout=45.0)
+                    set_system_state("last_bounce_rescue_run", now_str)
+                    if rescue_res.get("rescued", 0) > 0:
+                        print(f"[AutoScheduler] BounceRescue recovered {rescue_res['rescued']} alternative contact(s).")
+            except asyncio.TimeoutError:
+                set_system_state("last_bounce_rescue_run", now_str)
+                print("[AutoScheduler] BounceRescue wave timeboxed cleanly (45s).")
+            except Exception as e:
+                print(f"[AutoScheduler] BounceRescue notice: {e}")
+
             # 4. Autonomous Second Brain OS Evolution (max once per day)
             if self._hours_since_state("last_brain_run", min_hours=20.0):
                 try:

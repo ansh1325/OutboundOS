@@ -490,30 +490,42 @@ def _decode_cfemail(hex_str: str) -> str:
         return ""
 
 
-def verify_mx(email: str) -> bool:
-    """Verifies live DNS MX records (rejects RFC 7505 Null MX dot '.') and probes primary MX when reachable."""
-    if not email or '@' not in email:
-        return False
-    domain = email.split('@')[1].strip().lower()
+def verify_mx_detailed(email: str) -> Dict[str, Any]:
+    """
+    Verifies live DNS MX records and optional SMTP RCPT TO while separating genuine invalid domains
+    (NXDOMAIN / NoAnswer / Null MX / SMTP 550 user unknown) from transient resolver/network timeouts.
+    """
+    if not email or "@" not in email:
+        return {"valid": False, "state": "invalid", "reason": "invalid_email_format"}
+    domain = email.split("@", 1)[1].strip().lower()
+    if not domain or "." not in domain:
+        return {"valid": False, "state": "invalid", "reason": "invalid_domain"}
     try:
-        answers = dns.resolver.resolve(domain, 'MX', lifetime=4.0)
+        answers = dns.resolver.resolve(domain, "MX", lifetime=4.0)
         if not answers:
-            return False
-        # Strip trailing dot, lowercase, and filter out Null MX ('.') or empty
-        mx_hosts = [str(r.exchange).rstrip('.').strip().lower() for r in sorted(answers, key=lambda r: getattr(r, 'preference', 10))]
+            return {"valid": False, "state": "invalid", "reason": "empty_mx"}
+        mx_hosts = [
+            str(r.exchange).rstrip(".").strip().lower()
+            for r in sorted(answers, key=lambda r: getattr(r, "preference", 10))
+        ]
         bad_mx_tokens = ("park", "sedoparking", "bodis", "above.com", "expired", "nullmx")
         valid_mx = [
-            h for h in mx_hosts
-            if h and h not in (".", "localhost", "127.0.0.1", "0.0.0.0")
+            h
+            for h in mx_hosts
+            if h
+            and h not in (".", "localhost", "127.0.0.1", "0.0.0.0")
             and not any(tok in h for tok in bad_mx_tokens)
         ]
         if not valid_mx:
-            return False
+            return {"valid": False, "state": "invalid", "reason": "null_or_parked_mx"}
         mx_hosts = valid_mx
-    except Exception:
-        return False
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer) as exc:
+        return {"valid": False, "state": "invalid", "reason": f"dns_{type(exc).__name__.lower()}"}
+    except (dns.resolver.LifetimeTimeout, dns.resolver.NoNameservers, TimeoutError, OSError) as exc:
+        return {"valid": False, "state": "transient", "reason": f"dns_transient_{type(exc).__name__.lower()}"}
+    except Exception as exc:
+        return {"valid": False, "state": "transient", "reason": f"dns_error_{type(exc).__name__.lower()}"}
 
-    # Optional fast SMTP RCPT mailbox existence check (skips immediately when ISP blocks port 25)
     from core.nominative_enricher import is_port_25_blocked, mark_port_25_blocked
     primary_mx = mx_hosts[0] if mx_hosts else ""
     if primary_mx and not is_port_25_blocked():
@@ -523,15 +535,22 @@ def verify_mx(email: str) -> bool:
                 smtp.mail("verify@gmail.com")
                 code, msg = smtp.rcpt(email)
                 msg_txt = msg.decode("utf-8", errors="ignore").lower() if isinstance(msg, bytes) else str(msg).lower()
-                if code in (550, 551, 552, 553, 554, 511) or any(
-                    tok in msg_txt for tok in ("user unknown", "no such user", "does not exist", "recipient rejected", "mailbox unavailable")
+                # Do NOT mark temp 4xx deferrals or full-mailbox 552 as non-existent user
+                if code in (550, 551, 553, 511) or (
+                    code not in (421, 450, 451, 452, 552)
+                    and any(tok in msg_txt for tok in ("user unknown", "no such user", "does not exist", "recipient rejected", "mailbox unavailable"))
                 ):
-                    return False
+                    return {"valid": False, "state": "invalid", "reason": f"smtp_rcpt_{code}"}
         except (TimeoutError, OSError):
             mark_port_25_blocked()
         except Exception:
             pass
-    return True
+    return {"valid": True, "state": "valid", "reason": "ok", "mx_host": primary_mx}
+
+
+def verify_mx(email: str) -> bool:
+    """Verifies live DNS MX records (rejects RFC 7505 Null MX dot '.') and probes primary MX when reachable."""
+    return bool(verify_mx_detailed(email).get("valid"))
 
 async def _extract_site_intelligence_with_llm(site_text: str, url: str, candidate_emails: Optional[List[str]] = None) -> Dict[str, Any]:
     """Uses AI to score ICP fit, pick the highest-value decision-maker email, extract true brand & owner name, and find a factual pitch angle."""
