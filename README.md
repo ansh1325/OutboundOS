@@ -1,12 +1,6 @@
 # ⚡ OutboundOS: Open-Source Autonomous Cold Outreach & Deliverability OS
 
-[![GitHub Stars](https://img.shields.io/github/stars/ansh1325/OutboundOS?style=for-the-badge&logo=github&color=f59e0b)](https://github.com/ansh1325/OutboundOS/stargazers)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](requirements.txt)
-
 **The $0/month, self-hosted alternative to Instantly ($97/mo), Smartlead ($94/mo), and Lemlist ($149/mo).**
-
-> ⭐ Thank you for our first GitHub star! If OutboundOS saves you \$100+/month on cold email SaaS, drop a star on the repo to help other builders find it.
 
 Built with Python, FastAPI, and SQLite (WAL mode). Clone it, paste your free LLM API key right inside the chat UI, connect 1 to 100+ email domains (Namecheap, Gmail/Google Workspace, Outlook, Zoho, or custom SMTP), agree on your ideal target customer in plain English, and let OutboundOS run **24/7** on your laptop or an **Oracle Cloud Always Free 24 GB RAM VPS**.
 
@@ -63,21 +57,21 @@ The AI Strategist will ask smart follow-ups until you both agree on the exact cu
 
 ---
 
-## 🔥 What Just Dropped
+## 🔥 Core Technical Architecture & Recent Changes
 
-- **🙋 1-on-1 Human Handoff, Gmail Sent Sync & 5-Touch Spaced Follow-Up Reminders (`core/human_followup_tracker.py`, `core/imap_poller.py`):**
-  - Automatically locks `human_handoff = 1` when a prospect requests a demo/walkthrough or reaches booking/deal stage so AI automation steps back completely.
-  - Syncs manual replies you send directly inside Gmail (`[Gmail]/Sent Mail`) and pings you on Telegram at progressive closing intervals (**`+2d → +3d → +4d → +5d → +6d`**, capped at **5 reminders**), then stays quiet permanently unless the prospect replies.
-- **📅 Zero-Setup Calendly Auto-Booking Sync (`IMAPPoller` & `POST /api/webhooks/calendly`):**
-  - Automatically matches `notifications@calendly.com` and Google Calendar confirmations to your CRM lead, promotes them to `meeting_booked`, cancels queued follow-ups, generates the pre-call brief, and alerts you on Telegram.
-- **📊 Unified CRM Pipeline, Hunter Verifier & Live Simulator (`/crm`, `/demo`, `core/crm_engine.py`, `core/hunter_engine.py`):**
-  - Full deal pipeline board (`/crm`) with thread timeline, manual in-thread reply composer, 1-on-1 handoff lock, Hunter-equivalent DNS/MX/SPF/DMARC domain inspection, and an interactive `/demo` missed-call simulator.
-- **🏢 Full-Stack Autonomous Sales Team Suite:**
-  - **VP of Sales Pre-Send QA Gate (`core/sales_qa_gate.py`):** Grades every cold Touch 1–5 email (`0–100`) before SMTP dispatch — blocking spam triggers, unresolved placeholders, raw cold URLs, and fabricated facts, with automatic 1-shot LLM rewrite when needed.
-  - **Account Executive (AE) Deal Room & Objection Playbooks (`core/ae_deal_room.py`):** Detects common B2B objections (`answering_service`, `too_busy`, `send_info`, `skeptical_ai`), injects peer-to-peer AE counter-playbooks into `ReplyAgent`, and auto-generates a 15-minute Pre-Call Cheat Sheet in `dossiers` for `MEETING_READY` / `ASYNC_DEAL_READY` leads.
-  - **CRO & RevOps Executive Intelligence (`core/revops_intel.py` & `GET /api/revops/executive-summary`):** Live pipeline funnel, conversion rates, sequence step attribution (Touches 1–5), Lead Quality Tiering (`Tier A/B/C`), top-converting subjects, and CRO action recommendations.
-  - **Sender Domain SPF/DMARC Health Audit (`GET /api/accounts/dns-health`):** Checks `v=spf1` and `_dmarc.<domain>` DNS TXT records across all active and warmup sender domains.
-  - **Enterprise Reliability, RFC Bounce Shield & DB Maintenance:** Deterministic pre-LLM opt-out shield (`unsubscribe`, `stop emailing`), RFC `message/delivery-status` + `X-Failed-Recipients` hard-bounce parsing (`core/imap_poller.py`), doorway/rank-and-rent domain filtering, honest unprobed role-email scoring (`core/hunter_engine.py`), `SecondBrainOS` anti-hallucination guard, 12h SQLite WAL checkpoints with rolling 5-day backups, and transient-network retry protection.
+- **1-on-1 Human Handoff State Machine & `[Gmail]/Sent Mail` Sync (`core/human_followup_tracker.py`, `core/imap_poller.py`):**
+  - Resolves cross-domain conversation threads (`In-Reply-To`/`References` + `processed_inbox_messages`), synchronizes outbound replies sent manually from Gmail (`HUMAN_GMAIL_SENT`), and tracks `human_last_outbound_at` / `human_last_nudge_at` per lead.
+  - Locks `human_handoff = 1` automatically on `NEEDS_HUMAN_REVIEW`, `MEETING_READY`, `ASYNC_DEAL_READY`, and manual CRM locks so automated cadences/reactivation stay halted. Fires progressive spaced Telegram reminders (`+48h → +72h → +96h → +120h → +144h`, quiet-hour gated, capped at 5 nudges) and switches permanently to reply-only alerting thereafter.
+- **RFC 3464 Bounce Telemetry, SERP/Crawl Resilience & HealthGate (`core/imap_poller.py`, `core/lead_replenisher.py`, `core/hunter_engine.py`, `core/account_pool.py`):**
+  - Parses `X-Failed-Recipients`, `message/delivery-status`, `message/rfc822`, and raw SMTP diagnostic codes (`451`/`550`) directly out of MIME bounce reports to enforce immediate suppression and accurate send attribution.
+  - Filters relative SERP redirects (`/go/v1/`), adds throttled Yahoo organic `/RU=` HTML parsing alongside `DDGS`, isolates per-host `asyncio.wait_for` crawl timeouts (`11s`), removes synthetic seed domain generation, blocks doorway/rank-and-rent SEO domains, and prevents unprobed role prefixes from receiving false `verified` confidence when outbound Port 25 is blocked.
+  - Fixes `get_account_health_metrics` bounce denominator (`status IN ('sent', 'bounced')`), honors `health_reset_at` on credential re-import, keeps `warmup_only` inboxes in the P2P warmup mesh, holds follow-ups during 24h `warmup_only` cooldowns to preserve Gmail thread continuity, and isolates transient socket failures from auth lockouts.
+- **Calendly Synchronization & Post-Booking Suppression (`core/imap_poller.py`, `core/reactivation_agent.py`, `app.py`):**
+  - Parses `notifications@calendly.com` and `calendar-notification@google.com` confirmations in IMAP (plus HMAC-verified `POST /api/webhooks/calendly`), promotes matched leads to `meeting_booked`, cancels pending drafts, and excludes booked leads from Phase 2 reactivation sweeps.
+- **LLM Structured JSON Resilience, Lock-Free DB Scheduling & CRM (`/crm`, `/demo`, `core/llm_client.py`, `core/auto_scheduler.py`):**
+  - Routes `json_mode=True` with structured `response_format` (`max_tokens=2048` + graceful fallback on `json_validate_failed`), dynamic Groq TPD retry parsing, non-blocking `AutoScheduler` task execution, lock-free short SQLite transactions across SMTP/sleep awaits, 12h `PRAGMA wal_checkpoint(TRUNCATE)` with rolling 5-day backups, unified `/crm` Kanban + thread composer, Hunter DNS/SPF/DMARC verifier (`/api/hunter/verify-email`), and `/demo` missed-call intake simulator.
+- **Autonomous Revenue & Pre-Send QA Pipeline (`core/sales_qa_gate.py`, `core/ae_deal_room.py`, `core/revops_intel.py`):**
+  - Enforces pre-dispatch copy scoring (`0–100`) blocking placeholders, spam phrases, and ungrounded claims across Touches 1–5; injects objection counter-playbooks and pre-call deal briefs for `MEETING_READY` / `ASYNC_DEAL_READY` leads; exposes live funnel attribution (`/api/revops/executive-summary`) and sender SPF/DMARC domain checks (`/api/accounts/dns-health`).
 - **💬 Antigravity-Style Targeting Workspace (`/chat` & `python chat.py`):**
   - Configure **any LLM API key** (**OpenAI ChatGPT**, **Anthropic Claude**, **Google Gemini**, **Groq**, **OpenRouter**, **Zhipu GLM**, or **Local Llama via Ollama**) directly in the UI with **Auto-Fallback** across configured keys — plus optional **Anymail Finder** enrichment.
   - Talk to the **AI Targeting Strategist** like ChatGPT/Claude: start vague (*"plumbers"* or *"SaaS"*), let the agent push back, refine niche/location/decision-maker together, and confirm in plain English (*"looks good, start targeting"*) to launch immediately.
