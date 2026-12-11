@@ -53,6 +53,14 @@ JARGON_PHRASES = (
     "capture flow",
     "our system works quietly",
     "already extracted on a job",
+    "plain-text walkthrough",
+    "plain text walkthrough",
+    "plain-text walk-through",
+    "plain-text example",
+    "plain text example",
+    "plain-text demo",
+    "handle 24/7 missed-call",
+    "handle missed-call recovery",
 )
 
 PUSHY_SALES_PHRASES = (
@@ -76,6 +84,12 @@ PUSHY_SALES_PHRASES = (
     "within 60 seconds",
     "dispatcher is the bottleneck",
     "visual capture",
+    "plain-text walkthrough",
+    "plain text walkthrough",
+    "plain-text walk-through",
+    "plain-text example",
+    "plain text example",
+    "plain-text demo",
     "ask one",
     "conversational question:",
     "your team's phone /",
@@ -206,7 +220,7 @@ class SalesQAGate:
         for j in JARGON_PHRASES:
             if j in low_all:
                 issues.append(f"jargon:{j}")
-                score -= 20
+                score -= 35
         for p in PUSHY_SALES_PHRASES:
             if p in low_all:
                 issues.append(f"pushy_sales:{p}")
@@ -267,6 +281,7 @@ class SalesQAGate:
         txt = re.sub(r"(?i)\n*(?:-\s*)?aaron\s*$", "", txt).strip()
         # Repair generic 'I help water keep...' artifacts if a junk brand leaked into body
         txt = re.sub(r"\bI help (?:›\s*)?water keep\b", "I help local restoration teams keep", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\bplain[- ]text\s+(?:walk[- ]?through|example|demo)\b", "quick walkthrough", txt, flags=re.IGNORECASE)
 
         # Repair broken scraped greetings on already-drafted emails before dispatch
         lines = txt.splitlines()
@@ -306,7 +321,7 @@ class SalesQAGate:
                 f"Rules:\n"
                 f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks, zero unicode em-dashes.\n"
                 f"- Keep it crisp and human (35 to 75 words max): speak directly like Ansh to a business owner catching unanswered callers' street addresses & damage photos straight to dispatch, ending with casual '- Ansh'. Never say 'developer'/'software builder'/'small tool', NEVER mention 'custom demo', 'within 60 seconds', or 'money-back guarantee', and end with ONE simple question.\n"
-                f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly').\n"
+                f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly', 'plain-text walkthrough').\n"
                 f"- STRICT ZERO-LIE RULE: NEVER invent floods, storms, cleanups, dates, streets, or awards.\n"
                 f'Return ONLY JSON: {{"subject": "...", "body": "..."}}'
             )

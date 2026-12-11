@@ -4,7 +4,11 @@ from typing import Dict, Any, List, Optional
 from database import get_connection
 from core.safe_mailer import safe_mailer
 from core.account_pool import account_pool
-from core.timezone_helper import is_within_prospect_business_hours
+from core.timezone_helper import (
+    evaluate_prospect_send_timing,
+    is_within_prospect_business_hours,
+    should_hold_for_audience_peak,
+)
 
 class SequenceManager:
     """
@@ -33,19 +37,19 @@ class SequenceManager:
     @staticmethod
     def _compute_adaptive_cooldown_seconds(remaining_capacity: int, active_accounts: int) -> int:
         """
-        Computes per-account cooldown so remaining daily quota finishes before US close,
-        even after mid-day shutdowns or when scaling across N accounts.
+        Spreads daily quota across US morning -> midday -> late-day audience reply peaks
+        instead of blasting 100% in the first hour, accelerating automatically if < 4.5h remain.
         """
         if remaining_capacity <= 0 or active_accounts <= 0:
-            return 180
+            return 240
         from zoneinfo import ZoneInfo
         now_pt = datetime.now(ZoneInfo("America/Los_Angeles"))
-        close_pt = now_pt.replace(hour=20, minute=30, second=0, microsecond=0)
+        close_pt = now_pt.replace(hour=19, minute=30, second=0, microsecond=0)
         secs_left = max(300.0, (close_pt - now_pt).total_seconds())
         per_acc_remaining = max(1, (remaining_capacity + active_accounts - 1) // active_accounts)
         if secs_left <= 4.5 * 3600.0:
             return max(45, min(180, int((secs_left * 0.65) / per_acc_remaining)))
-        return 180
+        return max(240, min(900, int((secs_left * 0.55) / per_acc_remaining)))
 
     @staticmethod
     def _get_dead_domains(cursor) -> set:
@@ -126,9 +130,9 @@ class SequenceManager:
             cursor = conn.cursor()
             # Only get leads that have been contacted and HAVE NOT replied or unsubscribed
             cursor.execute("""
-            SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id,
+            SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id, l.campaign_id,
                    l.decision_maker, COALESCE(l.site_signal, '') as site_signal, COALESCE(l.lead_score, 0) as lead_score,
-                   c.icp_description, c.offer_description, c.name as campaign_name,
+                   c.icp_description, c.offer_description, c.name as campaign_name, c.strategy_json,
                    o.id as outreach_id, o.sequence_step, o.subject, o.body, o.sent_at, o.message_id
             FROM leads l
             JOIN campaigns c ON l.campaign_id = c.id
@@ -186,7 +190,31 @@ class SequenceManager:
             finally:
                 c_w.close()
 
+        # Evaluate timing across interleaved leads so prospects currently in Peak Reply Windows always send first
+        from zoneinfo import ZoneInfo
+        now_pt_cad = datetime.now(ZoneInfo("America/Los_Angeles"))
+        late_catchup_cad = now_pt_cad.hour >= 14
+        scored_interleaved = []
+        has_peak_fu_peers = False
         for lead_id, latest in interleaved_leads:
+            ind_hint = f"{latest.get('icp_description') or ''} {latest.get('campaign_name') or ''} {latest.get('company_name') or ''}"
+            timing = evaluate_prospect_send_timing(
+                latest.get("location", ""),
+                industry=ind_hint,
+                campaign_id=latest.get("campaign_id"),
+                strategy_json=latest.get("strategy_json"),
+            )
+            if timing.get("tier", 0) >= 2:
+                has_peak_fu_peers = True
+            scored_interleaved.append((lead_id, latest, timing))
+        # Preserve per-account round-robin order within peak (tier>=2) first, then off-peak leads
+        scored_interleaved = [
+            item for item in scored_interleaved if item[2].get("tier", 0) >= 2
+        ] + [
+            item for item in scored_interleaved if item[2].get("tier", 0) < 2
+        ]
+
+        for lead_id, latest, timing in scored_interleaved:
             em_low = (latest.get("email") or "").strip().lower()
             em_dom = em_low.split("@", 1)[1] if "@" in em_low else ""
             if (em_dom in bounced_domains) or (not is_clean_lead_email(em_low)):
@@ -230,10 +258,13 @@ class SequenceManager:
 
             # Ensure both calendar spacing AND elapsed hours (min wait minus 6h tolerance for jitter)
             if days_passed >= required_wait and hours_elapsed >= (required_wait * 24 - 6):
-                # Prospect Timezone & Industry Peak Window Check FIRST (saves 100k+ daily LLM tokens when held)
-                ind_hint = f"{latest.get('icp_description') or ''} {latest.get('campaign_name') or ''} {latest.get('company_name') or ''}"
-                in_window, tz_desc = is_within_prospect_business_hours(latest.get("location", ""), industry=ind_hint)
-                if not in_window:
+                # Prospect Timezone & Audience Peak Reply Window Check FIRST
+                hold_peak, tz_desc = should_hold_for_audience_peak(
+                    timing,
+                    has_peak_peers=has_peak_fu_peers,
+                    allow_late_catchup=late_catchup_cad,
+                )
+                if hold_peak:
                     held_outside_hours += 1
                     print(f"[Cadence] Holding Touch {next_step} for {latest['company_name']}: {tz_desc}")
                     continue
@@ -362,8 +393,8 @@ class SequenceManager:
             cursor = conn.cursor()
             cursor.execute("""
             SELECT l.id, l.company_name, l.email, l.location, l.campaign_id, l.decision_maker,
-                   COALESCE(l.site_signal, '') as site_signal,
-                   c.icp_description, c.offer_description, c.name as campaign_name,
+                   COALESCE(l.site_signal, '') as site_signal, COALESCE(l.lead_score, 0) as lead_score,
+                   c.icp_description, c.offer_description, c.name as campaign_name, c.strategy_json,
                    o.id as outreach_id, o.subject, o.body, COALESCE(o.action_taken, '') as action_taken
             FROM leads l
             JOIN campaigns c ON l.campaign_id = c.id
@@ -393,7 +424,25 @@ class SequenceManager:
             finally:
                 c_w.close()
 
+        from zoneinfo import ZoneInfo
+        now_pt_new = datetime.now(ZoneInfo("America/Los_Angeles"))
+        late_catchup_new = now_pt_new.hour >= 14
+        scored_new_leads = []
+        has_peak_new_peers = False
         for lead in pending_new_leads:
+            ind_hint = f"{lead.get('icp_description') or ''} {lead.get('campaign_name') or ''} {lead.get('company_name') or ''}"
+            timing = evaluate_prospect_send_timing(
+                lead.get("location", ""),
+                industry=ind_hint,
+                campaign_id=lead.get("campaign_id"),
+                strategy_json=lead.get("strategy_json"),
+            )
+            if timing.get("tier", 0) >= 2:
+                has_peak_new_peers = True
+            scored_new_leads.append((lead, timing))
+        scored_new_leads.sort(key=lambda item: (item[1].get("tier", 0), int(item[0].get("lead_score") or 0)), reverse=True)
+
+        for lead, timing in scored_new_leads:
             # Skip already-bounced domains or newly blocked doorway/junk emails cleanly before sending
             em_low = (lead.get("email") or "").strip().lower()
             em_dom = em_low.split("@", 1)[1] if "@" in em_low else ""
@@ -409,10 +458,13 @@ class SequenceManager:
                 print(f"[DailyCycle] Daily sending capacity reached across active inboxes. Pausing.")
                 break
 
-            # Timezone and industry peak window check
-            ind_hint = f"{lead.get('icp_description') or ''} {lead.get('campaign_name') or ''} {lead.get('company_name') or ''}"
-            in_window, tz_desc = is_within_prospect_business_hours(lead.get("location", ""), industry=ind_hint)
-            if not in_window:
+            # Audience-custom peak reply timing check
+            hold_peak, _tz_desc = should_hold_for_audience_peak(
+                timing,
+                has_peak_peers=has_peak_new_peers,
+                allow_late_catchup=late_catchup_new,
+            )
+            if hold_peak:
                 held_outside_hours += 1
                 continue
 
@@ -427,12 +479,16 @@ class SequenceManager:
                 if wait_sec is None:
                     print("[DailyCycle] All active inboxes have hit today's limit. Stopping fresh sends until next cycle.")
                     break
-                sleep_sec = min(max(wait_sec + 1.5, 5.0), 300.0)
+                if wait_sec > 240:
+                    held_cooldown += 1
+                    break
+                sleep_sec = max(wait_sec + 1.5, 5.0)
                 print(f"[DailyCycle] Waiting {int(sleep_sec)}s for next account cooldown before dispatching {lead['company_name']}...")
                 await asyncio.sleep(sleep_sec)
                 account = account_pool.get_next_available_account(min_cooldown_seconds=eff_cooldown, exclude_account_ids=excluded_accs)
                 if not account:
-                    continue
+                    held_cooldown += 1
+                    break
 
             # Regenerate fresh wording when rerouted from a spam-blocked inbox or rescued to a new mailbox
             if not (lead.get("body") or "").strip() or lead.get("action_taken") in ("REROUTE_AFTER_BLOCK", "RESCUED_ALT_EMAIL"):
@@ -586,6 +642,7 @@ HUMAN VOICE & UTILITY RULES:
                 "software builder", "i am a developer", "i'm a developer", "early test spots", "small tool",
                 "custom demo", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
                 "since we last spoke", "our system", "closing this file", "dispatcher is the bottleneck", "within 60 seconds",
+                "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo",
             ))
             import re as _re
             g_fix = _re.match(r"^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s+(.+)$", raw_body, _re.IGNORECASE | _re.DOTALL)

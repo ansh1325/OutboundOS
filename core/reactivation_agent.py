@@ -300,7 +300,7 @@ CRITICAL RULES:
 2. If the prospect explicitly asked not to be contacted or said no, return "should_reactivate": false, "detected_status": "unsubscribed".
 3. If the prospect asked to be contacted at a future date (e.g. "call me next month", "in 2 weeks"), return "should_reactivate": false, "reason": "deferred".
 4. ONLY return "should_reactivate": true if the prospect asked a real question or showed active curiosity, we answered, and then they went completely silent for 48+ hours without scheduling.
-5. If eligible, write a warm, 1-2 sentence zero-pressure check-in in plain text (under 35 words). Never say "visual", "visual capture", "visual workflow", or "just bumping this". Ask simply if they'd still like to hop on a quick 10-minute call to test it live on their phone this week, or if jobs got too busy.
+5. If eligible, write a warm, 1-2 sentence zero-pressure check-in in plain text (under 35 words) signed "- Ansh". Never use unicode em-dashes, "visual capture", "visual workflow", "plain-text walkthrough", or "just bumping this". Ask simply if they'd still like to see the short 1-minute walkthrough video we recorded for a local restoration shop or test how it runs on their phone.
 
 Return valid JSON with:
 {{

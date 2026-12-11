@@ -65,13 +65,17 @@ BAD_NAME_TOKENS = {
     "locale", "request", "default", "homeowner", "resident", "wordpress", "elementor",
     "theme", "widget", "schema", "estimates", "quote", "quotes", "general",
     "drypro", "servpro", "puroclean", "roto", "pro", "mr", "concrete", "contractor",
+    "driven", "rapid", "peak", "pure", "direct", "elite", "premier", "priority", "first",
+    "apex", "summit", "allied", "american", "national", "united", "reliable", "trusted",
+    "metro", "city", "county", "state", "pacific", "atlantic", "liberty", "eagle", "shield",
+    "scottgray", "jesussaves", "aquavantage", "aircare", "caprock", "dryzone", "protrust",
 }
 
 
 def _safe_first_name(decision_maker: Optional[str], company_name: str = "") -> str:
     """Extracts a clean human first name only if it looks like a real person name."""
     raw = (decision_maker or "").strip()
-    if not raw:
+    if not raw or any(ch in raw for ch in ("@", "_", "/", "|")) or re.search(r"\d", raw):
         return ""
     tokens = [re.sub(r"[^a-zA-Z.]", "", t) for t in raw.split() if t]
     if not tokens:
@@ -467,15 +471,16 @@ async def generate_dynamic_touch1(
 
     if is_water:
         named_hypotheses = [
-            ("missed_job_recovery", f"crisp business-to-business note to {prompt_company}: when emergency calls hit voicemail or hold after hours, the homeowner gets an immediate text off their existing line asking for their address and a damage photo straight to {prompt_company}'s dispatch—ask ONE short conversational question: 'How are you catching missed emergency calls right now, or does someone answer every ring live?'"),
-            ("ready_to_book_intake", f"practical peer note to {prompt_company} in {city}: when callers with flooding can't reach someone live, they call the next company instead of leaving voicemail; texting them automatically from your existing line captures the street address and photo straight to your crew—ask ONE easy yes/no question: 'Worth testing on a quick 10-minute call this week, or is every incoming call answered live?'"),
-            ("concurrent_emergency", f"short direct note to {prompt_company}: when two emergency water jobs come in at once or calls spill over after midnight, an automatic missed-call text from your current number collects the address and damage photo for dispatch with zero new crew apps—ask ONE question: 'Would seeing how that works on your current phone line be useful, or all covered?'"),
-            ("done_for_you_overflow", f"respectful partner note framing our service strictly as done-for-you overflow coverage around {prompt_company}'s current office phone (zero number changes, nothing for field techs to install)—ask ONE light question inviting a reply: 'Open to hearing how other independent restoration shops handle unanswered after-hours calls, or already airtight?'"),
+            ("call_backup_builder", f"ultra-short genuine curiosity note to {prompt_company} in {city} asking how their crew currently catches unanswered after-hours calls and grabs homeowner photos/addresses while techs are already out on a job - ZERO pitching of demos or walkthroughs yet"),
+            ("missed_job_recovery", f"brief peer question to {prompt_company} in {city}: ask calmly whether calls that roll to voicemail late at night go to an answering service, voicemail, or an on-call tech cell right now"),
+            ("field_photo_intake", f"concise operational question to {prompt_company}: ask how their crew captures the homeowner's street address and initial damage photos when phones ring while everyone is on site"),
+            ("concurrent_emergency", f"short natural note to {prompt_company} in {city}: mention one line about overflow calls when two urgent jobs hit at once and ask how they keep missed callers from hanging up before leaving a voicemail"),
+            ("done_for_you_overflow", f"low-key peer note to {prompt_company}: ask lightly whether their office phone already catches every after-hours call live or overflow calls still slip to voicemail"),
         ]
     else:
         named_hypotheses = [
-            ("generic_overflow_check", f"direct business note to {prompt_company} offering our {offer or 'missed-call follow-up service'} so unanswered callers send back their details by text automatically off their current number, ending with ONE clean binary question asking if worth a brief look"),
-            ("generic_booking_helper", f"concise service-provider note asking if late or busy-hour inquiries at {prompt_company} in {city} ever go to voicemail and whether seeing how automated text follow-up captures them would be worthwhile"),
+            ("generic_overflow_check", f"direct business question to {prompt_company} in {city} asking simply how unanswered after-hours or busy-hour calls get handled today before offering any link"),
+            ("generic_booking_helper", f"concise service-provider curiosity question asking whether late or busy-hour inquiries at {prompt_company} in {city} ever go to voicemail or an answering service"),
         ]
 
     # Multi-Armed Bandit Exploitation (75%) / Exploration (25%) when a winning angle emerges
@@ -517,7 +522,7 @@ async def generate_dynamic_touch1(
     offer_hint = f"- Context (background only, DO NOT pitch features yet): {safe_offer}\n" if safe_offer else ""
     signal_hint = f"- Real Site Detail (mention naturally if relevant): {pitch_angle}\n" if pitch_angle else ""
     prompt = f"""
-Write a short, genuinely helpful, human first-touch email (40 to 70 words max, including greeting and "- Ansh" signature) from Ansh to a {target_role}.
+Write a short, genuinely curious, human first-touch email (30 to 52 words max, including greeting and "- Ansh" signature) from Ansh to a {target_role}.
 
 PROSPECT:
 - Exact greeting line to start with: "{greeting}"
@@ -528,13 +533,12 @@ PROSPECT:
 
 {f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
-HUMAN VOICE & UTILITY RULES (CRITICAL):
-1. Sound like a real person (Ansh) typing quickly on Gmail, NOT a marketing campaign or AI template. Zero em-dashes (use normal '-' or commas), zero empty flattery ("trusted partner", "top-notch"), and zero spam stats ("within 60 seconds", "before they bounce").
-2. Be genuinely practical: point out one specific thing noticed on their site/after-hours call setup, explain in 1 plain sentence how unanswered calls can auto-text the homeowner from their existing office line for an address and photo straight to your crew cell, and end with ONE simple question.
-3. STRICT ZERO-LIE RULE: Never invent floods, storms, cleanups, dates, client counts, or fake case studies.
-4. BANNED PHRASES: "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", "within 60 seconds".
-5. Zero URLs/links, zero dollar numbers, and end naturally with "- Ansh" or "Thanks,\nAnsh".
-6. Return ONLY JSON with keys: "subject", "body".
+HUMAN VOICE & HIGH-REPLY RULES (CRITICAL):
+1. EARN THE REPLY WITH CURIOSITY FIRST (NO SALES PITCH IN EMAIL 1): Briefly reference their actual trade/location once (do NOT echo our service terms like "missed-call recovery" back at them, and do NOT repeat their company name twice), then ask ONE natural question about how their crew handles unanswered calls or homeowner photos/addresses when techs are busy or after hours.
+2. NEVER say "plain-text walkthrough", "plain text walkthrough", "plain-text walk-through", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", or "within 60 seconds".
+3. Sound like a real person (Ansh) typing a quick 2-3 sentence note on Gmail - plain ASCII hyphens '-' only (zero unicode em-dashes), zero flattery ("trusted partner", "top-notch"), and zero fabricated storms/floods/cleanups.
+4. Zero URLs/links, zero dollar numbers, max 1 question mark '?', and end naturally with "- Ansh" or "Thanks,\nAnsh".
+5. Return ONLY JSON with keys: "subject", "body".
 """
     try:
         from core.sales_qa_gate import FAKE_EVENT_REGEX
@@ -572,11 +576,14 @@ HUMAN VOICE & UTILITY RULES (CRITICAL):
                 "custom demo", "demo video", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
                 "ask one", "short conversational question", "your team's phone /", "crisp business-to-business note",
                 "strict zero-lie", "for high reply rate", "straight to our team's dispatch",
+                "plain-text walkthrough", "plain text walkthrough", "plain-text walk-through",
+                "plain-text example", "plain text example", "plain-text demo",
+                "handle 24/7 missed-call", "handle missed-call recovery", "cover missed-call recovery",
             ))
         )
         has_fake_event = bool(FAKE_EVENT_REGEX.search(body))
         has_jargon = any(j in b_low for j in JARGON_PHRASES)
-        if subj and body and len(body.split()) >= 22 and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
+        if subj and body and len(body.split()) >= 18 and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
             return {"subject": subj, "body": body, "angle_tag": angle_tag}
     except Exception:
         pass
@@ -600,16 +607,16 @@ HUMAN VOICE & UTILITY RULES (CRITICAL):
     else:
         fallbacks = [
             (
-                f"{co_short} dispatch",
-                f"{greeting}\n\n{sig_hook}When an emergency call hits voicemail after hours {calls_at}or while crews are on a job, we trigger a quick text off your current business number asking for the street address and a damage photo right back to your dispatch phone.\n\n{{How are you catching unanswered after-hours calls today|Does someone answer every after-hours call live}}?\n\n- Ansh"
+                f"{co_short} after hours",
+                f"{greeting}\n\n{sig_hook}{{Quick question|Curious}} - when an urgent call comes in {calls_at}late at night or while {{crews|your techs}} are already out on a job, how do you usually grab the homeowner's address and photos before someone heads over?\n\n- Ansh"
             ),
             (
                 f"quick q - {co_short}",
-                f"{greeting}\n\n{sig_hook}Most homeowners calling late won't fill out a website contact form or wait on voicemail. Sending one quick text from your own office line lets them reply with their address and a photo right away.\n\n{{Worth seeing a 1-minute example for a local crew|Does your team already answer every call live}}?\n\nThanks,\nAnsh"
+                f"{greeting}\n\n{sig_hook}{{When a phone call rolls to voicemail after hours|When overflow calls hit voicemail}} {calls_at}in {city}, {{is an on-call person answering every ring live|do those callers usually leave a voicemail or go somewhere else}}?\n\nThanks,\nAnsh"
             ),
             (
-                f"{city_short} after hours",
-                f"{greeting}\n\n{sig_hook}When two urgent jobs hit at once {calls_at}or calls roll late at night, an instant text from your existing number collects the address and damage photo for dispatch with no new phone numbers or crew apps.\n\n{{How are you handling overflow calls right now|Already completely covered after hours}}?\n\n- Ansh"
+                f"{city_short} dispatch",
+                f"{greeting}\n\n{sig_hook}{{Wanted to ask briefly|Quick operational question}} - if two emergency calls come in at the same time {calls_at}, do callers wait on hold or get {{a text|an answering service}} for their street address and damage photos?\n\n- Ansh"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

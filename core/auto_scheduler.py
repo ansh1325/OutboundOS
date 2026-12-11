@@ -373,13 +373,13 @@ class AutoScheduler:
             set_system_state("last_daily_cycle_run", now_str)
             set_system_state("last_cycle_stats", str(res))
             if (sent_count > 0 or held_cooldown > 0) and remaining_after > 0:
-                # Active pool has cooled/pending sends left today: re-check rapidly every 60s until 100% finished
-                self._held_retry_until = now_local + timedelta(seconds=60)
-                print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Cooldown-queued: {held_cooldown}, Remaining capacity: {remaining_after}). Next wave in 60s.")
+                # Active pool has cooled/pending sends left today: re-check cleanly for next wave
+                self._held_retry_until = now_local + timedelta(seconds=90)
+                print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Cooldown-queued: {held_cooldown}, Remaining capacity: {remaining_after}). Next wave in 90s.")
             elif held_outside > 0 and remaining_after > 0:
-                # Later US timezones still opening today; check again in 10 mins
+                # Prospects waiting for audience-custom peak reply windows or US business hours
                 self._held_retry_until = now_local + timedelta(minutes=10)
-                print(f"[AutoScheduler] {held_outside} prospect(s) held outside US business hours (Remaining capacity: {remaining_after}). Retrying automatically in 10 mins.")
+                print(f"[AutoScheduler] {held_outside} prospect(s) held for audience peak reply windows (Remaining capacity: {remaining_after}). Retrying in 10 mins.")
             elif remaining_after > 0:
                 # Capacity remains today (e.g. replenisher reservoir ran thin); check again when replenish cooldown expires
                 self._held_retry_until = now_local + timedelta(minutes=12)
@@ -608,6 +608,32 @@ class AutoScheduler:
         camp_id = self._get_primary_active_campaign_id()
         ready_buf = lead_replenisher.get_uncontacted_lead_count(camp_id) if camp_id is not None else 0
         waiting_hours = bool(self._held_retry_until and datetime.now() < self._held_retry_until)
+        audience_windows_info: Dict[str, Any] = {}
+        if camp_id is not None:
+            try:
+                from core.timezone_helper import resolve_audience_windows
+                c_aud = get_connection()
+                try:
+                    c_row = c_aud.execute(
+                        "SELECT name, icp_description, strategy_json FROM campaigns WHERE id = ?",
+                        (camp_id,),
+                    ).fetchone()
+                finally:
+                    c_aud.close()
+                if c_row:
+                    ind_txt = f"{c_row['icp_description'] or ''} {c_row['name'] or ''}"
+                    aud = resolve_audience_windows(
+                        industry=ind_txt,
+                        campaign_id=camp_id,
+                        strategy_json=c_row["strategy_json"],
+                    )
+                    audience_windows_info = {
+                        "source": aud["source"],
+                        "industry_key": aud["industry_key"],
+                        "windows_local": [f"{int(s):02d}:{int(round((s % 1)*60)):02d}-{int(e):02d}:{int(round((e % 1)*60)):02d}" for s, e in aud["windows"]],
+                    }
+            except Exception:
+                audience_windows_info = {}
 
         return {
             "daemon_running": self._is_active,
@@ -623,6 +649,7 @@ class AutoScheduler:
             "daily_completion_pct": comp_pct,
             "daily_work_complete": (eff_quota > 0 and remaining_cap == 0),
             "ready_leads_buffer": ready_buf,
+            "audience_send_windows": audience_windows_info,
             "last_cycle_summary": last_stats
         }
 

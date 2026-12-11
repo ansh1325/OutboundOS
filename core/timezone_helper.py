@@ -1,7 +1,9 @@
+import json
 import re
+import time as _time
 import zoneinfo
-from datetime import datetime
-from typing import Tuple, Optional
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 # Mapping of US states to IANA timezones
 STATE_TO_TZ = {
@@ -189,25 +191,26 @@ INDUSTRY_PEAK_WINDOWS = {
     "vet": [(7.0, 8.5), (12.5, 14.0), (17.5, 19.5)],
     "optometr": [(8.0, 9.5), (12.5, 14.0), (17.0, 19.0)],
 
-    # 2. Blue-Collar & Home Services:
-    # Early shop prep before truck roll (6:45-8:45 AM) & end-of-day office invoicing (4:45-7:30 PM)
-    "water damage": [(6.75, 8.75), (16.75, 19.5)],
-    "restoration": [(6.75, 8.75), (16.75, 19.5)],
-    "mitigation": [(6.75, 8.75), (16.75, 19.5)],
-    "remediation": [(6.75, 8.75), (16.75, 19.5)],
-    "roofing": [(6.75, 8.75), (16.75, 19.5)],
-    "roofer": [(6.75, 8.75), (16.75, 19.5)],
-    "hvac": [(6.75, 8.75), (16.75, 19.5)],
-    "plumbing": [(6.75, 8.75), (16.75, 19.5)],
-    "plumber": [(6.75, 8.75), (16.75, 19.5)],
-    "electric": [(6.75, 8.75), (16.75, 19.5)],
-    "contractor": [(6.75, 8.75), (16.75, 19.5)],
-    "landscap": [(6.5, 8.5), (16.5, 19.0)],
-    "paint": [(6.75, 8.75), (16.75, 19.5)],
-    "pest": [(7.0, 8.75), (16.5, 19.0)],
-    "solar": [(7.5, 9.0), (16.5, 19.0)],
-    "pool": [(7.0, 8.75), (16.5, 19.0)],
-    "construction": [(6.75, 8.75), (16.5, 19.0)],
+    # 2. Blue-Collar & Home Services (aligned with real field-trade reply peaks):
+    # Morning office prep before field dispatch (7:30-9:30 AM), midday lunch desk check (12:00-1:45 PM),
+    # and end-of-day invoicing wrap-up (4:30-6:45 PM)
+    "water damage": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "restoration": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "mitigation": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "remediation": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "roofing": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "roofer": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "hvac": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "plumbing": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "plumber": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "electric": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "contractor": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "landscap": [(7.0, 9.0), (12.0, 13.5), (16.5, 18.75)],
+    "paint": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
+    "pest": [(7.5, 9.25), (12.0, 13.5), (16.5, 18.75)],
+    "solar": [(7.5, 9.25), (12.5, 14.0), (16.5, 19.0)],
+    "pool": [(7.5, 9.25), (12.0, 13.5), (16.5, 18.75)],
+    "construction": [(7.5, 9.25), (12.0, 13.5), (16.5, 18.75)],
 
     # 3. Real Estate & Property Management:
     # Morning desk block (8:30-10:00 AM), between afternoon showings (1:00-2:30 PM), evening contract review (6:00-7:45 PM)
@@ -303,12 +306,229 @@ def detect_industry_hint(text: str) -> Optional[str]:
             return key
     return None
 
-def is_within_prospect_business_hours(location: str, allow_sundays: Optional[bool] = None, industry: Optional[str] = None) -> Tuple[bool, str]:
+_LEARNED_WINDOWS_CACHE: Dict[Optional[int], Tuple[float, List[Tuple[float, float]]]] = {}
+
+
+def _merge_windows(windows: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    clean: List[Tuple[float, float]] = []
+    for s, e in windows:
+        try:
+            sf, ef = round(max(6.0, float(s)), 2), round(min(20.5, float(e)), 2)
+        except Exception:
+            continue
+        if ef > sf:
+            clean.append((sf, ef))
+    if not clean:
+        return []
+    clean.sort(key=lambda w: w[0])
+    merged = [clean[0]]
+    for sf, ef in clean[1:]:
+        ls, le = merged[-1]
+        if sf <= le + 0.15:
+            merged[-1] = (ls, max(le, ef))
+        else:
+            merged.append((sf, ef))
+    return merged
+
+
+def _parse_window_item(item: Any) -> Optional[Tuple[float, float]]:
+    if isinstance(item, (list, tuple)) and len(item) == 2:
+        try:
+            return float(item[0]), float(item[1])
+        except Exception:
+            return None
+    if isinstance(item, str):
+        m = re.match(r"^\s*(\d{1,2})(?::(\d{2}))?\s*-\s*(\d{1,2})(?::(\d{2}))?\s*$", item)
+        if m:
+            sh = int(m.group(1)) + (int(m.group(2) or 0) / 60.0)
+            eh = int(m.group(3)) + (int(m.group(4) or 0) / 60.0)
+            return sh, eh
+    return None
+
+
+def parse_custom_send_windows(strategy_json: Optional[str]) -> List[Tuple[float, float]]:
+    """Extracts explicit audience-specific send windows from a campaign's strategy_json."""
+    if not strategy_json:
+        return []
+    try:
+        obj = json.loads(strategy_json) if isinstance(strategy_json, str) else strategy_json
+    except Exception:
+        return []
+    if not isinstance(obj, dict):
+        return []
+    raw = obj.get("optimal_send_windows") or obj.get("send_windows") or []
+    parsed: List[Tuple[float, float]] = []
+    for entry in raw:
+        w = _parse_window_item(entry)
+        if w:
+            parsed.append(w)
+    return _merge_windows(parsed)
+
+
+def learn_campaign_reply_windows(campaign_id: Optional[int] = None, min_replies: int = 4) -> List[Tuple[float, float]]:
     """
-    Checks if it is currently safe sending hours in the PROSPECT'S local timezone.
-    - Adapts dynamically to 30+ industry peak engagement windows
-    - Mon-Sat: Standard 8:30 AM to 5:30 PM (or specific peak windows if industry provided)
-    - Sunday: If enabled, allows 10:00 AM to 8:30 PM (capturing high-open Sunday evening prep window)
+    Learns empirical best-reply local hour windows from actual prospect replies for this audience/campaign
+    (cached 15 minutes per campaign_id).
+    """
+    now_mono = _time.monotonic()
+    cached = _LEARNED_WINDOWS_CACHE.get(campaign_id)
+    if cached and (now_mono - cached[0]) < 900.0:
+        return list(cached[1])
+
+    from database import get_connection
+    hour_weights: Dict[int, float] = {}
+    total_weight = 0.0
+    conn = None
+    try:
+        conn = get_connection()
+        if campaign_id is not None:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT pm.id, pm.detected_intent, pm.processed_at, pm.subject, l.location
+                FROM processed_inbox_messages pm
+                JOIN leads l ON (
+                    LOWER(TRIM(l.email)) = LOWER(TRIM(pm.sender_email))
+                    OR (
+                        INSTR(pm.sender_email, '@') > 0 AND INSTR(l.email, '@') > 0
+                        AND LOWER(SUBSTR(l.email, INSTR(l.email, '@') + 1)) = LOWER(SUBSTR(pm.sender_email, INSTR(pm.sender_email, '@') + 1))
+                        AND LOWER(SUBSTR(l.email, INSTR(l.email, '@') + 1)) NOT IN ('gmail.com','yahoo.com','hotmail.com','outlook.com','aol.com','icloud.com')
+                    )
+                    OR EXISTS (
+                        SELECT 1 FROM outreach o_sub
+                        WHERE o_sub.lead_id = l.id
+                          AND o_sub.status = 'replied'
+                          AND COALESCE(o_sub.account_id, l.assigned_account_id) = pm.account_id
+                          AND (
+                              LOWER(TRIM(COALESCE(o_sub.message_id, ''))) = LOWER(TRIM(COALESCE(pm.message_id, '')))
+                              OR (
+                                  COALESCE(pm.subject, '') != ''
+                                  AND LOWER(TRIM(REPLACE(REPLACE(COALESCE(o_sub.subject, ''), 'Re: ', ''), 're: ', ''))) =
+                                      LOWER(TRIM(REPLACE(REPLACE(COALESCE(pm.subject, ''), 'Re: ', ''), 're: ', '')))
+                              )
+                          )
+                    )
+                )
+                WHERE l.campaign_id = ?
+                  AND COALESCE(pm.detected_intent, '') NOT IN ('WARMUP_PEER', 'BOUNCE', 'DEFERRED', 'HUMAN_GMAIL_SENT', 'OUT_OF_OFFICE', 'UNSUBSCRIBE', 'WRONG_PERSON')
+                """,
+                (campaign_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT pm.detected_intent, pm.processed_at, pm.subject, COALESCE(l.location, '') AS location
+                FROM processed_inbox_messages pm
+                LEFT JOIN leads l ON LOWER(TRIM(l.email)) = LOWER(TRIM(pm.sender_email))
+                WHERE COALESCE(pm.detected_intent, '') NOT IN ('WARMUP_PEER', 'BOUNCE', 'DEFERRED', 'HUMAN_GMAIL_SENT', 'OUT_OF_OFFICE', 'UNSUBSCRIBE', 'WRONG_PERSON')
+                """,
+            ).fetchall()
+
+        intent_weights = {
+            "MEETING_READY": 2.0,
+            "NEEDS_HUMAN_REVIEW": 2.0,
+            "HUMAN_HANDOFF": 1.8,
+            "CALENDLY_BOOKED": 2.0,
+            "QUESTION": 1.6,
+            "ACKNOWLEDGEMENT": 1.2,
+            "OBJECTION": 0.6,
+            "POLITE_DECLINE": 0.4,
+        }
+        seen_keys = set()
+        for r in rows:
+            ts = r["processed_at"]
+            loc = (r["location"] or "").strip()
+            if not loc and r["subject"]:
+                s_clean = re.sub(r"^(?:re|fwd?)\s*:\s*", "", str(r["subject"]).strip(), flags=re.IGNORECASE)
+                if s_clean:
+                    m_loc = conn.execute(
+                        "SELECT l2.location FROM outreach o2 JOIN leads l2 ON l2.id = o2.lead_id WHERE LOWER(o2.subject) LIKE ? LIMIT 1",
+                        (f"%{s_clean.lower()}%",),
+                    ).fetchone()
+                    if m_loc:
+                        loc = (m_loc["location"] or "").strip()
+            if not ts:
+                continue
+            ded = (ts, r["subject"], loc)
+            if ded in seen_keys:
+                continue
+            seen_keys.add(ded)
+            try:
+                utc_dt = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                if utc_dt.tzinfo is None:
+                    utc_dt = utc_dt.replace(tzinfo=timezone.utc)
+                tz_str = resolve_prospect_timezone(loc)
+                loc_dt = utc_dt.astimezone(zoneinfo.ZoneInfo(tz_str))
+            except Exception:
+                continue
+            hr = loc_dt.hour
+            if hr < 7 or hr > 19:
+                continue
+            w = intent_weights.get(str(r["detected_intent"] or "").upper(), 0.8)
+            hour_weights[hr] = hour_weights.get(hr, 0.0) + w
+            total_weight += w
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            conn.close()
+
+    learned: List[Tuple[float, float]] = []
+    if total_weight >= float(min_replies):
+        top_hours = [h for h, w in sorted(hour_weights.items(), key=lambda kv: kv[1], reverse=True) if w >= total_weight * 0.16][:3]
+        learned = _merge_windows([(max(7.5, h - 0.5), min(19.0, h + 1.25)) for h in top_hours])
+
+    _LEARNED_WINDOWS_CACHE[campaign_id] = (now_mono, learned)
+    return list(learned)
+
+
+def resolve_audience_windows(
+    industry: Optional[str] = None,
+    campaign_id: Optional[int] = None,
+    strategy_json: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resolves custom + empirically learned + industry-specific peak reply windows."""
+    custom_wins = parse_custom_send_windows(strategy_json)
+    learned_wins = learn_campaign_reply_windows(campaign_id)
+    matched_key = detect_industry_hint(industry or "")
+    industry_wins = list(INDUSTRY_PEAK_WINDOWS[matched_key]) if matched_key else []
+
+    if custom_wins:
+        windows = _merge_windows(custom_wins + learned_wins)
+        source = "custom+learned" if learned_wins else "custom"
+    elif industry_wins and learned_wins:
+        windows = _merge_windows(industry_wins + learned_wins)
+        source = "learned+industry"
+    elif industry_wins:
+        windows = _merge_windows(industry_wins)
+        source = "industry"
+    elif learned_wins:
+        windows = list(learned_wins)
+        source = "learned"
+    else:
+        windows = [(8.5, 11.25), (13.5, 16.25)]
+        source = "default"
+
+    return {
+        "windows": windows,
+        "source": source,
+        "industry_key": matched_key or "general",
+        "learned_windows": learned_wins,
+    }
+
+
+def evaluate_prospect_send_timing(
+    location: str,
+    allow_sundays: Optional[bool] = None,
+    industry: Optional[str] = None,
+    campaign_id: Optional[int] = None,
+    strategy_json: Optional[str] = None,
+    strict_peak: bool = False,
+) -> Dict[str, Any]:
+    """
+    Evaluates prospect local time against audience-custom & learned peak reply windows.
+    tier=2: Inside audience's Peak Reply Window right now.
+    tier=1: Inside general safe daytime hours fallback (allowed unless strict_peak=True).
+    tier=0: Outside safe sending hours -> hold.
     """
     from config import settings
     if allow_sundays is None:
@@ -317,57 +537,121 @@ def is_within_prospect_business_hours(location: str, allow_sundays: Optional[boo
     prospect_now, tz_name = get_prospect_local_time(location)
     hour_decimal = prospect_now.hour + (prospect_now.minute / 60.0)
     time_str = prospect_now.strftime("%I:%M %p %Z")
-    
-    # Sunday = 6
+    aud = resolve_audience_windows(industry=industry, campaign_id=campaign_id, strategy_json=strategy_json)
+    windows = aud["windows"]
+    matched_key = aud["industry_key"]
+
     if prospect_now.weekday() == 6:
         if not allow_sundays:
-            return False, f"Sunday in {tz_name} ({time_str}) - Sunday sending disabled"
-        
-        # For 24/7 emergency & restoration trades, morning window opens at 8:00 AM; general B2B is 10:00 AM
-        is_emergency = False
-        if industry:
-            ind_lower = industry.lower()
-            if any(k in ind_lower for k in ("water damage", "restoration", "mitigation", "remediation", "emergency", "plumb", "flood")):
-                is_emergency = True
+            return {
+                "allowed": False, "is_peak": False, "tier": 0, "hour_decimal": hour_decimal,
+                "minutes_to_next_peak": None, "windows": windows, "source": aud["source"],
+                "reason": f"Sunday in {tz_name} ({time_str}) - Sunday sending disabled",
+            }
+        ind_lower = (industry or "").lower()
+        is_emergency = any(k in ind_lower for k in ("water damage", "restoration", "mitigation", "remediation", "emergency", "plumb", "flood"))
+        min_sunday_hour = 8.5 if is_emergency else 10.0
+        if min_sunday_hour <= hour_decimal <= 19.5:
+            is_peak_sun = (8.5 <= hour_decimal <= 11.75) or (17.0 <= hour_decimal <= 19.25)
+            return {
+                "allowed": True, "is_peak": is_peak_sun, "tier": 2 if is_peak_sun else 1, "hour_decimal": hour_decimal,
+                "minutes_to_next_peak": None, "windows": windows, "source": aud["source"],
+                "reason": f"Sunday {time_str} in {tz_name} (Active Sunday outreach window for {'emergency trade' if is_emergency else 'general B2B'})",
+            }
+        return {
+            "allowed": False, "is_peak": False, "tier": 0, "hour_decimal": hour_decimal,
+            "minutes_to_next_peak": None, "windows": windows, "source": aud["source"],
+            "reason": f"Sunday {time_str} in {tz_name} (Outside Sunday {min_sunday_hour:.1f}h - 7:30pm window, holds safely)",
+        }
 
-        min_sunday_hour = 8.0 if is_emergency else 10.0
-        in_sunday_window = min_sunday_hour <= hour_decimal <= 20.5
-        if in_sunday_window:
-            return True, f"Sunday {time_str} in {tz_name} (Active Sunday outreach window for {'emergency trade' if is_emergency else 'general B2B'})"
-        else:
-            return False, f"Sunday {time_str} in {tz_name} (Outside Sunday {int(min_sunday_hour)}am - 8:30pm window, holds safely)"
+    in_peak = any(start <= hour_decimal <= end for start, end in windows)
+    upcoming = [int(round((start - hour_decimal) * 60.0)) for start, _ in windows if start > hour_decimal]
+    mins_to_next = min(upcoming) if upcoming else None
 
-    # Check Industry-Specific Peak Window if industry hint is provided
-    if industry:
-        ind_clean = industry.lower()
-        matched_windows = None
-        matched_key = None
-        sorted_keys = sorted(INDUSTRY_PEAK_WINDOWS.keys(), key=len, reverse=True)
-        for key in sorted_keys:
-            if re.search(r'\b' + re.escape(key), ind_clean):
-                matched_windows = INDUSTRY_PEAK_WINDOWS[key]
-                matched_key = key
-                break
-        
-        if matched_windows:
-            in_peak = any(start <= hour_decimal <= end for start, end in matched_windows)
-            if in_peak:
-                return True, f"{time_str} in {tz_name} (Peak engagement window for {matched_key})"
-            else:
-                # If it's a sensitive industry (e.g. restaurant during lunch rush), strictly hold for peak
-                if matched_key in ("restaurant", "bar", "cafe", "cater", "bakery"):
-                    return False, f"{time_str} in {tz_name} (Holding: Service rush for {matched_key}. Peak window: 2:00 PM - 4:45 PM)"
-                
-                # For other industries, allow broader standard business hours as fallback
-                if 8.5 <= hour_decimal <= 17.5:
-                    return True, f"{time_str} in {tz_name} (Standard business window for {matched_key})"
-                return False, f"{time_str} in {tz_name} (Outside business hours for {matched_key}, holding safely)"
+    if in_peak:
+        return {
+            "allowed": True,
+            "is_peak": True,
+            "tier": 2,
+            "hour_decimal": hour_decimal,
+            "minutes_to_next_peak": 0,
+            "windows": windows,
+            "source": aud["source"],
+            "reason": f"{time_str} in {tz_name} (Peak reply window [{aud['source']}: {matched_key}])",
+        }
 
-    # Mon - Sat Standard Safe Business Window: 8:30 AM (8.5) to 5:30 PM (17.5)
-    in_window = 8.5 <= hour_decimal <= 17.5
-    
-    if in_window:
-        return True, f"{time_str} in {tz_name} (Standard business window)"
-    else:
-        return False, f"{time_str} in {tz_name} (Outside 8:30am - 5:30pm window, holds safely)"
+    if matched_key in ("restaurant", "bar", "cafe", "cater", "bakery"):
+        return {
+            "allowed": False, "is_peak": False, "tier": 0, "hour_decimal": hour_decimal,
+            "minutes_to_next_peak": mins_to_next, "windows": windows, "source": aud["source"],
+            "reason": f"{time_str} in {tz_name} (Holding: Service rush for {matched_key})",
+        }
+
+    if (not strict_peak) and (8.5 <= hour_decimal <= 17.5):
+        return {
+            "allowed": True,
+            "is_peak": False,
+            "tier": 1,
+            "hour_decimal": hour_decimal,
+            "minutes_to_next_peak": mins_to_next,
+            "windows": windows,
+            "source": aud["source"],
+            "reason": f"{time_str} in {tz_name} (Standard daytime window for {matched_key})",
+        }
+
+    return {
+        "allowed": False,
+        "is_peak": False,
+        "tier": 0,
+        "hour_decimal": hour_decimal,
+        "minutes_to_next_peak": mins_to_next,
+        "windows": windows,
+        "source": aud["source"],
+        "reason": f"{time_str} in {tz_name} (Outside business hours for {matched_key}, holding safely)",
+    }
+
+
+def should_hold_for_audience_peak(
+    timing: Dict[str, Any],
+    has_peak_peers: bool = False,
+    allow_late_catchup: bool = False,
+) -> Tuple[bool, str]:
+    """
+    Decides whether an off-peak (tier=1) lead should wait cleanly for a higher-reply audience peak window:
+    - Peak (tier=2) leads ALWAYS dispatch immediately.
+    - If peak leads exist elsewhere in the US right now, hold off-peak leads so they don't consume peak quota.
+    - If another peak window for THIS lead opens within 120 mins (and not in late-day catchup), hold for the peak.
+    """
+    if timing.get("tier", 0) == 0:
+        return True, str(timing.get("reason") or "Outside business hours")
+    if timing.get("tier", 0) >= 2:
+        return False, str(timing.get("reason") or "Peak window")
+    if allow_late_catchup:
+        return False, str(timing.get("reason") or "Late-day fallback")
+    mins_next = timing.get("minutes_to_next_peak")
+    if has_peak_peers:
+        return True, f"{timing.get('reason')} - prioritizing prospects currently in peak reply window"
+    if mins_next is not None and 0 < mins_next <= 120:
+        return True, f"{timing.get('reason')} - holding {mins_next}m for next audience peak reply window"
+    return False, str(timing.get("reason") or "Standard window")
+
+
+def is_within_prospect_business_hours(
+    location: str,
+    allow_sundays: Optional[bool] = None,
+    industry: Optional[str] = None,
+    strict_peak: bool = False,
+    campaign_id: Optional[int] = None,
+    strategy_json: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """Backwards-compatible tuple wrapper returning (allowed, explanation)."""
+    res = evaluate_prospect_send_timing(
+        location=location,
+        allow_sundays=allow_sundays,
+        industry=industry,
+        campaign_id=campaign_id,
+        strategy_json=strategy_json,
+        strict_peak=strict_peak,
+    )
+    return bool(res["allowed"]), str(res["reason"])
 

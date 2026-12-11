@@ -27,6 +27,7 @@ Generate a tailored GTM execution strategy. Return a JSON object with:
    - "starter": Quote and package description.
    - "growth": Quote and package description.
    - "enterprise": Quote and package description.
+7. "optimal_send_windows": Array of 2-3 [start_hour, end_hour] decimal 24h ranges in the prospect's LOCAL timezone when this exact audience is most likely to read & reply (e.g. [[7.5, 9.5], [12.0, 13.75], [16.5, 18.75]] for field contractors, [[9.5, 11.5], [14.0, 16.5]] for SaaS/founders, [[14.0, 16.75]] for hospitality).
 """
     system_prompt = "You are a master GTM strategist who designs hyper-personalized agency acquisition campaigns."
     strategy = await llm.generate_json(prompt, system_prompt)
@@ -51,7 +52,12 @@ Generate a tailored GTM execution strategy. Return a JSON object with:
                 "starter": "$1,500/month",
                 "growth": "$3,000/month",
                 "enterprise": "$5,000+/month"
-            }
+            },
+            "optimal_send_windows": [[8.5, 11.25], [13.5, 16.25]],
         }
+    if not strategy.get("optimal_send_windows"):
+        from core.timezone_helper import resolve_audience_windows
+        aud = resolve_audience_windows(industry=f"{icp} {offer}")
+        strategy["optimal_send_windows"] = [list(w) for w in aud["windows"]]
     return strategy
 

@@ -529,6 +529,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         """Verify human Ansh signature preservation, ASCII hyphen cleanup, and bad brand/SaaS filtering."""
         from core.clean_copywriter import sanitize_body, _safe_first_name, _safe_company_greeting
         from core.lead_replenisher import _is_relevant_trade_site, _is_generic_brand
+        from core.sales_qa_gate import sales_qa_gate
 
         cleaned = sanitize_body("Hi there,\n\nJust checking—we handle missed‑call texts.\n\nWorth a quick look?")
         self.assertIn("Ansh", cleaned)
@@ -536,9 +537,14 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertNotIn("\u2011", cleaned)
 
         self.assertEqual(_safe_first_name("Drypro", company_name="Dry Pro, LLC"), "")
+        self.assertEqual(_safe_first_name("scottgray10", company_name="Jesus Saves Restoration"), "")
+        self.assertEqual(_safe_first_name("Driven", company_name="Emergency Plumbing in Henderson"), "")
         self.assertEqual(_safe_company_greeting("› water"), "Hi there,")
         self.assertTrue(_is_generic_brand("› water"))
         self.assertFalse(_is_relevant_trade_site("ZipAppointments is the #1 B2B appointment setting SaaS platform", domain="zipappointments.com", title="ZipAppointments"))
+
+        qa_bad = sales_qa_gate.grade_email("quick q", "Hi there,\n\nI can send a 1-minute plain-text walkthrough.\n\n- Ansh", step=1)
+        self.assertFalse(qa_bad["passed"])
 
     def test_daily_rollover_wrapup_fires_once_for_unfinished_previous_pacific_day(self):
         """Verify unfinished previous Pacific day still emits a single Telegram summary after rollover."""
@@ -590,6 +596,62 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertIn("1</b> outreach email(s)", sent_msgs[0])
         self.assertEqual(get_system_state("last_daily_wrapup_pt_date", ""), prev_pt_str)
         self.assertEqual(get_system_state("last_active_pt_date", ""), today_pt.isoformat())
+
+    def test_audience_custom_and_learned_peak_reply_windows(self):
+        """Verify custom audience peak windows, learned campaign reply telemetry, and off-peak prioritization."""
+        import json
+        from datetime import datetime, timezone
+        import zoneinfo
+        from core.timezone_helper import (
+            _LEARNED_WINDOWS_CACHE,
+            evaluate_prospect_send_timing,
+            learn_campaign_reply_windows,
+            parse_custom_send_windows,
+            should_hold_for_audience_peak,
+        )
+
+        _LEARNED_WINDOWS_CACHE.clear()
+        # 1. Explicit strategy_json custom windows override defaults for any audience
+        parsed = parse_custom_send_windows(json.dumps({"optimal_send_windows": [[10.0, 12.0], "15:30-17:15"]}))
+        self.assertEqual(parsed, [(10.0, 12.0), (15.5, 17.25)])
+
+        # 2. Campaign reply learner discovers prospect local reply peak (e.g. 13:00 EST -> 12.5-14.25 window)
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('SaaS Founders', 'AI Ops', 'B2B SaaS Startups', 'active')")
+        cid = cur.lastrowid
+        cur.execute("INSERT INTO email_accounts (email, smtp_user, smtp_password, status) VALUES ('s@gmail.com', 's@gmail.com', 'd', 'active')")
+        acc_id = cur.lastrowid
+        cur.execute("INSERT INTO leads (campaign_id, company_name, email, location, status, assigned_account_id) VALUES (?, 'Acme SaaS', 'ceo@acmesaas.example', 'New York, NY', 'replied', ?)", (cid, acc_id))
+        cur.execute("INSERT INTO leads (campaign_id, company_name, email, location, status, assigned_account_id) VALUES (?, 'Beta SaaS', 'founder@betasaas.example', 'Boston, MA', 'hot_deal_in_progress', ?)", (cid, acc_id))
+
+        mon_13_est_utc = datetime(2026, 12, 7, 13, 15, tzinfo=zoneinfo.ZoneInfo("America/New_York")).astimezone(timezone.utc).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("INSERT INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent, processed_at) VALUES (?, '<r1>', 'ceo@acmesaas.example', 'Re: hi', 'MEETING_READY', ?)", (acc_id, mon_13_est_utc))
+        cur.execute("INSERT INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent, processed_at) VALUES (?, '<r2>', 'founder@betasaas.example', 'Re: hi', 'QUESTION', ?)", (acc_id, mon_13_est_utc))
+        conn.commit()
+        conn.close()
+
+        learned = learn_campaign_reply_windows(campaign_id=cid, min_replies=3)
+        self.assertTrue(any(s <= 13.0 <= e for s, e in learned), f"Expected ~13:00 in learned windows, got {learned}")
+
+        # 3. Holding off-peak (tier=1) when peak peers exist or next peak opens within <=120m
+        mon_10_30_est = datetime(2026, 12, 7, 10, 30, tzinfo=zoneinfo.ZoneInfo("America/New_York"))
+        with patch("core.timezone_helper.get_prospect_local_time", return_value=(mon_10_30_est, "America/New_York")):
+            timing = evaluate_prospect_send_timing("Atlanta, GA", industry="Water Damage Restoration", allow_sundays=True)
+            self.assertEqual(timing["tier"], 1)
+            self.assertEqual(timing["minutes_to_next_peak"], 90)
+            hold, _ = should_hold_for_audience_peak(timing, has_peak_peers=True, allow_late_catchup=False)
+            self.assertTrue(hold)
+            hold_late, _ = should_hold_for_audience_peak(timing, has_peak_peers=True, allow_late_catchup=True)
+            self.assertFalse(hold_late)
+
+        mon_12_30_est = datetime(2026, 12, 7, 12, 30, tzinfo=zoneinfo.ZoneInfo("America/New_York"))
+        with patch("core.timezone_helper.get_prospect_local_time", return_value=(mon_12_30_est, "America/New_York")):
+            timing_peak = evaluate_prospect_send_timing("Atlanta, GA", industry="Water Damage Restoration", allow_sundays=True)
+            self.assertEqual(timing_peak["tier"], 2)
+            hold_p, _ = should_hold_for_audience_peak(timing_peak, has_peak_peers=True, allow_late_catchup=False)
+            self.assertFalse(hold_p)
+        _LEARNED_WINDOWS_CACHE.clear()
 
 
 if __name__ == "__main__":
