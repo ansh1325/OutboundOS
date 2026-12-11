@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
 from core.llm_client import llm
 from database import get_connection
-from config import settings
+from config import BASE_DIR, settings
 
 PRICE_QUERY_TERMS = ("price", "pricing", "cost", "how much", "rate", "rates", "fee", "fees", "charge", "budget", "$")
 OPT_OUT_PATTERNS = (
@@ -47,11 +47,26 @@ POLITE_DECLINE_PATTERNS = (
     r"\bwe(?:'?re|\s+are)\s+all\s+set\b",
     r"\ball\s+set\s+(?:for\s+now|here|thanks)\b",
     r"\bhappy\s+with\s+(?:our\s+current|who\s+we\s+use|what\s+we\s+have)\b",
-    r"\bnot\s+looking\s+(?:for|to\s+(?:switch|add|change))\b",
+    r"\bnot\s+looking\s+(?:for|to\s+(?:switch|add|change|explore))\b",
     r"\bgood\s+for\s+now\b",
     r"\balready\s+covered\b",
     r"\bdon'?t\s+need\s+(?:this|any|help)\b",
     r"\bno\s+need\s+right\s+now\b",
+    r"\bfile\s+is\s+(?:now\s+)?closed\b",
+    r"\bclosed\s+on\s+our\s+end\b",
+    r"\bkeep\s+(?:that|this|you|it)\s+in\s+mind\b",
+    r"\bshould\s+any(?:\s+further)?\s+questions?\s+arise\b",
+    r"\bif\s+anything\s+(?:further\s+)?arises\b",
+    r"\b(?:have\s+)?received\s+your\s+(?:note|email|message|update)\b",
+    r"\bgot\s+your\s+(?:note|email|message|update)\b",
+    r"\bnothing\s+further\s+(?:is\s+)?needed\b",
+)
+
+POST_CLOSE_PASSIVE_PATTERNS = (
+    r"^\s*(?:thanks|thank\s+you|noted|got\s+it|will\s+do|appreciated?|sounds\s+good|ok|okay)[.!,\s]*$",
+    r"\b(?:thank\s+you|thanks)\s+for\s+the\s+update\b",
+    r"\bappreciate\s+the\s+update\b",
+    r"\blet\s+us\s+know\s+if\s+anything\s+further\b",
 )
 
 AI_CLICHE_PATTERNS = (
@@ -191,6 +206,27 @@ class ReplyAgent:
         fresh_reply = _extract_fresh_reply_text(reply_text) or (reply_text or "").strip()
         reply_age_hours, reply_utc_sql = _compute_reply_age_and_dt(reply_date)
 
+        # Extract real human first/full name from display name or signature BEFORE generating reply
+        extracted_dm_name = ""
+        dm_now = (lead.get("decision_maker") or "").strip()
+        if dm_now.lower() in ("", "owner", "team", "unknown", "manager"):
+            cand_dn = re.sub(r"[^a-zA-Z\s.\-']", "", (reply_from_name or "").strip()).strip()
+            if cand_dn and 1 <= len(cand_dn.split()) <= 3 and len(cand_dn) <= 35:
+                if not any(bw in cand_dn.lower() for bw in ("admin", "info", "support", "service", "plumbing", "restoration", "llc", "inc", "team", "office", "quotes")):
+                    extracted_dm_name = cand_dn
+            if not extracted_dm_name:
+                sig_m = re.search(
+                    r"(?:thanks|regards|best|sincerely|cheers),?\s*\r?\n+\s*(?:\[image:[^\]]+\]\s*\r?\n+\s*)?([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)\s*(?:\r?\n|$)",
+                    fresh_reply,
+                    re.IGNORECASE,
+                )
+                if sig_m:
+                    s_name = sig_m.group(1).strip()
+                    if not any(bw in s_name.lower() for bw in ("team", "service", "restoration", "plumbing", "owner", "support", "office", "admin")):
+                        extracted_dm_name = s_name
+        if extracted_dm_name:
+            lead["decision_maker"] = extracted_dm_name
+
         # Resolve exact Gmail inbox that received/handled this lead + lead origin/source
         inbox_email = (receiving_inbox or "").strip()
         if not inbox_email and lead.get("assigned_account_id"):
@@ -252,6 +288,8 @@ class ReplyAgent:
 
         prior_price_asks = 0
         prior_actions_taken = set()
+        sent_breakup_touch5 = False
+        prior_agent_replies = 0
         thread_lines = []
         for h in history_rows:
             snippet = (h["reply_snippet"] or "").strip()
@@ -262,7 +300,11 @@ class ReplyAgent:
                     t = tok.strip()
                     if t and t != "NONE":
                         prior_actions_taken.add(t)
+            if h["sequence_step"] == 5 and h["status"] == "sent":
+                sent_breakup_touch5 = True
             if h["status"] == "replied" and snippet:
+                if h["sequence_step"] == 99 and sent_body:
+                    prior_agent_replies += 1
                 clean_snip = _extract_fresh_reply_text(snippet)
                 if any(term in clean_snip.lower() for term in PRICE_QUERY_TERMS):
                     prior_price_asks += 1
@@ -385,6 +427,7 @@ INCOMING PROSPECT MESSAGE (READ CAREFULLY—RESPOND TO WHAT THEY ACTUALLY SAID):
 
 AUTONOMOUS RESOURCES & SMALL TASKS YOU CAN EXECUTE BEFORE REPLYING:
 Choose up to 2 from this exact list ONLY when genuinely helpful and welcome (NEVER on declines, wrong company, simple polite answers, OOO, or UNSUBSCRIBE):
+- "ATTACH_DEMO_VIDEO": Attaches our short walkthrough video file + shares our Loom link (made for a local restoration business showing the missed-call workflow) ONLY when the prospect asks to see a demo, video, Loom, walkthrough, or example of how it works.
 - "BUILD_CUSTOM_INTAKE_MOCKUP": Generates an interactive mobile preview tailored specifically for their company ONLY when they explicitly asked for a visual mockup/example page.
 - "RUN_SITE_INTAKE_AUDIT": Inspects their site ONLY when they asked you to check their website/form.
 - "CREATE_ONEPAGER_WORKFLOW_BRIEF": Generates a 1-page written overview ONLY when they explicitly asked for written info/details to review or share.
@@ -392,20 +435,19 @@ Choose up to 2 from this exact list ONLY when genuinely helpful and welcome (NEV
 
 HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 1. "UNSUBSCRIBE": They asked to stop, remove them, said "no thanks" / "not interested", sounded irritated, called it spam/automated AI, or already told us no before -> chosen_actions=["NONE"], recommended_response="". Never argue or send a last word.
-2. "WRONG_PERSON": They said wrong company, wrong number, "didn't do a job on Riverside St", or we don't do that work -> chosen_actions=["NONE"]. If polite, write ONE warm 1-sentence apology with ZERO sales pitch and ZERO question mark (e.g., "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."). If annoyed/hostile, leave recommended_response="".
-3. "POLITE_DECLINE": They clearly let us know they already have live 24/7 phone coverage, are happy with their setup, or don't need help right now -> chosen_actions=["NONE"]. Respect them immediately! Do NOT challenge their process, do NOT say "just curious about tiny friction points", and do NOT ask a follow-up sales question. Write 1 brief, warm, kind closing sentence wishing them well with ZERO question marks and ZERO product pitch (or "" if terse).
-        - Wait: NEVER attach AI-generated demo videos automatically! If a prospect explicitly asks for a recorded video/demo, hold as NEEDS_HUMAN_REVIEW so Ansh records a real custom video himself.
-4. "ACKNOWLEDGEMENT": They politely explained how they handle calls or photos today ("The caller gives us cross streets and techs take photos", "We text on our iPhone") without asking to stop -> Thank them briefly in 1 natural sentence WITHOUT parroting their words back verbatim. Position clearly for when crews are busy/after hours and callers hang up before leaving a voicemail, share NO URLs yet, and ask one crisp question inviting a quick 10-15 minute live call ("Open to hopping on a brief 10-minute call this week so I can fire a live test straight to your phone?").
-5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, or "show me / how does it work" reply -> Answer directly, clearly, and warmly like an experienced operator (do NOT volunteer unasked pricing numbers on FIRST_TIME_ASK), share NO raw Calendly URL unless intent == MEETING_READY, and close cleanly by inviting a quick 10-15 minute call or asking for two open times this week!
+2. "WRONG_PERSON": They said wrong company, wrong number, "didn't do a job on Riverside St", or we don't do that work -> chosen_actions=["NONE"]. If polite, leave recommended_response="So sorry about the mix-up on our end - appreciate you letting me know, and I won't bother you again.\n\n- Ansh" (or "" if annoyed).
+3. "POLITE_DECLINE": They clearly let us know they already have live coverage, said the file is closed, said "we'll keep that in mind if anything comes up", acknowledged receiving our final/closing note without asking a question, or declined politely -> chosen_actions=["NONE"]. Respect them completely! NEVER challenge their process, NEVER ask a sales question, and NEVER push for a call. Leave recommended_response="" when replying after Touch 5 or after a prior closing reply, or at most 1 brief kind line ("Appreciate the update - wishing your team a great week ahead.\n\n- Ansh").
+4. "ACKNOWLEDGEMENT": They actually engaged by explaining how their crew handles calls/photos today WITHOUT closing the door or saying "noted/keep in mind" -> Reply warmly like a real person (greet them by first name if known), appreciate what they shared without parroting it, give one practical point on after-hours voicemails, and gently ask if they'd like to see the quick 1-minute walkthrough we made for a local restoration shop (ZERO call push, ZERO Calendly links, ZERO localhost URLs!).
+5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, or "show me / how does it work / send a demo" reply -> If they asked for a demo/video/walkthrough, include "ATTACH_DEMO_VIDEO" and explain naturally we put that walkthrough together for a local restoration business to show the workflow (zero call pressure!). Otherwise answer directly like Ansh (do NOT volunteer unasked pricing numbers on FIRST_TIME_ASK), share NO Calendly URL unless intent == MEETING_READY, and close naturally.
 6. "MEETING_READY": Asked for contact details, asked to talk/meet, said "send times/link", or confirmed interest in talking -> Reply warmly and decisively as Ansh. Only clarify our service briefly if an intake rep mistook Touch 1 for a homeowner inquiry. Share {inbox_email} and {cal_link} cleanly alongside inviting two times that work for them. Never promise unscheduled cold calls and never invent a phone number!
 7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, thorough setup details + baseline pricing/checkout link.
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
 STRICT VOICE RULES:
-- Reply length fits the conversation naturally—no forced word cap on inbound replies! Be short if they wrote 1 quick line, and write as long and clearly as needed if they asked detailed or technical questions. Never dump robotic sales filler.
-- BANNED AI CLICHES: Never write "I hear you—", "solid approach", "solid process", "effective approach", "tiny friction point", "smooth out", "capture flow", "intake log", "current workflow", "helps me understand", "before they dial the next", "15-second SMS", "I'd love to", "delighted", "streamline", "anything else you'd like to discuss", "Growth Partner", placeholders like "[Name]", "$X", semicolons, or excessive em-dashes.
+- Address them by first name ("Hi Maria,") when known; ALWAYS sound like a real founder (Ansh) typing a natural message, NEVER an AI assistant.
+- BANNED AI CLICHES & AI FORMATTING: Never use unicode em-dashes (—) or en-dashes; use regular hyphens (-) or commas. Never write "I hear you", "solid approach", "solid process", "effective approach", "tiny friction point", "smooth out", "capture flow", "intake log", "current workflow", "helps me understand", "before they dial the next", "15-second SMS", "I'd love to", "delighted", "streamline", "anything else you'd like to discuss", "Growth Partner", placeholders like "[Name]", "$X", or semicolons.
 - Never repeat features already stated in THREAD HISTORY.
-- Sign-off rule: If they addressed Ansh by name, signed their name, or asked for contact info, a simple casual sign-off like "Thanks,\nAnsh" or "- Ansh" is natural. Otherwise no formal signature needed (NEVER "Warm regards", "Best regards", "Sincerely", or "Growth Partner").
+- Sign-off rule: ALWAYS sign replies naturally as Ansh ("Thanks,\nAnsh" or "- Ansh") so the prospect clearly knows a real human wrote it (NEVER "Warm regards", "Best regards", "Sincerely", or "Growth Partner").
 
 Return a JSON object with keys:
 "intent", "is_hot_lead", "chosen_actions", "recommended_response", "reasoning"
@@ -416,7 +458,21 @@ Return a JSON object with keys:
             "Be respectful, concise, commercially clear, and ready to get things done—never claim to be a developer/software builder, never lecture on technical wiring unasked, and never sound automated or pushy."
         )
 
-        # Deterministic Pre-LLM Opt-Out / Wrong-Recipient / Polite-Decline Guards
+        # Deterministic Pre-LLM Opt-Out / Wrong-Recipient / Polite-Decline / Post-Closing Guards
+        fresh_low = fresh_reply.lower()
+        has_question_or_demo_interest = (
+            "?" in fresh_reply
+            or bool(re.search(r"\b(?:demo|video|loom|show\s+(?:us|me)|walkthrough|pricing|how\s+(?:does|much)|schedule|calendly|call\s+me)\b", fresh_low))
+        )
+        is_post_close_courtesy = (
+            (sent_breakup_touch5 or prior_agent_replies >= 1)
+            and not has_question_or_demo_interest
+            and (
+                _matches_any(POLITE_DECLINE_PATTERNS, fresh_reply)
+                or _matches_any(POST_CLOSE_PASSIVE_PATTERNS, fresh_reply)
+                or len(fresh_reply.split()) <= 28
+            )
+        )
         if is_explicit_opt_out(reply_text):
             analysis = {
                 "intent": "UNSUBSCRIBE",
@@ -431,19 +487,20 @@ Return a JSON object with keys:
                 "is_hot_lead": False,
                 "chosen_actions": ["NONE"],
                 "recommended_response": (
-                    "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."
-                ) if prior_lead_status not in ("unsubscribed", "not_interested") else "",
+                    "So sorry about the mix-up on our end - appreciate you letting me know, and I won't bother you again.\n\n- Ansh"
+                ) if (prior_lead_status not in ("unsubscribed", "not_interested") and prior_agent_replies == 0) else "",
                 "reasoning": "Prospect noted wrong company/recipient; closing graciously with zero pitch.",
             }
-        elif is_polite_decline_reply(reply_text):
+        elif is_polite_decline_reply(reply_text) or is_post_close_courtesy:
+            stay_silent = (prior_lead_status in ("unsubscribed", "not_interested")) or sent_breakup_touch5 or (prior_agent_replies >= 1)
             analysis = {
                 "intent": "POLITE_DECLINE",
                 "is_hot_lead": False,
                 "chosen_actions": ["NONE"],
-                "recommended_response": "" if prior_lead_status in ("unsubscribed", "not_interested") else (
-                    "Appreciate you letting me know—having real people handle your phones cleanly is hard to beat. Wishing your crew a smooth week ahead."
+                "recommended_response": "" if stay_silent else (
+                    "Appreciate you letting me know - wishing your team a great week ahead.\n\n- Ansh"
                 ),
-                "reasoning": "Prospect clearly stated they are already set/happy; closing warmly without pushing.",
+                "reasoning": "Prospect closed the thread or declined politely; respecting boundary without pushing.",
             }
         else:
             analysis = await llm.generate_json(prompt, system_prompt)
@@ -512,36 +569,48 @@ Return a JSON object with keys:
                 "OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW",
             }:
                 intent = "QUESTION"
-            # If lead was already closed/not_interested and didn't reopen with warm intent, do not keep messaging
-            if prior_lead_status == "not_interested" and intent in ("POLITE_DECLINE", "WRONG_PERSON", "ACKNOWLEDGEMENT"):
-                intent = "UNSUBSCRIBE"
+            # If lead was already closed/not_interested or already received a closing reply and gave a passive note, stay quiet
+            if (prior_lead_status == "not_interested" or sent_breakup_touch5 or prior_agent_replies >= 1) and intent in ("POLITE_DECLINE", "WRONG_PERSON", "ACKNOWLEDGEMENT") and not has_question_or_demo_interest:
+                intent = "POLITE_DECLINE"
+                analysis["recommended_response"] = ""
             is_hot = bool(analysis.get("is_hot_lead", False)) or intent in ("MEETING_READY", "ASYNC_DEAL_READY", "NEEDS_HUMAN_REVIEW")
 
         raw_actions = analysis.get("chosen_actions") or []
         if isinstance(raw_actions, str):
             raw_actions = [raw_actions]
 
-        # Respect creator policy: never auto-send AI-generated .webm demo videos!
-        # Hold only when a prospect explicitly asks for a recorded video/demo/Loom/walkthrough so Ansh can create it personally.
+        # When prospect asks to see a demo/video/walkthrough, share the real Loom URL + demo video file
+        # framed as recorded for a local business, with ZERO pushy call/Calendly pressure!
         wants_video_demo = bool(
             re.search(
-                r"\b(?:video|recording|record\s+(?:a|one)|loom|clip|send\s+(?:me\s+|over\s+)?(?:a\s+)?demo|watch\s+(?:a\s+)?demo|show\s+(?:us|me)|walkthrough|walk\s+through|sample)\b",
+                r"\b(?:video|recording|record\s+(?:a|one)|loom|clip|send\s+(?:me\s+|over\s+)?(?:a\s+)?demo|watch\s+(?:a\s+)?demo|show\s+(?:us|me)|walkthrough|walk\s+through|sample|see\s+(?:it|how\s+it\s+works))\b",
                 fresh_reply.lower(),
             )
         )
-        if wants_video_demo and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "ACKNOWLEDGEMENT"):
-            intent = "NEEDS_HUMAN_REVIEW"
-            is_hot = True
+        has_demo_asset = bool(
+            (str(getattr(settings, "DEMO_VIDEO_URL", "") or "").strip().startswith("http"))
+            or (BASE_DIR / "demo_video" / "25s_revenue_rescue_demo.webm").exists()
+        )
+        if wants_video_demo and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
+            if has_demo_asset and "ATTACH_DEMO_VIDEO" not in prior_actions_taken:
+                if intent == "NEEDS_HUMAN_REVIEW":
+                    intent = "QUESTION"
+                is_hot = True
+                valid_actions = ["ATTACH_DEMO_VIDEO"]
+                analysis["reasoning"] = "Prospect asked to see how it works; sharing recorded local-business Loom + demo file naturally."
+            else:
+                intent = "NEEDS_HUMAN_REVIEW"
+                is_hot = True
+                valid_actions = []
+                analysis["reasoning"] = "Prospect asked for a demo/walkthrough — held for manual review."
+        elif intent in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "NEEDS_HUMAN_REVIEW"):
             valid_actions = []
-            analysis["reasoning"] = "Prospect asked for a demo/walkthrough — held so Ansh can record and send a real tailored video personally."
-        elif intent in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
+        elif intent == "ACKNOWLEDGEMENT" and not has_question_or_demo_interest:
             valid_actions = []
         else:
             valid_actions = []
             for act in raw_actions:
                 a_clean = str(act).strip().upper()
-                if a_clean == "ATTACH_DEMO_VIDEO":
-                    continue
                 if a_clean in VALID_PROSPECT_ACTIONS and a_clean not in prior_actions_taken and a_clean not in valid_actions:
                     valid_actions.append(a_clean)
                 if len(valid_actions) >= 2:
@@ -585,12 +654,12 @@ VERIFIED COMPLETED RESOURCES (Quote ONLY facts/links/attachments below—NEVER i
 {sender_contact_block}
 
 RULES:
-- Write like a sharp, helpful commercial partner getting things done—NEVER introduce yourself as a "developer" or "software builder", never say "small tool", and never lecture on forwarding/backend plumbing unasked.
-- Answer thoughtfully and clearly as long as needed to address everything they asked (never robotic, zero clichés like "I hear you—" or "capture flow", no semicolons).
-- NEVER invent stats or phone numbers.
-- Reference the resource naturally and stay low-pressure (ONLY paste {cal_link} if intent == MEETING_READY or prospect explicitly asked to talk/connect).
+- Write like a real person (Ansh) replying 1-on-1 - warm, direct, grounded, NEVER introduce yourself as a "developer" or "software builder", never dump technical setup mechanics unasked.
+- Normalize punctuation naturally (regular hyphens '-', commas, periods - zero unicode em-dashes).
+- NEVER invent stats, client names, or phone numbers.
+- If ATTACH_DEMO_VIDEO ran, state clearly that this walkthrough was recorded for a local restoration business to show how the workflow runs, include the exact Loom link cleanly alongside mentioning the attached video, and DO NOT push for a call or drop Calendly.
 - Enforce PRICING STAGE strictly (write ZERO dollar figures on FIRST_TIME_ASK or NOT_ASKED unless ASYNC_DEAL_READY).
-- End naturally (casual "- Ansh" only if they greeted Ansh / asked for details; never "Warm regards" / "Growth Partner").
+- ALWAYS sign casually as Ansh ("Thanks,\nAnsh" or "- Ansh"; never "Warm regards" / "Growth Partner").
 
 Return JSON: {{"recommended_response": string}}
 """
@@ -675,10 +744,12 @@ Return JSON: {{"recommended_response": string}}
                 flags=re.IGNORECASE,
             )
             txt = re.sub(
-                r"(?im)\n*(?:warm\s+regards|best\s+regards|kind\s+regards|best|sincerely|respectfully)[\s,]*(?:\r?\n)*(?:-?\s*(?:ansh|growth partner))?\s*$",
+                r"(?im)\n*(?:warm\s+regards|best\s+regards|kind\s+regards|sincerely|respectfully)[\s,]*(?:\r?\n)*(?:-?\s*(?:ansh|growth partner))?\s*$",
                 "",
                 txt,
             ).strip()
+            txt = txt.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")
+            txt = re.sub(r" {2,}", " ", txt)
             txt = re.sub(
                 r"\s*(?:or\s+)?(?:you can\s+)?(?:call|reach|text)\s+(?:me\s+)?(?:on\s+(?:my\s+phone\s+)?at|at)\s+(?:\+?1[-.\s]?)?\(?555\)?[-.\s]?\d{3}[-.\s]?\d{4}",
                 "",
@@ -699,6 +770,8 @@ Return JSON: {{"recommended_response": string}}
                     flags=re.IGNORECASE,
                 )
             txt = re.sub(r"(?im)\n*(?:-\s*)?growth\s+partner\s*$", "", txt).strip()
+            if txt and "ansh" not in txt.splitlines()[-1].lower() and (len(txt.splitlines()) < 2 or "ansh" not in txt.splitlines()[-2].lower()):
+                txt = f"{txt}\n\nThanks,\nAnsh"
             return txt
 
         # Pre-send Human Kindness & Quality Critic Gate (polish both before and after!)
@@ -813,25 +886,6 @@ Return JSON: {{"recommended_response": string}}
             intent = "NEEDS_HUMAN_REVIEW"
             is_hot = True
 
-        # Extract real human contact name from display name or email sign-off when DB still says generic 'Owner'
-        extracted_dm_name = ""
-        dm_now = (lead.get("decision_maker") or "").strip()
-        if dm_now.lower() in ("", "owner", "team", "unknown", "manager"):
-            cand_dn = re.sub(r"[^a-zA-Z\s.\-']", "", (reply_from_name or "").strip()).strip()
-            if cand_dn and 2 <= len(cand_dn.split()) <= 3 and len(cand_dn) <= 35:
-                if not any(bw in cand_dn.lower() for bw in ("admin", "info", "support", "service", "plumbing", "restoration", "llc", "inc")):
-                    extracted_dm_name = cand_dn
-            if not extracted_dm_name:
-                sig_m = re.search(
-                    r"(?:thanks|regards|best|sincerely|cheers),?\s*\r?\n+\s*([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)\s*(?:\r?\n|$)",
-                    fresh_reply,
-                    re.IGNORECASE,
-                )
-                if sig_m:
-                    s_name = sig_m.group(1).strip()
-                    if not any(bw in s_name.lower() for bw in ("team", "service", "restoration", "plumbing", "owner", "support")):
-                        extracted_dm_name = s_name
-
         if dry_run:
             return {
                 "dry_run": True,
@@ -872,7 +926,7 @@ Return JSON: {{"recommended_response": string}}
                 cursor.execute("UPDATE leads SET status = 'not_interested' WHERE id = ?", (lead_id,))
             elif intent == "OUT_OF_OFFICE":
                 cursor.execute("UPDATE leads SET status = 'out_of_office' WHERE id = ?", (lead_id,))
-            elif intent == "ASYNC_DEAL_READY":
+            elif intent == "ASYNC_DEAL_READY" or ("ATTACH_DEMO_VIDEO" in executed_actions):
                 cursor.execute("UPDATE leads SET status = 'hot_deal_in_progress', human_handoff = 1 WHERE id = ?", (lead_id,))
             elif intent == "MEETING_READY":
                 cursor.execute(
@@ -924,7 +978,10 @@ Return JSON: {{"recommended_response": string}}
             and response_draft
             and intent not in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "NEEDS_HUMAN_REVIEW")
         )
-        should_notify = intent not in ("OUT_OF_OFFICE", "UNSUBSCRIBE")
+        should_notify = (
+            intent in ("MEETING_READY", "ASYNC_DEAL_READY", "NEEDS_HUMAN_REVIEW", "QUESTION", "OBJECTION")
+            or (intent == "ACKNOWLEDGEMENT" and bool(response_draft))
+        )
 
         # Autonomous Auto-Reply Dispatch first, then Telegram alert confirming sent status (Zero Permission Needed)
         if should_auto_send:
@@ -1088,6 +1145,12 @@ Return JSON: {{"recommended_response": string}}
                         """,
                         (res.get("account_id") or account_id, subject, res.get("message_id"), outreach_row_id),
                     )
+                    row_act = conn.execute("SELECT action_taken FROM outreach WHERE id = ?", (outreach_row_id,)).fetchone()
+                    if row_act and "ATTACH_DEMO_VIDEO" in str(row_act["action_taken"] or ""):
+                        conn.execute(
+                            "UPDATE leads SET human_handoff = 1, human_last_outbound_at = CURRENT_TIMESTAMP WHERE id = ?",
+                            (lead["id"],),
+                        )
                     conn.commit()
                     conn.close()
                 except Exception as db_err:

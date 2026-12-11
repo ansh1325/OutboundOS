@@ -135,62 +135,55 @@ class ProspectActionEngine:
                 pass
 
     async def prepare_demo_video(self, lead: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Generates a tailored custom demo video for the prospect when possible, falling back cleanly."""
+        """Shares the recorded Loom walkthrough URL and/or attaches the demo video file without using localhost links."""
         company = ((lead or {}).get("company_name") or "").strip()
-        city = ((lead or {}).get("location") or "").strip()
-        slug = _safe_slug(company, "prospect") if company else ""
-
-        if lead and company:
-            custom_video = await self._record_custom_demo_video(lead)
-            if custom_video and custom_video.exists() and custom_video.stat().st_size > 0:
-                pub_base = (settings.PUBLIC_BASE_URL or "").strip().rstrip("/")
-                url_hint = f" (or view directly: {pub_base}/custom-demo-video/{slug})" if _is_public_url(pub_base) else ""
-                area_note = f" in {city}" if city else ""
-                return {
-                    "action": "ATTACH_DEMO_VIDEO",
-                    "success": True,
-                    "note": (
-                        f"Generated and attached a custom demo video created specifically for {company}{area_note} "
-                        f"({slug}_custom_demo.webm{url_hint}) showing their branded missed-call text, photo intake, and contractor alert, "
-                        f"and remind them everything starts month-to-month backed by a 30-day money-back guarantee."
-                    ),
-                    "attachment": {
-                        "path": str(custom_video),
-                        "filename": f"{slug}_custom_demo.webm",
-                        "mime_type": "video/webm",
-                    },
-                }
-
         ext_url = (settings.DEMO_VIDEO_URL or "").strip()
-        if _is_public_url(ext_url):
-            return {
-                "action": "ATTACH_DEMO_VIDEO",
-                "success": True,
-                "note": f"Share this direct demo video link naturally: {ext_url} (shows the missed call -> 15-sec SMS -> homeowner photo -> instant dispatch alert flow), and note that we can also record a version branded specifically for {company or 'their team'}.",
-                "attachment": None,
-            }
-
-        pub_base = (settings.PUBLIC_BASE_URL or "").strip().rstrip("/")
-        if _is_public_url(pub_base):
-            demo_qs = f"?{urlencode({'company': company, 'city': city})}" if company else ""
-            return {
-                "action": "ATTACH_DEMO_VIDEO",
-                "success": True,
-                "note": f"Share these live tailored preview links naturally: {pub_base}/demo{demo_qs} and {pub_base}/demo-video",
-                "attachment": None,
-            }
+        has_public_loom = _is_public_url(ext_url)
 
         video_path = BASE_DIR / "demo_video" / "25s_revenue_rescue_demo.webm"
+        attachment = None
         if video_path.exists() and video_path.stat().st_size > 0:
+            attachment = {
+                "path": str(video_path),
+                "filename": "missed_call_workflow_demo.webm",
+                "mime_type": "video/webm",
+            }
+
+        if has_public_loom and attachment:
             return {
                 "action": "ATTACH_DEMO_VIDEO",
                 "success": True,
-                "note": f"Mention that you attached the short 25-second walkthrough video (revenue_rescue_25s_demo.webm) showing how a missed call triggers the automatic SMS, photo upload, and tap-to-call tech alert—and that you can also tailor the branding directly for {company or 'their team'} with a 30-day money-back guarantee.",
-                "attachment": {
-                    "path": str(video_path),
-                    "filename": "revenue_rescue_25s_demo.webm",
-                    "mime_type": "video/webm",
-                },
+                "note": (
+                    f"Share the Loom walkthrough link naturally: {ext_url} AND mention you also attached the short demo video file "
+                    f"(missed_call_workflow_demo.webm). Explicitly state that we put this short walkthrough together for a local restoration business "
+                    f"to show how the workflow handles missed calls -> automatic address & photo SMS -> crew alert. "
+                    f"Keep the tone warm, brief, and human with ZERO pressure and NO uninvited call/Calendly push."
+                ),
+                "attachment": attachment,
+            }
+
+        if has_public_loom:
+            return {
+                "action": "ATTACH_DEMO_VIDEO",
+                "success": True,
+                "note": (
+                    f"Share the Loom walkthrough link naturally: {ext_url} and explain that we put this quick walkthrough together "
+                    f"for a local restoration business to showcase how the missed-call workflow runs in practice. "
+                    f"Keep it brief, natural, and zero-pressure (NO call/Calendly push)."
+                ),
+                "attachment": None,
+            }
+
+        if attachment:
+            return {
+                "action": "ATTACH_DEMO_VIDEO",
+                "success": True,
+                "note": (
+                    f"Mention that you attached the short walkthrough video file (missed_call_workflow_demo.webm) we recorded "
+                    f"for a local restoration business to show how missed calls trigger the address/photo text and crew alert—keep it warm, "
+                    f"brief, and zero-pressure for {company or 'their team'}."
+                ),
+                "attachment": attachment,
             }
 
         return {"action": "ATTACH_DEMO_VIDEO", "success": False, "note": "", "attachment": None}

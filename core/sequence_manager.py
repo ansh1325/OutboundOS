@@ -536,24 +536,24 @@ class SequenceManager:
         from core.llm_client import llm
         from core.clean_copywriter import sanitize_body, _safe_company_greeting, _safe_first_name, JARGON_PHRASES
         heuristics = second_brain.get_second_brain_heuristics()
-        first_name = _safe_first_name(lead.get("decision_maker"))
+        first_name = _safe_first_name(lead.get("decision_maker"), company_name=company)
         greeting = _safe_company_greeting(company, first_name)
         has_real_co = _safe_company_greeting(company, "") != "Hi there,"
         safe_company = company if has_real_co else "your team"
         site_signal = (lead.get("site_signal") or "").strip()
 
         step_goals = {
-            2: f"Touch 2 (Day 3): Concise 35-55 word B2B follow-up without repeating Touch 1—explain why emergency homeowners hang up on hold/voicemail and call another shop, while an automatic text off your current line secures the address and photo for dispatch. Ask ONE simple question ('How do you catch missed after-hours calls today?' or 'Worth testing on your current number?').",
-            3: f"Touch 3 (Day 7): Practical 35-55 word follow-up—zero new phone numbers or apps for crews, and instead of guessing from a slide deck, invite a quick 10-minute call to fire a real test text straight to {safe_company}'s phone. Ask ONE clean question ('Open to a brief 10-minute look this week, or already covered?').",
-            4: f"Touch 4 (Day 11): Ultra-short 20-32 word natural check-in—simply ask whether missed-call recovery should stay on your radar for {safe_company} or every ring is already answered live.",
-            5: f"Touch 5 (Day 15): Brief 18-28 word polite closing note letting {safe_company} know you're closing the file cleanly so you don't crowd their inbox."
+            2: f"Touch 2 (Day 3): Concise 30-50 word human follow-up offering something useful with ZERO call push - mention Ansh recorded a quick 1-minute walkthrough for a local restoration business showing what lands on your dispatch phone when an unanswered call triggers a photo + address text, and ask simply if they'd like the link to take a look.",
+            3: f"Touch 3 (Day 7): Practical 30-50 word peer note (NO 'dispatcher bottleneck' lecture or fake '60 seconds' stats) - share simply that callers with active water trouble rarely stop to fill out web contact forms late at night, and ask calmly whether {safe_company} catches night calls via voicemail, an answering service, or an on-call cell.",
+            4: f"Touch 4 (Day 11): Ultra-short 20-32 word casual human check-in asking whether missed-call recovery should stay on Ansh's radar for {safe_company} or every ring is already answered live.",
+            5: f"Touch 5 (Day 15): Brief 18-28 word polite human closing note (NEVER write 'closing this file') letting {safe_company} know Ansh won't keep crowding their inbox and they can reply anytime if missed after-hours calls come up later."
         }
         goal = step_goals.get(step, step_goals[5])
 
         body = ""
         try:
             prompt = f"""
-Write a clear, natural, human follow-up email (30 to 65 words max) in the same thread to {safe_company} in {city}.
+Write a concise, genuine, human follow-up email (25 to 60 words max, including greeting and "- Ansh" signature) in the same thread to {safe_company} in {city}.
 
 START WITH GREETING: "{greeting}"
 
@@ -565,13 +565,11 @@ STEP GOAL:
 
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY WINNERS, AVOID PRUNED):\n{heuristics}" if heuristics else ""}
 
-ANTI-SLOP & ZERO-LIE RULES:
-- Sound like an experienced commercial operator emailing a business owner—NEVER call yourself a developer/software builder, NEVER offer a "custom demo", "demo video", or "money-back guarantee", and NEVER lecture on wiring mechanics unasked.
-- STRICT ZERO-LIE RULE: NEVER invent recent local storms, floods, cleanups, or social media posts!
-- FORBIDDEN CLICHES: NEVER write "Just a quick thought from my end", "since we last spoke", "our system", "when a line goes unanswered", "dial the next shop on Google", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "i'd love to", "pain right now", "$4,000-$8,000", "how our line works", "visual capture", "visual workflow", or jargon ("intake log", "dispatch ticket", "capture flow", "photo text-back").
-- Keep to ONE single clear question at the end (no calendar URLs yet).
-- FORBIDDEN CLONES: NEVER write "slips through the cracks", "while a crew is already on site", "How do you capture a homeowner's address", or "dial the next".
-- NEVER sign with any personal name ("Ansh", "Aaron", "Best,").
+HUMAN VOICE & UTILITY RULES:
+- Sound unmistakably like a real person (Ansh) typing a brief email on Gmail - plain punctuation (zero unicode em-dashes like '—', normal hyphens '-' or commas only), zero corporate sales jargon, and zero uninvited 10-minute call/Calendly pushes!
+- STRICT ZERO-LIE RULE: NEVER invent recent storms, floods, cleanups, dates, or fake stats ("within 60 seconds before they bounce").
+- FORBIDDEN CLICHES: NEVER write "closing this file", "dispatcher is the bottleneck", "Just a quick thought from my end", "since we last spoke", "dial the next shop", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "$4,000-$8,000", "intake log", "capture flow", or "photo text-back".
+- Keep to ONE casual question at the end (zero URLs in cold touches) and ALWAYS sign naturally as "- Ansh" or "Thanks,\nAnsh".
 - Return ONLY JSON with key "body".
 """
             from core.sales_qa_gate import FAKE_EVENT_REGEX, PLACEHOLDER_PATTERN
@@ -586,8 +584,8 @@ ANTI-SLOP & ZERO-LIE RULES:
                 "recent flood", "flood response", "river road", "storm that flooded", "how our line works",
                 "slips through the cracks", "slip through the cracks", "while a crew is already on site",
                 "software builder", "i am a developer", "i'm a developer", "early test spots", "small tool",
-                "custom demo", "demo video", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
-                "since we last spoke", "our system",
+                "custom demo", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
+                "since we last spoke", "our system", "closing this file", "dispatcher is the bottleneck", "within 60 seconds",
             ))
             import re as _re
             g_fix = _re.match(r"^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s+(.+)$", raw_body, _re.IGNORECASE | _re.DOTALL)
@@ -610,34 +608,33 @@ ANTI-SLOP & ZERO-LIE RULES:
             is_water_fu = (not icp_txt) or any(k in icp_txt for k in ("water", "restoration", "flood", "mitigation"))
             if not is_water_fu and offer_txt:
                 if step in (2, 3):
-                    body = f"{greeting}\n\nQuick check-in — do busy-hour or late calls at {safe_company} ever roll to voicemail, or does staff answer every ring live?"
+                    body = sanitize_body(f"{greeting}\n\nQuick check-in - do busy-hour or late calls at {safe_company} ever roll to voicemail, or does staff answer every ring live?", max_words=80)
                 elif step == 4:
-                    body = f"{greeting}\n\nWorth hopping on a quick 10-minute call this week to see how missed calls get captured off your current line, or are you all set?"
+                    body = sanitize_body(f"{greeting}\n\nShould missed-call recovery stay on our radar for {safe_company}, or are you already covered cleanly?", max_words=80)
                 else:
-                    body = f"Closing the loop for {safe_company} — if missed call coverage ever comes up later this year, feel free to reply here."
+                    body = sanitize_body(f"Won't keep crowding your inbox for {safe_company} - if missed call coverage ever comes up later this year, feel free to reply anytime.\n\nThanks,\nAnsh", max_words=80)
             elif step == 2:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"{{Quick follow-up|Checking back briefly}} — when water's pooling on a floor, homeowners rarely leave a voicemail. An automatic message {{replies off your current number|texts them back from your existing line}} so they send their street address and a damage photo before calling another crew.\n\n"
-                    f"{{How do you catch unanswered calls right now|Worth seeing how this runs on your line}}?",
+                    f"I put together a quick 1-minute walkthrough for a local restoration business showing how an unanswered call automatically sends the homeowner a text for their address and a damage photo.\n\n"
+                    f"{{Want me to send that clip over so you can see how it runs|Worth taking a quick look at that workflow}}?\n\n- Ansh",
                     max_words=80,
                 )
             elif step == 3:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"Everything wraps around your existing office line with zero new phone numbers or field apps. Instead of guessing, we can jump on a quick 10-minute call and send a live test text straight to your cell.\n\n"
-                    f"{{Open to a quick look later this week|Or is every after-hours call handled live}}?",
+                    f"Everything sits quietly on your existing phone number with no new apps for crews. How does {safe_company} handle calls that come in after hours right now - voicemail, answering service, or direct on-call phone?\n\nThanks,\nAnsh",
                     max_words=80,
                 )
             elif step == 4:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"Should I keep missed-call coverage on my radar for {safe_company}, or {{is every after-hours call already answered live|are you completely set on incoming calls right now}}?",
+                    f"Should I keep this on my radar for {safe_company}, or {{is every after-hours call already handled live|are you all set on incoming calls right now}}?\n\n- Ansh",
                     max_words=80,
                 )
             else:
                 body = sanitize_body(
-                    f"{{Closing my notes for|Leaving things here for}} {safe_company} so I don't crowd your inbox. {{If catching missed emergency calls after hours moves up your list later|If overflow call recovery ever becomes a priority}}, {{just reply anytime|feel free to reach back out}}.",
+                    f"{{Won't keep crowding your inbox|Leaving things here}} for {safe_company} - {{if catching missed after-hours calls moves up your list later|if overflow call coverage ever becomes useful}}, {{just reply anytime|feel free to reach back out}}.\n\nThanks,\nAnsh",
                     max_words=80,
                 )
 

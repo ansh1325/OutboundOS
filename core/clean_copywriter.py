@@ -64,10 +64,11 @@ BAD_NAME_TOKENS = {
     "take", "goes", "comes", "every", "someone", "anyone", "nobody", "people",
     "locale", "request", "default", "homeowner", "resident", "wordpress", "elementor",
     "theme", "widget", "schema", "estimates", "quote", "quotes", "general",
+    "drypro", "servpro", "puroclean", "roto", "pro", "mr", "concrete", "contractor",
 }
 
 
-def _safe_first_name(decision_maker: Optional[str]) -> str:
+def _safe_first_name(decision_maker: Optional[str], company_name: str = "") -> str:
     """Extracts a clean human first name only if it looks like a real person name."""
     raw = (decision_maker or "").strip()
     if not raw:
@@ -87,6 +88,9 @@ def _safe_first_name(decision_maker: Optional[str]) -> str:
     f_low = first.lower()
     if f_low in BAD_NAME_TOKENS or any(sub in f_low for sub in ("form", "ship", "funding", "info", "modal", "wrapper", "btn", "widget")):
         return ""
+    co_compact = re.sub(r"[^a-z]", "", (company_name or "").lower())
+    if co_compact and len(f_low) >= 4 and (f_low == co_compact[:len(f_low)] or f_low in co_compact):
+        return ""
     if any(t.lower() in ("yemailform", "document", "operated", "ship", "shipfundinginfo") for t in tokens):
         return ""
     return first.capitalize()
@@ -95,7 +99,8 @@ def _safe_first_name(decision_maker: Optional[str]) -> str:
 def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
     if first_name:
         return f"Hi {first_name},"
-    clean = (company_name or "").strip()
+    clean = re.sub(r"^[›»•|\-–—\s]+", "", (company_name or "").strip())
+    clean = re.sub(r"\s*\(24/7\)\s*$", "", clean, flags=re.IGNORECASE).strip()
     low = clean.lower()
     bad_company = any(
         b in low
@@ -112,14 +117,17 @@ def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
             "flood and", "mitigation &", "emergency plumber", "waterproofing consultant",
             "drainage and", "mold inspection", "sewage backup",
             "restoration in ", "plumbing in ", " office", "request an",
+            "concrete contractor", "water, fire", "disaster restoration",
         )
-    ) or (low in ("macon", "peoria", "duluth", "akron", "chicago", "austin", "dallas", "atlanta", "about", "home", "contact", "services", "dry", "needs", "began", "stays", "request an"))
+    ) or bool(re.search(r"\bin\s+[a-z\s]+(?:,\s*[a-z]{2}|\s+[a-z]{2})$", low)) or (
+        low in ("macon", "peoria", "duluth", "akron", "chicago", "austin", "dallas", "atlanta", "about", "home", "contact", "services", "dry", "needs", "began", "stays", "request an", "water")
+    )
     is_domain_like = any(tld in low for tld in (".com", ".net", ".org", ".io", ".co", ".us"))
     is_city_state = bool(re.match(r"^[a-z .'-]+,\s*[a-z]{2}$", low))
     is_unspaced_slug = len(clean) >= 14 and " " not in clean and (
         len(clean) >= 18 or any(k in low for k in ("water", "flood", "mold", "restoration", "damage", "cleanup", "frenchdrain"))
     )
-    if clean and 3 <= len(clean) <= 28 and not bad_company and not is_domain_like and not is_city_state and not is_unspaced_slug:
+    if clean and 4 <= len(clean) <= 28 and not bad_company and not is_domain_like and not is_city_state and not is_unspaced_slug:
         return f"Hey {clean} team,"
     return "Hi there,"
 
@@ -163,11 +171,12 @@ def sanitize_subject(raw_subject: str, company_name: str) -> str:
         
     return clean
 
-def sanitize_body(body: str, max_words: int = 100) -> str:
-    """Strips URLs, markdown links, banned cliches, expands spintax, and enforces word count strictly <= 100 words."""
+def sanitize_body(body: str, max_words: int = 100, append_signature: bool = True) -> str:
+    """Strips URLs, markdown links, banned cliches, normalizes dashes, and preserves natural human Ansh signature."""
     # Hard cap of 100 words maximum across all outreach touches
     max_words = min(max_words, 100)
     text = spin_text((body or "").strip())
+    text = text.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")
     
     # Strip markdown links [text](url) -> text
     text = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', text)
@@ -184,10 +193,11 @@ def sanitize_body(body: str, max_words: int = 100) -> str:
     text = re.sub(r'\b\d+\s+(fields|sub-?pages|screens)\b', 'the current intake', text, flags=re.IGNORECASE)
     text = re.sub(r'\ban\s+(caller|call|homeowner|missed|shop|crew|team)\b', r'a \1', text, flags=re.IGNORECASE)
 
-    # Strip any trailing personal sign-offs or unresolved LLM signature placeholders to prevent ESP fingerprinting
+    # Strip only broken placeholders / stiff corporate closers / stray 'Aaron', keeping real human 'Ansh' signatures intact
     text = re.sub(r'(?im)\n*\[\s*(?:your|sender|my)?\s*name\s*\]\s*$', '', text).strip()
-    text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|thanks|thank\s+you|best|sincerely|cheers|regards)[\s,.:]*(-?\s*(?:ansh|aaron|\[[^\]]+\])|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
-    text = re.sub(r'(?i)\n*(?:-\s*)?(?:ansh|aaron)\s*$', '', text).strip()
+    text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|kind\s+regards|sincerely)[\s,.:]*(-?\s*(?:ansh|aaron|\[[^\]]+\])|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
+    text = re.sub(r'(?i)\n*(?:-\s*)?aaron\s*$', '', text).strip()
+    text = re.sub(r'(?im)\n*(?:-\s*)?growth\s+partner\s*$', '', text).strip()
 
     # Clean malformed plural possessives (e.g., "Crawlspaces's" -> "Crawlspaces'", "Props's" -> "Props'")
     text = re.sub(r"([A-Za-z]+s)['’]s\b", r"\1'", text)
@@ -200,13 +210,20 @@ def sanitize_body(body: str, max_words: int = 100) -> str:
     text = re.sub(r'[ \t]+', ' ', text).strip()
     
     words = text.split()
-    if len(words) > max_words:
-        trimmed = " ".join(words[:max_words])
+    if len(words) > (max_words - 4 if append_signature else max_words):
+        limit_w = (max_words - 4) if append_signature else max_words
+        trimmed = " ".join(words[:limit_w])
         last_period = max(trimmed.rfind('.'), trimmed.rfind('?'))
         if last_period > len(trimmed) // 2:
             text = trimmed[:last_period + 1]
         else:
-            text = trimmed + "..."
+            text = trimmed
+
+    if append_signature and text:
+        tail = "\n".join(text.splitlines()[-2:]).lower()
+        if "ansh" not in tail:
+            sig_choice = random.choice(("- Ansh", "Thanks,\nAnsh", "Best,\nAnsh"))
+            text = f"{text.rstrip()}\n\n{sig_choice}"
             
     return text
 
@@ -288,7 +305,7 @@ async def generate_safe_sequence(
     solution_desc_text = ind_profile.get("solution_desc", "schedule directly without waiting for a callback")
 
     # Parse decision maker name safely (never use HTML tokens or generic words as names)
-    first_name = _safe_first_name(decision_maker)
+    first_name = _safe_first_name(decision_maker, company_name=company_name)
     has_name = bool(first_name)
     salutation = _safe_company_greeting(company_name, first_name)
 
@@ -341,7 +358,7 @@ WORD COUNT & OUTCOME COPY RULES:
    - ZERO invented claims (NEVER invent '8 fields across 3 sub-pages').
    - ZERO corporate cliches (no 'synergy', 'game-changer', 'guaranteed').
    - ZERO links or attachments in Touch 1.
-   - ZERO personal sign-offs or sender names (no 'Warm regards, Ansh', 'Best, Ansh', or '- Ansh'). End directly on the CTA question or closing sentence.
+   - ZERO personal sign-offs in template placeholders - sign naturally with casual "- Ansh" or "Thanks,\nAnsh" like a real person (never "Warm regards" or "Growth Partner").
 5. Touches 2 to 5 are threaded follow-ups (Re: {{subject}}). Never write "just bumping this" or "did you see my email".
 
 TOUCH REQUIREMENTS:
@@ -427,7 +444,7 @@ async def generate_dynamic_touch1(
     from core.feedback_loop import second_brain
 
     clean_company = company_name.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "").strip() or "your team"
-    safe_first = _safe_first_name(decision_maker)
+    safe_first = _safe_first_name(decision_maker, company_name=clean_company)
     greeting = _safe_company_greeting(clean_company, safe_first)
     has_real_brand = _safe_company_greeting(clean_company, "") != "Hi there,"
     prompt_company = clean_company if has_real_brand else "your team"
@@ -500,23 +517,23 @@ async def generate_dynamic_touch1(
     offer_hint = f"- Context (background only, DO NOT pitch features yet): {safe_offer}\n" if safe_offer else ""
     signal_hint = f"- Real Site Detail (mention naturally if relevant): {pitch_angle}\n" if pitch_angle else ""
     prompt = f"""
-Write a clear, confident, natural first-touch B2B email (up to 100 words max — aim naturally around 55 to 90 words) from a restoration missed-call recovery service provider to a {target_role}.
+Write a short, genuinely helpful, human first-touch email (40 to 70 words max, including greeting and "- Ansh" signature) from Ansh to a {target_role}.
 
 PROSPECT:
 - Exact greeting line to start with: "{greeting}"
 {f"- Brand: {prompt_company}" if has_real_brand else "- Address 'your team' naturally without inventing a company name."}
 - City: {city}
 {offer_hint}{signal_hint}- Angle: {focus_angle}
-- Subject style example (make unique to this company/city, 2-4 lowercase words, NO 'flood' lies, no punctuation): "{default_subj_hint}"
+- Subject style example (make unique to this company/city, 2-4 lowercase words, no punctuation): "{default_subj_hint}"
 
 {f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
-CRITICAL RULES FOR HIGH REPLY RATE & COMMERCIAL CLARITY:
-1. Keep it concise and conversational (45 to 80 words total — grown-up B2B peer tone). Make it clear you run a done-for-you missed-call recovery service off their existing office number, never claiming to be a "developer", "software builder", or hobbyist offering "early test spots" for a "small tool".
-2. NO UNINVITED DEMO VIDEOS OR GUARANTEE SPAM: NEVER offer to send a "custom demo", "demo video", or write "30-day money-back guarantee" in cold email #1. Explain the outcome in plain English (unanswered calls trigger an immediate text off their current line so the homeowner sends their street address + damage photo to dispatch) and end with ONE simple question starting a conversation. Always say "your team's phone" / "your dispatch cell" (never "my phone").
-3. STRICT ZERO-LIE RULE: NEVER invent recent storms, recent city floods, River Road, downtown emergencies, social media posts, awards, existing client counts, or fake case studies! Only state verified facts from Real Site Detail above if present. Avoid awkward possessives like "Props's".
-4. STRICTLY FORBIDDEN CLICHES & SELF-SABOTAGE: NEVER use "custom demo", "demo video", "money-back guarantee", "visual capture", "software builder", "developer", "small tool", "tiny layer", "early test spots", "wires behind", "48-hour setup", "YourShop", "YourTeam", "slips through the cracks", "when a call comes in after hours while a crew is already on site", "dial the next shop on Google", "intake log", "capture flow", "dispatch ticket", "Ask because", or "Aaron".
-5. Zero URLs/links, zero dollar amounts, zero calendar links, zero personal sign-offs ("Best,", "Ansh").
+HUMAN VOICE & UTILITY RULES (CRITICAL):
+1. Sound like a real person (Ansh) typing quickly on Gmail, NOT a marketing campaign or AI template. Zero em-dashes (use normal '-' or commas), zero empty flattery ("trusted partner", "top-notch"), and zero spam stats ("within 60 seconds", "before they bounce").
+2. Be genuinely practical: point out one specific thing noticed on their site/after-hours call setup, explain in 1 plain sentence how unanswered calls can auto-text the homeowner from their existing office line for an address and photo straight to your crew cell, and end with ONE simple question.
+3. STRICT ZERO-LIE RULE: Never invent floods, storms, cleanups, dates, client counts, or fake case studies.
+4. BANNED PHRASES: "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", "within 60 seconds".
+5. Zero URLs/links, zero dollar numbers, and end naturally with "- Ansh" or "Thanks,\nAnsh".
 6. Return ONLY JSON with keys: "subject", "body".
 """
     try:
@@ -584,19 +601,15 @@ CRITICAL RULES FOR HIGH REPLY RATE & COMMERCIAL CLARITY:
         fallbacks = [
             (
                 f"{co_short} dispatch",
-                f"{greeting}\n\n{sig_hook}When an emergency water call rings out after hours {calls_at}or hits voicemail while crews are busy, we trigger an automatic text from your existing line asking for their street address and a damage photo straight to your dispatch cell.\n\n{{How are you catching unanswered after-hours calls today|Does someone pick up every incoming call live}}?"
+                f"{greeting}\n\n{sig_hook}When an emergency call hits voicemail after hours {calls_at}or while crews are on a job, we trigger a quick text off your current business number asking for the street address and a damage photo right back to your dispatch phone.\n\n{{How are you catching unanswered after-hours calls today|Does someone answer every after-hours call live}}?\n\n- Ansh"
             ),
             (
                 f"quick q - {co_short}",
-                f"{greeting}\n\n{sig_hook}{{When late or busy-hour calls|When overflow emergency calls}} {calls_at}go unanswered, homeowners rarely wait on voicemail. Our done-for-you text follow-up off your current number collects their address and photo {{before calling elsewhere|so dispatch can call back ready to book}}.\n\n{{Open to a quick look at how this runs|Does your team already answer 100% live}}?"
+                f"{greeting}\n\n{sig_hook}Most homeowners calling late won't fill out a website contact form or wait on voicemail. Sending one quick text from your own office line lets them reply with their address and a photo right away.\n\n{{Worth seeing a 1-minute example for a local crew|Does your team already answer every call live}}?\n\nThanks,\nAnsh"
             ),
             (
                 f"{city_short} after hours",
-                f"{greeting}\n\n{sig_hook}We help restoration teams capture after-hours water jobs by replying automatically from their existing business line so missed callers text back their address and a quick photo—zero number changes or new apps for field crews.\n\n{{Worth testing on a quick 10-minute call for|How does {prompt_company} handle overflow calls right now for}} {prompt_company}?"
-            ),
-            (
-                f"question for {co_short}",
-                f"{greeting}\n\n{sig_hook}{{Instead of letting|Rather than letting}} unanswered {city} emergency calls hang up on hold, our service texts the homeowner immediately off your current line for their address and a damage photo.\n\n{{Open to hearing how this fits your line|Already completely covered after hours}}?"
+                f"{greeting}\n\n{sig_hook}When two urgent jobs hit at once {calls_at}or calls roll late at night, an instant text from your existing number collects the address and damage photo for dispatch with no new phone numbers or crew apps.\n\n{{How are you handling overflow calls right now|Already completely covered after hours}}?\n\n- Ansh"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

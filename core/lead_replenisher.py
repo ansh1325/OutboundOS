@@ -354,14 +354,19 @@ GENERIC_BRAND_TOKENS = (
     "water, fire", "contact", "home", "about", "service", "storm damage",
     "flood &", "flood and", "mitigation &", "waterproofing consultant",
     "residential plumbing", "plumber in ", "drains &", "iicrc",
-    "global locator", "locator", "free ",
+    "global locator", "locator", "free ", "concrete contractor",
 )
 
 
 def _is_generic_brand(name: str) -> bool:
     """Returns True if a scraped or LLM-suggested company title is a generic SEO/directory/page heading or phone string."""
-    low = (name or "").strip().lower()
-    if not low or len(low) < 3:
+    clean = re.sub(r"^[›»•|\-–—\s]+", "", (name or "").strip())
+    low = clean.lower()
+    if not low or len(low) < 4:
+        return True
+    if any(sym in (name or "") for sym in ("›", "»")):
+        return True
+    if low in ("water", "plumbing", "restoration", "mold", "flood"):
         return True
     if re.match(r"^\d+\s+", low) or sum(1 for c in low if c.isdigit()) >= 4 or re.search(r"\(\d{3}\)|\d{3}[-.\s]\d{3}", low):
         return True
@@ -371,14 +376,14 @@ def _is_generic_brand(name: str) -> bool:
         return True
     if " " not in low and len(low) >= 14 and any(k in low for k in ("water", "flood", "mold", "restoration", "damage", "cleanup", "frenchdrain")):
         return True
-    if re.search(r"\b(?:restoration|plumbing|water damage|water mitigation|waterproofing|mold remediation|mold removal|mold inspection|sewage backup|drainage and waterproofing)\b", low) and (
-        " in " in low or " & " in low or " and " in low or low.endswith(("fl", "tx", "ga", "ca", "az", "in", "ri", "sc", "nc", "va", "md", "wa", "or", "st", "services", "clearwater")) or "fort myers" in low or "south bend" in low or "grand prairie" in low
+    if re.search(r"\b(?:restoration|plumbing|water damage|water mitigation|waterproofing|mold remediation|mold removal|mold inspection|sewage backup|drainage and waterproofing|concrete contractor)\b", low) and (
+        " in " in low or " & " in low or " and " in low or re.search(r"\s+[a-z]{2}$", low) or "fort myers" in low or "south bend" in low or "grand prairie" in low
     ):
         return True
     if low in ("request an", "get a", "learn more", "schedule now", "on site in under 1 hr"):
         return True
     return low.startswith(GENERIC_BRAND_TOKENS) or any(
-        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies", "request an", "my blog", "wordpress", "under 1 hr", "under an hour", "free estimate", "on site in")
+        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies", "request an", "my blog", "wordpress", "under 1 hr", "under an hour", "free estimate", "on site in", "concrete contractor")
     )
 
 
@@ -394,7 +399,12 @@ def _is_relevant_trade_site(site_text: str, domain: str = "", title: str = "") -
     blob = f"{title} {domain} {site_text}".lower()
     if len((site_text or "").strip()) < 100 and not domain:
         return True
-    non_trade = ("dentist", "dental", "orthodont", "veterinar", "chiropract", "attorney", "law firm", "realtor", "real estate", "church", "restaurant", "beauty salon", "auto repair", "calidadent")
+    non_trade = (
+        "dentist", "dental", "orthodont", "veterinar", "chiropract", "attorney", "law firm",
+        "realtor", "real estate", "church", "restaurant", "beauty salon", "auto repair", "calidadent",
+        "zipappointments", "appointment setting", "b2b appointment", "saas platform", "software platform",
+        "marketing agency", "lead generation agency", "concrete contractor",
+    )
     if any(nt in blob for nt in non_trade):
         core_hits = sum(1 for kw in ("water damage", "restoration", "mold remediation", "flood cleanup", "water mitigation") if kw in blob)
         if core_hits < 2:
@@ -404,7 +414,7 @@ def _is_relevant_trade_site(site_text: str, domain: str = "", title: str = "") -
 
 def _clean_brand(raw_title: str, dom_slug: str) -> str:
     """Extracts a clean local brand name from page title or domain slug without doorway/directory headings."""
-    parts = [p.strip() for p in re.split(r'\s*(?:\||—|–|-|:)\s*', raw_title or "") if p.strip()]
+    parts = [p.strip() for p in re.split(r'\s*(?:\||—|–|-|:|›|»|•)\s*', raw_title or "") if p.strip()]
     chosen = ""
     for p in parts:
         if 3 <= len(p) <= 45 and not _is_generic_brand(p):

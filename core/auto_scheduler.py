@@ -141,24 +141,32 @@ class AutoScheduler:
             return True
 
     async def _maybe_send_periodic_report(self) -> bool:
-        """Sends a 6-hour autonomous progress & email report on Telegram."""
-        if not self._elapsed_hours_since("last_6h_report_run", min_hours=6.0):
+        """Sends a 12-hour progress summary on Telegram only when meaningful outreach/reply activity occurred."""
+        if not self._elapsed_hours_since("last_6h_report_run", min_hours=12.0):
             return False
         try:
             from core.notifier import notifier
-            summary = notifier.build_daily_digest_summary(window_hours=6)
+            summary = notifier.build_daily_digest_summary(window_hours=12)
+            has_activity = any(
+                int(summary.get(k, 0) or 0) > 0
+                for k in ("emails_sent_window", "warmups_window", "replies_sent_window", "rerouted_window", "rescued_window")
+            )
+            if not has_activity:
+                now_str = datetime.now().isoformat()
+                set_system_state("last_6h_report_run", now_str)
+                return False
             if await notifier.send_daily_digest(summary):
                 now_str = datetime.now().isoformat()
                 set_system_state("last_6h_report_run", now_str)
                 set_system_state("last_digest_run", now_str)
                 print(
-                    f"[AutoScheduler] 6h Telegram progress report delivered: "
-                    f"6h_sent={summary.get('emails_sent_window')} (new={summary.get('new_leads_sent_window')}, fu={summary.get('followups_sent_window')}), "
+                    f"[AutoScheduler] 12h Telegram progress report delivered: "
+                    f"12h_sent={summary.get('emails_sent_window')} (new={summary.get('new_leads_sent_window')}, fu={summary.get('followups_sent_window')}), "
                     f"today={summary.get('sent_today')}, replied={summary.get('total_replied')}"
                 )
                 return True
         except Exception as e:
-            print(f"[AutoScheduler] 6h report notice: {e}")
+            print(f"[AutoScheduler] 12h report notice: {e}")
         return False
 
     async def _maybe_send_warmup_report(self) -> bool:
@@ -403,9 +411,9 @@ class AutoScheduler:
                 sleep_end = _time.time()
                 elapsed_sleep = sleep_end - sleep_start
 
-                # Only if the 60s sleep itself took > 180s did the OS actually suspend execution (real Modern Standby / Sleep)
-                if elapsed_sleep > 180.0:
-                    asleep_mins = max(1, int(round((elapsed_sleep - 60.0) / 60.0)))
+                # Only alert after real >= 15 min standby (with 4h cooldown inside send_wake_alert)
+                if elapsed_sleep > 960.0:
+                    asleep_mins = max(15, int(round((elapsed_sleep - 60.0) / 60.0)))
                     print(f"[AutoScheduler] ⚡ System resumed from real sleep/standby (was suspended for ~{asleep_mins} mins).")
                     try:
                         from core.notifier import notifier

@@ -322,6 +322,224 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(l_row["decision_maker"], "Mike Miller")
         self.assertEqual(draft["action_taken"], "RESCUED_ALT_EMAIL")
 
+    def test_post_close_and_polite_decline_replies_stay_silent_with_no_call_push(self):
+        """Verify Maria Moreno style post-Touch-5 polite notes close silently without pushing calls."""
+        from core.reply_agent import reply_agent
+
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Test', 'Missed-call capture', 'Water Damage', 'active')"
+        )
+        cid = cur.lastrowid
+        cur.execute(
+            "INSERT INTO leads (campaign_id, company_name, website, email, status) VALUES (?, 'Master Restoration', 'https://masterrestores.com', 'office@masterrestores.com', 'contacted')",
+            (cid,),
+        )
+        lid = cur.lastrowid
+        cur.execute(
+            "INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, 'email', 'after hours calls', 'Leaving things here for you.', 5, 'sent', datetime('now', '-2 hours'))",
+            (lid,),
+        )
+        cur.execute(
+            "INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status, reply_snippet) VALUES (?, 'email', 'Re: after hours calls', 'Thanks for letting me know.', 99, 'replied', 'Thank you, this file is now closed on our end as well.')",
+            (lid,),
+        )
+        conn.commit()
+        conn.close()
+
+        with patch("core.llm_client.llm.generate_json") as mock_llm:
+            res = asyncio.run(
+                reply_agent.analyze_and_respond(
+                    lead_id=lid,
+                    reply_text="Hello Ansh,\n\nI have received your note and will certainly keep that in mind should any further questions arise regarding our call procedures.\n\nBest regards,\nMaria Moreno",
+                    reply_from_email="admin@masterrestores.com",
+                    reply_from_name="Maria Moreno",
+                    dry_run=True,
+                )
+            )
+        mock_llm.assert_not_called()
+        self.assertEqual(res["intent"], "POLITE_DECLINE")
+        self.assertEqual(res["recommended_response"], "")
+
+    def test_demo_request_shares_loom_and_video_file_without_localhost_or_call_push(self):
+        """Verify explicit demo requests share Loom URL + video attachment framed for a local business with no localhost."""
+        from core.reply_agent import reply_agent
+
+        orig_demo_url = settings.DEMO_VIDEO_URL
+        orig_cal_link = settings.CALCOM_LINK
+        settings.DEMO_VIDEO_URL = "https://www.loom.com/share/a6b0bf21350648dd910175b672adcf8f"
+        settings.CALCOM_LINK = "https://calendly.com/example/15min"
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Test', 'Missed-call capture', 'Water Damage', 'active')"
+            )
+            cid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, website, email, status) VALUES (?, 'Athens Plumbing', 'https://athensplumbing.example', 'quotes@athensplumbing.example', 'contacted')",
+                (cid,),
+            )
+            lid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status) VALUES (?, 'email', 'question for athens', 'hi', 1, 'sent')",
+                (lid,),
+            )
+            conn.commit()
+            conn.close()
+
+            llm_seq = [
+                {
+                    "intent": "QUESTION",
+                    "is_hot_lead": True,
+                    "chosen_actions": ["ATTACH_DEMO_VIDEO"],
+                    "recommended_response": "Here is the walkthrough.",
+                    "reasoning": "Asked to see demo",
+                },
+                {
+                    "recommended_response": "Hi Liam,\n\nHere is a quick 1-minute walkthrough we put together for a local restoration business to show how missed calls turn into an automatic address and damage photo flow: https://www.loom.com/share/a6b0bf21350648dd910175b672adcf8f\n\nI also attached the video file directly so it's easy to view here.\n\nThanks,\nAnsh"
+                },
+                {"send_ok": True, "reason": "ok"},
+            ]
+            with patch("core.llm_client.llm.generate_json", side_effect=llm_seq):
+                res = asyncio.run(
+                    reply_agent.analyze_and_respond(
+                        lead_id=lid,
+                        reply_text="Yes please show us how it works.\n\nThanks,\nLiam Morrison",
+                        reply_from_email="liam@athensplumbing.example",
+                        reply_from_name="Liam Morrison",
+                        dry_run=True,
+                    )
+                )
+            self.assertIn("ATTACH_DEMO_VIDEO", res["executed_actions"])
+            body = res["recommended_response"]
+            self.assertIn("https://www.loom.com/share/a6b0bf21350648dd910175b672adcf8f", body)
+            self.assertIn("Ansh", body)
+            self.assertNotIn("localhost", body.lower())
+            self.assertNotIn("calendly.com", body.lower())
+        finally:
+            settings.DEMO_VIDEO_URL = orig_demo_url
+            settings.CALCOM_LINK = orig_cal_link
+
+    def test_human_followup_tracker_targets_prospect_never_sender_inbox(self):
+        """Verify HUMAN_GMAIL_SENT logs never overwrite To: with the user's own Gmail address."""
+        from core.human_followup_tracker import human_followup_tracker
+
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Test', 'Offer', 'ICP', 'active')"
+        )
+        cid = cur.lastrowid
+        cur.execute(
+            "INSERT INTO email_accounts (email, smtp_user, smtp_password, status) VALUES ('sender@gmail.com', 'sender@gmail.com', 'dummy', 'active')"
+        )
+        acc_id = cur.lastrowid
+        cur.execute(
+            """
+            INSERT INTO leads (campaign_id, company_name, email, status, assigned_account_id, decision_maker, human_handoff, human_last_outbound_at)
+            VALUES (?, 'Athens Plumbing', 'quotes@plumbinginfo.example', 'hot_deal_in_progress', ?, 'Owner', 1, datetime('now', '-55 hours'))
+            """,
+            (cid, acc_id),
+        )
+        lid = cur.lastrowid
+        cur.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at, created_at) VALUES (?, ?, 'email', 'question for athens', 'hi', 1, 'sent', datetime('now', '-72 hours'), datetime('now', '-72 hours'))",
+            (lid, acc_id),
+        )
+        cur.execute(
+            "INSERT INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent) VALUES (?, '<m1>', 'liammorrison@telastudios.org', 'Re: question for athens', 'QUESTION')",
+            (acc_id,),
+        )
+        cur.execute(
+            "INSERT INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent) VALUES (?, '<m2>', 'sender@gmail.com', 'Re: question for athens', 'HUMAN_GMAIL_SENT')",
+            (acc_id,),
+        )
+        conn.commit()
+        conn.close()
+
+        captured = []
+
+        async def _fake_tg(txt):
+            captured.append(txt)
+            return True
+
+        with patch("core.notifier.notifier.send_telegram_alert", side_effect=_fake_tg):
+            res = asyncio.run(human_followup_tracker.check_and_notify_due_followups(respect_quiet_hours=False))
+
+        self.assertEqual(res["notified"], 1)
+        self.assertIn("liammorrison@telastudios.org", captured[0])
+        self.assertNotIn("<b>To:</b> sender@gmail.com", captured[0])
+
+    def test_notifier_no_localhost_and_telegram_4h_dedup(self):
+        """Verify Telegram reply alerts omit localhost/Loom scripts and deduplicate identical alerts."""
+        from core.notifier import notifier, _RECENT_TG_HASHES
+
+        _RECENT_TG_HASHES.clear()
+        orig_tok, orig_chat = settings.TELEGRAM_BOT_TOKEN, settings.TELEGRAM_CHAT_ID
+        settings.TELEGRAM_BOT_TOKEN = "fake-token"
+        settings.TELEGRAM_CHAT_ID = "12345"
+
+        posted_texts = []
+
+        class _FakeResp:
+            status_code = 200
+            text = "ok"
+
+        class _FakeClient:
+            def __init__(self, *a, **kw):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+            async def post(self, url, json=None):
+                posted_texts.append((json or {}).get("text", ""))
+                return _FakeResp()
+
+        try:
+            with patch("core.notifier.httpx.AsyncClient", _FakeClient):
+                ok1 = asyncio.run(notifier.send_telegram_alert("Exact duplicate alert test"))
+                ok2 = asyncio.run(notifier.send_telegram_alert("Exact duplicate alert test"))
+                self.assertTrue(ok1)
+                self.assertFalse(ok2)
+
+                asyncio.run(
+                    notifier.dispatch_hot_lead_alert(
+                        company_name="Acme Restoration",
+                        prospect_email="owner@acme.example",
+                        intent="QUESTION",
+                        prospect_reply="Can you send the demo?",
+                        recommended_reply="Sure - here is the Loom.\n\n- Ansh",
+                        inbox_email="sender@gmail.com",
+                        dedup_key="unique_test_alert_1",
+                        auto_replied=True,
+                    )
+                )
+            joined = "\n".join(posted_texts)
+            self.assertNotIn("localhost", joined.lower())
+            self.assertNotIn("Custom Video Loom Cue", joined)
+        finally:
+            settings.TELEGRAM_BOT_TOKEN = orig_tok
+            settings.TELEGRAM_CHAT_ID = orig_chat
+            _RECENT_TG_HASHES.clear()
+
+    def test_human_copywriter_signature_and_bad_brand_guards(self):
+        """Verify human Ansh signature preservation, ASCII hyphen cleanup, and bad brand/SaaS filtering."""
+        from core.clean_copywriter import sanitize_body, _safe_first_name, _safe_company_greeting
+        from core.lead_replenisher import _is_relevant_trade_site, _is_generic_brand
+
+        cleaned = sanitize_body("Hi there,\n\nJust checking—we handle missed‑call texts.\n\nWorth a quick look?")
+        self.assertIn("Ansh", cleaned)
+        self.assertNotIn("\u2014", cleaned)
+        self.assertNotIn("\u2011", cleaned)
+
+        self.assertEqual(_safe_first_name("Drypro", company_name="Dry Pro, LLC"), "")
+        self.assertEqual(_safe_company_greeting("› water"), "Hi there,")
+        self.assertTrue(_is_generic_brand("› water"))
+        self.assertFalse(_is_relevant_trade_site("ZipAppointments is the #1 B2B appointment setting SaaS platform", domain="zipappointments.com", title="ZipAppointments"))
+
 
 if __name__ == "__main__":
     unittest.main()

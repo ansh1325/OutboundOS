@@ -1,11 +1,13 @@
 import asyncio
 import hashlib
+import time as _time
 import httpx
 from typing import Dict, Any, Optional, List
 from config import settings
 from database import get_connection
 
 _DISPATCHED_DEDUP_KEYS: set = set()
+_RECENT_TG_HASHES: Dict[str, float] = {}
 
 class RemoteNotifier:
     """
@@ -44,8 +46,18 @@ class RemoteNotifier:
 
         url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
         safe_text = (text or "").strip()
+        if not safe_text:
+            return False
         if len(safe_text) > 4000:
             safe_text = safe_text[:3980] + "\n...[truncated]"
+
+        # Suppress identical duplicate Telegram messages within 4 hours
+        msg_hash = hashlib.sha256(_re.sub(r"\s+", " ", safe_text).encode("utf-8", errors="ignore")).hexdigest()
+        now_mono = _time.monotonic()
+        if (now_mono - _RECENT_TG_HASHES.get(msg_hash, 0.0)) < 14400.0:
+            return False
+        for k in [hk for hk, ts in _RECENT_TG_HASHES.items() if (now_mono - ts) > 14400.0]:
+            _RECENT_TG_HASHES.pop(k, None)
 
         payload = {
             "chat_id": settings.TELEGRAM_CHAT_ID,
@@ -59,6 +71,7 @@ class RemoteNotifier:
                 async with httpx.AsyncClient(timeout=10) as client:
                     resp = await client.post(url, json=payload)
                     if resp.status_code == 200:
+                        _RECENT_TG_HASHES[msg_hash] = now_mono
                         return True
                     print(f"[Notifier] Telegram HTML alert HTTP {resp.status_code}: {resp.text[:200]}")
                     # Fallback cleanly to plain text so malformed tags never silently drop alerts
@@ -73,6 +86,7 @@ class RemoteNotifier:
                             },
                         )
                         if fallback_resp.status_code == 200:
+                            _RECENT_TG_HASHES[msg_hash] = now_mono
                             return True
                         print(f"[Notifier] Telegram plain fallback HTTP {fallback_resp.status_code}: {fallback_resp.text[:200]}")
                         return False
@@ -182,14 +196,13 @@ class RemoteNotifier:
                     lines.append(f"    <i>\"{_html.escape(snip_raw)}\"</i>")
 
         if inbox_rows:
+            cnt_active = sum(1 for r in inbox_rows if r.get("status") == "active")
+            cnt_warm = sum(1 for r in inbox_rows if r.get("status") == "warmup_only")
+            cnt_auth = sum(1 for r in inbox_rows if r.get("status") == "auth_required")
             lines.append("")
-            lines.append("<b>Per-Inbox Status:</b>")
-            for row in inbox_rows:
-                em = _html.escape(str(row.get("email", "")))
-                s_win = int(row.get("sent_window", 0) or 0)
-                s_tod = int(row.get("sent_today", 0) or 0)
-                st = _html.escape(str(row.get("status", "active")))
-                lines.append(f"  • <code>{em}</code>: {s_win} ({window_h}h) | {s_tod} today [{st}]")
+            lines.append(
+                f"<b>Inbox Fleet:</b> {cnt_active} active | {cnt_warm} warmup rest | {cnt_auth} auth needed"
+            )
 
         auto_rehab = summary.get("auto_rehab_accounts") or []
         if auto_rehab:
@@ -809,32 +822,13 @@ class RemoteNotifier:
             tg_parts.append(f"🛠️ <b>Actions / Attachments:</b> {safe_actions}")
         tg_parts.extend([
             "",
-            f"<b>Prospect Said:</b>\n<i>\"{safe_reply}\"</i>",
+            f"<b>Prospect Said:</b>\n<i>\"{safe_reply[:700]}\"</i>",
             "",
-            f"{reply_label_html}\n<code>{safe_rec}</code>",
+            f"{reply_label_html}\n<code>{safe_rec[:700]}</code>",
         ])
         video_cue_block = ""
-        if intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "NEEDS_HUMAN_REVIEW", "ACKNOWLEDGEMENT"):
-            from urllib.parse import urlencode as _urlencode
-            demo_link_base = (getattr(settings, "PUBLIC_BASE_URL", "") or "").strip().rstrip("/") or f"http://127.0.0.1:{getattr(settings, 'PORT', 8000)}"
-            custom_screen_url = f"{demo_link_base}/demo?{_urlencode({'company': company_name or 'Your Team', 'city': location or 'US'})}"
-            script_cue = (
-                f"Hey {company_name or 'team'} — made this quick custom demo specifically for you. "
-                f"When an emergency call hits voicemail, the homeowner gets an instant text for their address & damage photo straight to your cell—month-to-month, backed by a 30-day money-back guarantee."
-            )
-            tg_parts.extend([
-                "",
-                "🎬 <b>Custom Video Loom Cue (50% Demo-Conv Play):</b>",
-                f"• Screen: {_html.escape(custom_screen_url)}",
-                f"• Script: <i>\"{_html.escape(script_cue)}\"</i>",
-            ])
-            video_cue_block = (
-                f"\n--- CUSTOM VIDEO LOOM CUE (50% DEMO-CONV PLAY) ---\n"
-                f"Branded Demo Screen: {custom_screen_url}\n"
-                f"20s Voiceover Script: \"{script_cue}\"\n"
-            )
         if safe_summary:
-            tg_parts.extend(["", f"🧾 <b>Conversation Summary:</b>\n{safe_summary}"])
+            tg_parts.extend(["", f"🧾 <b>Thread:</b>\n{safe_summary[:600]}"])
 
         telegram_html = "\n".join(tg_parts)
 
@@ -896,13 +890,13 @@ class RemoteNotifier:
         if os.environ.get("GTM_SILENT_RESTART") == "1":
             return False
 
-        # Persist 6h startup alert debounce so restarts/supervisors never spam Telegram
+        # Persist 24h startup alert debounce so routine restarts/supervisors never spam Telegram
         now_ts = time.time()
         if (now_ts - self._last_startup_alert_at) < 45.0:
             return False
         try:
             prev_ts = float(get_system_state("last_startup_alert_at", "0") or 0)
-            if (now_ts - prev_ts) < 21600.0:
+            if (now_ts - prev_ts) < 86400.0:
                 return False
         except Exception:
             pass
@@ -995,13 +989,24 @@ class RemoteNotifier:
         return await self.send_telegram_alert(msg)
 
     async def send_wake_alert(self, asleep_minutes: int = 0) -> bool:
-        """Sends an autonomous Telegram notification whenever the machine resumes from sleep/standby/lid closed."""
+        """Sends a wake alert only after >= 15m real sleep and at most once per 4 hours."""
         import os
-        import html as _html
+        import time
         from zoneinfo import ZoneInfo
         from datetime import datetime
-        from database import get_connection
+        from database import get_connection, get_system_state, set_system_state
         from core.account_pool import account_pool
+
+        if int(asleep_minutes or 0) < 15:
+            return False
+        now_ts = time.time()
+        try:
+            prev_wake = float(get_system_state("last_wake_alert_at", "0") or 0)
+            if (now_ts - prev_wake) < 14400.0:
+                return False
+        except Exception:
+            pass
+        set_system_state("last_wake_alert_at", str(now_ts))
 
         now_ist = datetime.now()
         et_tz = ZoneInfo("America/New_York")

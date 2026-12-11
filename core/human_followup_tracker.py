@@ -32,11 +32,11 @@ def _build_suggested_followup(company_name: str, step_num: int, prospect_name_hi
     target = prospect_name_hint.strip() or "there"
     co = company_name or "your team"
     templates = {
-        1: f"Hey {target}, just checking if you had a minute to look at that walkthrough for {co}—curious what you thought.",
-        2: f"Hi {target}, keeping this brief—any thoughts on how that missed-call text flow would fit what {co} already runs?",
-        3: f"Hey {target}, happy to walk through getting it set up on your line whenever you're free this week if you'd like to test it.",
-        4: f"Hi {target}, should I keep this on your radar for {co}, or are you all covered on after-hours calls right now?",
-        5: f"Hey {target}, I won't keep crowding your inbox—if catching missed after-hours calls ever comes back up for {co}, feel free to reply anytime.",
+        1: f"Hey {target}, just checking in to see if you had a chance to look over that walkthrough for {co}. Curious what you thought.",
+        2: f"Hi {target}, keeping this quick - any thoughts on how that missed-call text workflow would fit with what {co} already runs?",
+        3: f"Hey {target}, happy to help put this live on your phone whenever you have a spare 10 minutes this week if you want to test it.",
+        4: f"Hi {target}, should I keep this on the radar for {co}, or are you all covered on after-hours calls for now?",
+        5: f"Hey {target}, won't keep crowding your inbox - if missed after-hours calls ever come up again for {co}, feel free to reply anytime.",
     }
     return templates.get(step_num, templates[5])
 
@@ -85,6 +85,8 @@ class HumanFollowupTracker:
                        (
                            SELECT pm.sender_email FROM processed_inbox_messages pm
                            WHERE pm.sender_email IS NOT NULL AND pm.sender_email != ''
+                             AND COALESCE(pm.detected_intent, '') NOT IN ('HUMAN_GMAIL_SENT', 'WARMUP_PEER', 'BOUNCE')
+                             AND LOWER(TRIM(pm.sender_email)) != LOWER(TRIM(COALESCE(ea.email, '')))
                              AND (
                                  LOWER(TRIM(pm.sender_email)) = LOWER(TRIM(l.email))
                                  OR EXISTS (
@@ -157,6 +159,15 @@ class HumanFollowupTracker:
             dm = (item.get("decision_maker") or "").strip()
             if dm and dm.lower() not in ("owner", "team", "unknown", "manager"):
                 first_hint = dm.split()[0]
+            if not first_hint and item.get("latest_reply"):
+                import re as _re
+                sig_m = _re.search(
+                    r"(?:thanks|regards|best|sincerely|cheers),?\s*\r?\n+\s*([A-Z][a-z]{1,15})\b",
+                    str(item.get("latest_reply") or ""),
+                    _re.IGNORECASE,
+                )
+                if sig_m and sig_m.group(1).lower() not in ("athens", "plumbing", "restoration", "team", "service", "ansh"):
+                    first_hint = sig_m.group(1).capitalize()
             suggested = _build_suggested_followup(company, next_step, prospect_name_hint=first_hint)
 
             final_note = (

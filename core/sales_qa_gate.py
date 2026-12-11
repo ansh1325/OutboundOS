@@ -71,17 +71,19 @@ PUSHY_SALES_PHRASES = (
     "smooth process for this",
     "thought from my end",
     "custom demo",
-    "demo video",
-    "recorded walkthrough",
+    "money-back guarantee",
+    "closing this file",
+    "within 60 seconds",
+    "dispatcher is the bottleneck",
     "visual capture",
-    "visual workflow",
-    "visual walkthrough",
     "ask one",
     "conversational question:",
     "your team's phone /",
 )
 
 BAD_GREETING_TOKENS = (
+    "›",
+    "»",
     "document",
     "yemailform",
     "operated",
@@ -102,6 +104,10 @@ BAD_GREETING_TOKENS = (
     "basement waterproofing",
     "water damage ",
     "plumbers in ",
+    "plumbing in ",
+    "concrete contractor",
+    "water, fire",
+    "drypro",
     "#1 ",
     "storm damage",
     "flood & storm",
@@ -130,7 +136,7 @@ FAKE_EVENT_REGEX = re.compile(
 CORRUPT_SINGLE_SALUTATION_RE = re.compile(
     r"^(?:hi|hey|hello|dear)\s+(?:is|on|of|in|at|to|by|for|with|from|before|after|"
     r"name|title|id|knew|occupied|free|document|same|about|the|your|our|owner|team|"
-    r"admin|contact|founder|none|unknown|nearby|local)\s*,",
+    r"admin|contact|founder|none|unknown|nearby|local|water|drypro|pro|plumber|restoration)\s*,",
     re.IGNORECASE,
 )
 
@@ -253,11 +259,14 @@ class SalesQAGate:
         txt = re.sub(r"\[First\s*Name\]|\{first_name\}|\[Name\]|\{name\}", "there", txt, flags=re.IGNORECASE)
         txt = re.sub(r"\[Your\s*Name\]|\{sender_name\}", "", txt, flags=re.IGNORECASE)
 
-        # Remove raw URLs in cold body & calm multiple exclamation marks
+        # Remove raw URLs in cold body & normalize AI unicode dashes + exclamation marks
         txt = re.sub(r"https?://\S+", "", txt).strip()
+        txt = txt.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")
         txt = re.sub(r"!{2,}", ".", txt)
-        # Strip leaked persona signature ("Aaron")
+        # Strip leaked placeholder persona signature ("Aaron")
         txt = re.sub(r"(?i)\n*(?:-\s*)?aaron\s*$", "", txt).strip()
+        # Repair generic 'I help water keep...' artifacts if a junk brand leaked into body
+        txt = re.sub(r"\bI help (?:›\s*)?water keep\b", "I help local restoration teams keep", txt, flags=re.IGNORECASE)
 
         # Repair broken scraped greetings on already-drafted emails before dispatch
         lines = txt.splitlines()
@@ -269,6 +278,8 @@ class SalesQAGate:
             else:
                 lines[0] = "Hi there,"
             txt = "\n".join(lines).strip()
+        if txt and "ansh" not in "\n".join(txt.splitlines()[-2:]).lower():
+            txt = f"{txt}\n\n- Ansh"
         return subj, txt
 
     async def ensure_send_ready(
@@ -293,8 +304,8 @@ class SalesQAGate:
                 f"Original Subject: {subj}\n"
                 f"Original Body:\n{txt}\n\n"
                 f"Rules:\n"
-                f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks.\n"
-                f"- Keep it crisp and conversational (35 to 85 words max): speak as a done-for-you B2B missed-call recovery service helping local teams catch unanswered callers' street addresses & damage photos straight to dispatch. Never say 'developer'/'software builder'/'small tool', NEVER mention 'custom demo', 'demo video', or 'money-back guarantee', and end with ONE simple question inviting a reply or quick 10-minute look.\n"
+                f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks, zero unicode em-dashes.\n"
+                f"- Keep it crisp and human (35 to 75 words max): speak directly like Ansh to a business owner catching unanswered callers' street addresses & damage photos straight to dispatch, ending with casual '- Ansh'. Never say 'developer'/'software builder'/'small tool', NEVER mention 'custom demo', 'within 60 seconds', or 'money-back guarantee', and end with ONE simple question.\n"
                 f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly').\n"
                 f"- STRICT ZERO-LIE RULE: NEVER invent floods, storms, cleanups, dates, streets, or awards.\n"
                 f'Return ONLY JSON: {{"subject": "...", "body": "..."}}'
