@@ -140,6 +140,81 @@ class AutoScheduler:
         except Exception:
             return True
 
+    async def _maybe_send_yesterday_wrapup(self) -> bool:
+        """Sends a concise Telegram summary when a Pacific day rolls over before reaching 0 remaining quota (e.g. laptop slept overnight)."""
+        today_pt_date = datetime.now(PACIFIC_TZ).date()
+        today_pt = today_pt_date.isoformat()
+        prev_pt = (get_system_state("last_active_pt_date", "") or "").strip()
+        if not prev_pt:
+            set_system_state("last_active_pt_date", today_pt)
+            return False
+        if prev_pt >= today_pt:
+            return False
+        if (
+            get_system_state("last_daily_complete_pt_date", "") == prev_pt
+            or get_system_state("last_daily_wrapup_pt_date", "") == prev_pt
+        ):
+            set_system_state("last_active_pt_date", today_pt)
+            return False
+        try:
+            prev_date = date.fromisoformat(prev_pt)
+        except ValueError:
+            set_system_state("last_active_pt_date", today_pt)
+            return False
+
+        next_date = prev_date + timedelta(days=1)
+        start_utc = (
+            datetime(prev_date.year, prev_date.month, prev_date.day, tzinfo=PACIFIC_TZ)
+            .astimezone(timezone.utc)
+            .replace(tzinfo=None)
+            .strftime("%Y-%m-%d %H:%M:%S")
+        )
+        end_utc = (
+            datetime(next_date.year, next_date.month, next_date.day, tzinfo=PACIFIC_TZ)
+            .astimezone(timezone.utc)
+            .replace(tzinfo=None)
+            .strftime("%Y-%m-%d %H:%M:%S")
+        )
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN COALESCE(is_warmup, 0) = 0 THEN 1 ELSE 0 END) AS cold_sent,
+                    SUM(CASE WHEN COALESCE(is_warmup, 0) = 1 THEN 1 ELSE 0 END) AS warmup_sent,
+                    COUNT(DISTINCT CASE WHEN COALESCE(is_warmup, 0) = 0 THEN account_id END) AS active_inboxes
+                FROM outreach
+                WHERE status = 'sent' AND sent_at >= ? AND sent_at < ?
+                """,
+                (start_utc, end_utc),
+            ).fetchone()
+        finally:
+            conn.close()
+
+        cold_sent = int((row["cold_sent"] if row and row["cold_sent"] else 0) or 0)
+        warmup_sent = int((row["warmup_sent"] if row and row["warmup_sent"] else 0) or 0)
+        active_inboxes = int((row["active_inboxes"] if row and row["active_inboxes"] else 0) or 0)
+        if cold_sent <= 0 and warmup_sent <= 0:
+            set_system_state("last_daily_wrapup_pt_date", prev_pt)
+            set_system_state("last_active_pt_date", today_pt)
+            return False
+
+        try:
+            from core.notifier import notifier
+            wrap_msg = (
+                f"📊 <b>Daily Work Summary ({prev_pt})</b>\n\n"
+                f"Completed <b>{cold_sent}</b> outreach email(s) across <b>{active_inboxes}</b> inbox(es) "
+                f"(+ <b>{warmup_sent}</b> warmup sends) before Pacific midnight rollover."
+            )
+            if await notifier.send_telegram_alert(wrap_msg):
+                set_system_state("last_daily_wrapup_pt_date", prev_pt)
+                set_system_state("last_active_pt_date", today_pt)
+                print(f"[AutoScheduler] Daily rollover wrap-up delivered for {prev_pt}: cold={cold_sent}, warmup={warmup_sent}.")
+                return True
+        except Exception as e:
+            print(f"[AutoScheduler] Daily rollover wrap-up notice: {e}")
+        return False
+
     async def _maybe_send_periodic_report(self) -> bool:
         """Sends a 12-hour progress summary on Telegram only when meaningful outreach/reply activity occurred."""
         if not self._elapsed_hours_since("last_6h_report_run", min_hours=12.0):
@@ -204,6 +279,7 @@ class AutoScheduler:
 
         async with self._cycle_lock:
             print(f"[AutoScheduler] Executing daily cycle (Trigger: {trigger_source})...")
+            await self._maybe_send_yesterday_wrapup()
             now_local = datetime.now()
             now_str = now_local.isoformat()
 
@@ -322,6 +398,7 @@ class AutoScheduler:
                         )
                         if await notifier.send_telegram_alert(done_msg):
                             set_system_state("last_daily_complete_pt_date", today_pt)
+                            set_system_state("last_daily_wrapup_pt_date", today_pt)
                 except Exception as comp_err:
                     print(f"[AutoScheduler] Completion Telegram notice: {comp_err}")
 
@@ -439,6 +516,7 @@ class AutoScheduler:
                     except Exception as notify_err:
                         print(f"[AutoScheduler] Recovery Telegram alert notice: {notify_err}")
 
+                await self._maybe_send_yesterday_wrapup()
                 await self._maybe_send_periodic_report()
                 await self._maybe_send_warmup_report()
 

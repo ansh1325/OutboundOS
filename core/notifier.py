@@ -54,7 +54,8 @@ class RemoteNotifier:
         # Suppress identical duplicate Telegram messages within 4 hours
         msg_hash = hashlib.sha256(_re.sub(r"\s+", " ", safe_text).encode("utf-8", errors="ignore")).hexdigest()
         now_mono = _time.monotonic()
-        if (now_mono - _RECENT_TG_HASHES.get(msg_hash, 0.0)) < 14400.0:
+        last_mono = _RECENT_TG_HASHES.get(msg_hash)
+        if last_mono is not None and (now_mono - last_mono) < 14400.0:
             return False
         for k in [hk for hk, ts in _RECENT_TG_HASHES.items() if (now_mono - ts) > 14400.0]:
             _RECENT_TG_HASHES.pop(k, None)

@@ -540,6 +540,57 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertTrue(_is_generic_brand("› water"))
         self.assertFalse(_is_relevant_trade_site("ZipAppointments is the #1 B2B appointment setting SaaS platform", domain="zipappointments.com", title="ZipAppointments"))
 
+    def test_daily_rollover_wrapup_fires_once_for_unfinished_previous_pacific_day(self):
+        """Verify unfinished previous Pacific day still emits a single Telegram summary after rollover."""
+        from core.auto_scheduler import auto_scheduler, PACIFIC_TZ
+        from database import get_system_state, set_system_state
+        from datetime import datetime, timedelta, timezone
+
+        today_pt = datetime.now(PACIFIC_TZ).date()
+        prev_pt = today_pt - timedelta(days=1)
+        prev_pt_str = prev_pt.isoformat()
+        mid_prev_utc = (
+            datetime(prev_pt.year, prev_pt.month, prev_pt.day, 12, 0, tzinfo=PACIFIC_TZ)
+            .astimezone(timezone.utc)
+            .replace(tzinfo=None)
+            .strftime("%Y-%m-%d %H:%M:%S")
+        )
+
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Test', 'Offer', 'ICP', 'active')")
+        cid = cur.lastrowid
+        cur.execute("INSERT INTO email_accounts (email, smtp_user, smtp_password, status) VALUES ('sender@gmail.com', 'sender@gmail.com', 'dummy', 'active')")
+        acc_id = cur.lastrowid
+        cur.execute("INSERT INTO leads (campaign_id, company_name, email, status, assigned_account_id) VALUES (?, 'Test Co', 'owner@testco.example', 'contacted', ?)", (cid, acc_id))
+        lid = cur.lastrowid
+        cur.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', 0, ?)", (lid, acc_id, mid_prev_utc))
+        cur.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, sent_at) VALUES (?, ?, 'email', 'w', 'w', 1, 'sent', 1, ?)", (lid, acc_id, mid_prev_utc))
+        conn.commit()
+        conn.close()
+
+        set_system_state("last_active_pt_date", prev_pt_str)
+        set_system_state("last_daily_complete_pt_date", "")
+        set_system_state("last_daily_wrapup_pt_date", "")
+
+        sent_msgs = []
+
+        async def _fake_tg(txt):
+            sent_msgs.append(txt)
+            return True
+
+        with patch("core.notifier.notifier.send_telegram_alert", side_effect=_fake_tg):
+            first = asyncio.run(auto_scheduler._maybe_send_yesterday_wrapup())
+            second = asyncio.run(auto_scheduler._maybe_send_yesterday_wrapup())
+
+        self.assertTrue(first)
+        self.assertFalse(second)
+        self.assertEqual(len(sent_msgs), 1)
+        self.assertIn(f"Daily Work Summary ({prev_pt_str})", sent_msgs[0])
+        self.assertIn("1</b> outreach email(s)", sent_msgs[0])
+        self.assertEqual(get_system_state("last_daily_wrapup_pt_date", ""), prev_pt_str)
+        self.assertEqual(get_system_state("last_active_pt_date", ""), today_pt.isoformat())
+
 
 if __name__ == "__main__":
     unittest.main()
