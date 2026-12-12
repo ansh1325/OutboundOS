@@ -82,6 +82,24 @@ class SequenceManager:
         for dom, ems in per_dom_emails.items():
             if len(ems) >= 2:
                 dead.add(dom)
+
+        cursor.execute("SELECT email, COALESCE(reason, '') AS reason FROM suppression_list WHERE email LIKE '%@%'")
+        sup_per_dom: Dict[str, set] = {}
+        for r in cursor.fetchall():
+            em = (r["email"] or "").strip().lower()
+            if "@" not in em:
+                continue
+            dom = em.split("@", 1)[1].strip()
+            if not dom or dom in FREE_EMAIL_DOMAINS:
+                continue
+            rsn = (r["reason"] or "").lower()
+            if any(tok in rsn for tok in ("domain_dead", "dead_mx", "preflight_mx")):
+                dead.add(dom)
+            else:
+                sup_per_dom.setdefault(dom, set()).add(em)
+        for dom, ems in sup_per_dom.items():
+            if len(ems) >= 2:
+                dead.add(dom)
         return dead
 
     @staticmethod
@@ -193,10 +211,28 @@ class SequenceManager:
         # Evaluate timing across interleaved leads so prospects currently in Peak Reply Windows always send first
         from zoneinfo import ZoneInfo
         now_pt_cad = datetime.now(ZoneInfo("America/Los_Angeles"))
-        late_catchup_cad = now_pt_cad.hour >= 14
+        late_catchup_cad = now_pt_cad.hour >= 15
         scored_interleaved = []
         has_peak_fu_peers = False
         for lead_id, latest in interleaved_leads:
+            em_low_pre = (latest.get("email") or "").strip().lower()
+            em_dom_pre = em_low_pre.split("@", 1)[1] if "@" in em_low_pre else ""
+            if (em_dom_pre in bounced_domains) or (not is_clean_lead_email(em_low_pre)):
+                continue
+            last_step_pre = latest["sequence_step"]
+            is_due_today = False
+            if last_step_pre < 5:
+                try:
+                    ls_dt = datetime.fromisoformat(latest["sent_at"].replace("Z", "+00:00"))
+                    if ls_dt.tzinfo is not None:
+                        ls_dt = ls_dt.astimezone(timezone.utc).replace(tzinfo=None)
+                except Exception:
+                    ls_dt = now_utc
+                req_wait_pre = self.CADENCE_INTERVALS.get(last_step_pre + 1, 3)
+                days_pre = (now_utc.date() - ls_dt.date()).days
+                hrs_pre = (now_utc - ls_dt).total_seconds() / 3600.0
+                is_due_today = days_pre >= req_wait_pre and hrs_pre >= (req_wait_pre * 24 - 6)
+
             ind_hint = f"{latest.get('icp_description') or ''} {latest.get('campaign_name') or ''} {latest.get('company_name') or ''}"
             timing = evaluate_prospect_send_timing(
                 latest.get("location", ""),
@@ -204,7 +240,7 @@ class SequenceManager:
                 campaign_id=latest.get("campaign_id"),
                 strategy_json=latest.get("strategy_json"),
             )
-            if timing.get("tier", 0) >= 2:
+            if is_due_today and timing.get("tier", 0) >= 2:
                 has_peak_fu_peers = True
             scored_interleaved.append((lead_id, latest, timing))
         # Preserve per-account round-robin order within peak (tier>=2) first, then off-peak leads
@@ -325,7 +361,8 @@ class SequenceManager:
                         draft["subject"], draft["body"], step=next_step, company_name=latest["company_name"]
                     )
                     if not qa_report.get("passed"):
-                        print(f"[SalesQAGate] 🛑 Blocked Touch {next_step} for {latest['company_name']}: {qa_report.get('issues')}")
+                        print(f"[SalesQAGate] 🛑 Blocked & clearing Touch {next_step} draft for {latest['company_name']}: {qa_report.get('issues')}")
+                        _exec_write([("UPDATE outreach SET status = 'cancelled', error_message = ? WHERE id = ?", (str(qa_report.get('issues', []))[:180], draft["id"]))])
                         continue
                     draft["subject"], draft["body"] = qa_subj, qa_body
 
@@ -426,10 +463,13 @@ class SequenceManager:
 
         from zoneinfo import ZoneInfo
         now_pt_new = datetime.now(ZoneInfo("America/Los_Angeles"))
-        late_catchup_new = now_pt_new.hour >= 14
+        late_catchup_new = now_pt_new.hour >= 15
         scored_new_leads = []
         has_peak_new_peers = False
         for lead in pending_new_leads:
+            em_low_p = (lead.get("email") or "").strip().lower()
+            em_dom_p = em_low_p.split("@", 1)[1] if "@" in em_low_p else ""
+            is_sendable_new = (em_dom_p not in bounced_domains) and is_clean_lead_email(em_low_p)
             ind_hint = f"{lead.get('icp_description') or ''} {lead.get('campaign_name') or ''} {lead.get('company_name') or ''}"
             timing = evaluate_prospect_send_timing(
                 lead.get("location", ""),
@@ -437,7 +477,7 @@ class SequenceManager:
                 campaign_id=lead.get("campaign_id"),
                 strategy_json=lead.get("strategy_json"),
             )
-            if timing.get("tier", 0) >= 2:
+            if is_sendable_new and timing.get("tier", 0) >= 2:
                 has_peak_new_peers = True
             scored_new_leads.append((lead, timing))
         scored_new_leads.sort(key=lambda item: (item[1].get("tier", 0), int(item[0].get("lead_score") or 0)), reverse=True)
@@ -472,14 +512,14 @@ class SequenceManager:
             from core.delivery_recovery import get_blocked_account_ids_for_lead
             excluded_accs = get_blocked_account_ids_for_lead(lead["id"], sequence_step=1)
 
-            # Ensure a healthy account is available and cooled down
+            # Ensure a healthy account is available and cooled down (never let Touch 1 sleep & steal waiting follow-ups!)
             account = account_pool.get_next_available_account(min_cooldown_seconds=eff_cooldown, exclude_account_ids=excluded_accs)
             if not account:
                 wait_sec = account_pool.get_min_wait_for_available_account(min_cooldown_seconds=eff_cooldown)
                 if wait_sec is None:
                     print("[DailyCycle] All active inboxes have hit today's limit. Stopping fresh sends until next cycle.")
                     break
-                if wait_sec > 240:
+                if held_cooldown > 0 or wait_sec > 240:
                     held_cooldown += 1
                     break
                 sleep_sec = max(wait_sec + 1.5, 5.0)
@@ -519,6 +559,29 @@ class SequenceManager:
             )
             if not qa_report.get("passed"):
                 print(f"[SalesQAGate] 🛑 Blocked Touch 1 for {lead['company_name']}: {qa_report.get('issues')}")
+                if lead.get("action_taken") == "QA_RETRY_1":
+                    _exec_new_write([
+                        ("UPDATE leads SET status = 'skipped_low_quality' WHERE id = ?", (lead["id"],)),
+                        ("UPDATE outreach SET status = 'cancelled', error_message = ? WHERE id = ?", (str(qa_report.get("issues", []))[:180], lead["outreach_id"])),
+                    ])
+                else:
+                    try:
+                        from core.clean_copywriter import generate_dynamic_touch1
+                        regen = await generate_dynamic_touch1(
+                            company_name=lead["company_name"],
+                            city=lead.get("location") or "",
+                            decision_maker=lead.get("decision_maker"),
+                            lead_idx=int(lead["id"]) + 2,
+                            offer=lead.get("offer_description"),
+                            icp=lead.get("icp_description"),
+                            pitch_angle=lead.get("site_signal") or None,
+                        )
+                        _exec_new_write([(
+                            "UPDATE outreach SET subject = ?, body = ?, action_taken = 'QA_RETRY_1' WHERE id = ?",
+                            (regen["subject"], regen["body"], lead["outreach_id"]),
+                        )])
+                    except Exception:
+                        pass
                 continue
             lead["subject"], lead["body"] = qa_subj, qa_body
 
@@ -599,9 +662,9 @@ class SequenceManager:
         site_signal = (lead.get("site_signal") or "").strip()
 
         step_goals = {
-            2: f"Touch 2 (Day 3): Concise 30-50 word human follow-up offering something useful with ZERO call push - mention Ansh recorded a quick 1-minute walkthrough for a local restoration business showing what lands on your dispatch phone when an unanswered call triggers a photo + address text, and ask simply if they'd like the link to take a look.",
-            3: f"Touch 3 (Day 7): Practical 30-50 word peer note (NO 'dispatcher bottleneck' lecture or fake '60 seconds' stats) - share simply that callers with active water trouble rarely stop to fill out web contact forms late at night, and ask calmly whether {safe_company} catches night calls via voicemail, an answering service, or an on-call cell.",
-            4: f"Touch 4 (Day 11): Ultra-short 20-32 word casual human check-in asking whether missed-call recovery should stay on Ansh's radar for {safe_company} or every ring is already answered live.",
+            2: f"Touch 2 (Day 3): Concise 30-50 word human follow-up with ZERO call push - mention Ansh recorded a quick 1-minute workflow video for a local restoration business showing what arrives on your dispatch phone when an unanswered call triggers a homeowner address + damage photo text, and ask if they'd like the clip.",
+            3: f"Touch 3 (Day 7): Practical 30-50 word value note (do NOT repeat Touch 1's voicemail question!) - explain clearly that the backup sits quietly behind {safe_company}'s existing phone number with zero new apps for techs and sets up in under a day, then ask if they'd be open to running a quick test right to their phone.",
+            4: f"Touch 4 (Day 11): Ultra-short 22-35 word low-pressure note reminding them it's zero commitment to preview for {safe_company}, asking if they want two quick bullets on how it connects behind their line or if they're covered right now.",
             5: f"Touch 5 (Day 15): Brief 18-28 word polite human closing note (NEVER write 'closing this file') letting {safe_company} know Ansh won't keep crowding their inbox and they can reply anytime if missed after-hours calls come up later."
         }
         goal = step_goals.get(step, step_goals[5])
@@ -680,7 +743,7 @@ HUMAN VOICE & UTILITY RULES:
             elif step == 3:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"Everything sits quietly on your existing phone number with no new apps for crews. How does {safe_company} handle calls that come in after hours right now - voicemail, answering service, or direct on-call phone?\n\nThanks,\nAnsh",
+                    f"Everything runs quietly behind your existing phone number with zero new apps for your crew and sets up inside a day.\n\nWant to run a quick test to see it on your own phone, or covered cleanly right now at {safe_company}?\n\nThanks,\nAnsh",
                     max_words=80,
                 )
             elif step == 4:

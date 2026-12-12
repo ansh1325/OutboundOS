@@ -273,8 +273,8 @@ class AutoScheduler:
             conn.close()
 
     async def trigger_cycle_now(self, trigger_source: str = "auto") -> Dict[str, Any]:
-        """Executes warmup (1x/day), lead replenishment (buffer-aware), and cold sequence dispatch."""
-        if self._cycle_lock.locked() and trigger_source in ("scheduled_24h", "boot_catchup", "account_pool_updated", "account_resumed"):
+        """Executes warmup, lead replenishment (buffer-aware), cold sequence dispatch, and recovery."""
+        if self._cycle_lock.locked() and trigger_source in ("scheduled_24h", "boot_catchup", "account_pool_updated", "account_resumed", "manual_override"):
             return {"status": "already_running", "trigger": trigger_source}
 
         async with self._cycle_lock:
@@ -283,17 +283,16 @@ class AutoScheduler:
             now_local = datetime.now()
             now_str = now_local.isoformat()
 
-            # 0. Autonomous Account Pool Self-Healing on each new day
+            # 0. Autonomous Account Pool Self-Healing (5.4.5 rolling limit reset ONLY on active accounts)
             try:
                 conn_sh = get_connection()
                 try:
                     cur_sh = conn_sh.cursor()
                     cur_sh.execute("""
                     UPDATE email_accounts
-                    SET status = 'active',
-                        health_status = 'healthy',
+                    SET health_status = 'healthy',
                         last_error_message = NULL
-                    WHERE status IN ('active', 'warmup_only')
+                    WHERE status = 'active'
                       AND (last_error_message LIKE '%limit reached%' OR last_error_message LIKE '%5.4.5%')
                       AND (last_error_at IS NULL OR last_error_at <= datetime('now', '-20 hours'))
                     """)
@@ -315,53 +314,18 @@ class AutoScheduler:
                 except Exception as e:
                     print(f"[AutoScheduler] Warmup round warning: {e}")
 
-            # 2. Dispatch ready emails FIRST (so outreach never stalls 60-90s waiting on web scraping),
-            # then replenish buffer if low and immediately dispatch newly found Touch 1 leads!
+            # 2. Dispatch ready emails FIRST, then replenish buffer if low and dispatch newly found leads
             res = await sequence_manager.run_daily_outreach_cycle()
 
-            from core.lead_replenisher import lead_replenisher
-            from core.account_pool import account_pool
-            added_this_wave = 0
-            try:
-                pool_summary = account_pool.get_pool_summary()
-                daily_cap = pool_summary.get("total_capacity_today", 30)
-                remaining_cap = pool_summary.get("remaining_capacity", 0)
-                camp_id = self._get_primary_active_campaign_id()
-                if camp_id is not None:
-                    current_buf = lead_replenisher.get_uncontacted_lead_count(camp_id)
-                    low_threshold = max(30, min(500, remaining_cap or daily_cap))
-                    low_buffer = (current_buf < low_threshold) and remaining_cap > 0
-                    should_replenish = self._hours_since_state("last_replenish_run", min_hours=20.0) or (
-                        low_buffer and self._hours_since_state("last_replenish_run", min_hours=0.20)
-                    )
-                    if should_replenish:
-                        target_buffer = low_threshold
-                        deficit = max(15, target_buffer - current_buf)
-                        dynamic_batch = min(100, max(20, deficit))
-                        replenish_res = await asyncio.wait_for(
-                            lead_replenisher.ensure_lead_buffer(
-                                campaign_id=camp_id,
-                                min_buffer=target_buffer,
-                                batch_size=dynamic_batch,
-                            ),
-                            timeout=120.0,
-                        )
-                        set_system_state("last_replenish_run", now_str)
-                        added_this_wave = int(replenish_res.get("added", 0) or 0)
-                        if added_this_wave > 0:
-                            print(f"[AutoScheduler] Lead replenishment: +{added_this_wave} fresh leads added to reservoir.")
-            except asyncio.TimeoutError:
-                set_system_state("last_replenish_run", now_str)
-                print("[AutoScheduler] Lead replenishment wave timeboxed (120s); moving cleanly to outreach dispatch.")
-            except Exception as e:
-                print(f"[AutoScheduler] Lead replenishment notice: {e}")
+            added_this_wave = await self._run_replenish_if_due(now_str)
 
-            # 3. Immediately dispatch newly replenished Touch 1 leads in the same wave instead of waiting next cycle
+            # 3. Immediately dispatch newly replenished Touch 1 leads in the same wave
             if added_this_wave > 0 and account_pool.get_pool_summary(use_cache=False).get("remaining_capacity", 0) > 0:
                 res2 = await sequence_manager.run_daily_outreach_cycle()
                 res["followups_sent"] = res.get("followups_sent", 0) + res2.get("followups_sent", 0)
                 res["new_leads_contacted"] = res.get("new_leads_contacted", 0) + res2.get("new_leads_contacted", 0)
                 res["held_outside_hours"] = res2.get("held_outside_hours", res.get("held_outside_hours", 0))
+                res["held_cooldown"] = res2.get("held_cooldown", res.get("held_cooldown", 0))
                 res["total_sent_today"] = res2.get("total_sent_today", res.get("total_sent_today", 0))
                 res["remaining_daily_capacity"] = res2.get("remaining_daily_capacity", res.get("remaining_daily_capacity", 0))
 
@@ -373,9 +337,10 @@ class AutoScheduler:
             set_system_state("last_daily_cycle_run", now_str)
             set_system_state("last_cycle_stats", str(res))
             if (sent_count > 0 or held_cooldown > 0) and remaining_after > 0:
-                # Active pool has cooled/pending sends left today: re-check cleanly for next wave
-                self._held_retry_until = now_local + timedelta(seconds=90)
-                print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Cooldown-queued: {held_cooldown}, Remaining capacity: {remaining_after}). Next wave in 90s.")
+                min_wait = account_pool.get_min_wait_for_available_account()
+                retry_secs = max(90, min(270, int(min_wait or 90))) if held_cooldown > 0 and sent_count == 0 else 90
+                self._held_retry_until = now_local + timedelta(seconds=retry_secs)
+                print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Cooldown-queued: {held_cooldown}, Remaining capacity: {remaining_after}). Next wave in {retry_secs}s.")
             elif held_outside > 0 and remaining_after > 0:
                 # Prospects waiting for audience-custom peak reply windows or US business hours
                 self._held_retry_until = now_local + timedelta(minutes=10)
@@ -402,53 +367,110 @@ class AutoScheduler:
                 except Exception as comp_err:
                     print(f"[AutoScheduler] Completion Telegram notice: {comp_err}")
 
-            # 3b. Autonomous 7-Day Ghosted Lead Reactivation Sweep
-            try:
-                from core.reactivation_agent import reactivation_agent
-                react_res = await reactivation_agent.sweep_and_reactivate_leads()
-                if react_res.get("reactivated_count", 0) > 0:
-                    print(f"[AutoScheduler] Reactivated {react_res['reactivated_count']} stalled lead(s).")
-            except Exception as e:
-                print(f"[AutoScheduler] Reactivation sweep notice: {e}")
-
-            # 3c. Human Handoff Follow-Up Reminders (max 5 spaced nudges per conversation)
-            try:
-                from core.human_followup_tracker import human_followup_tracker
-                hf_res = await human_followup_tracker.check_and_notify_due_followups()
-                if hf_res.get("notified", 0) > 0:
-                    print(f"[AutoScheduler] Sent {hf_res['notified']} human follow-up reminder(s) via Telegram.")
-            except Exception as e:
-                print(f"[AutoScheduler] Human follow-up tracker notice: {e}")
-
-            # 3d. Autonomous Undelivered & Bounce Recovery (heal misclassified blocks + website alt-email rescue)
-            try:
-                from core.delivery_recovery import heal_misclassified_deliveries_once, rescue_bounced_leads_batch
-                heal_misclassified_deliveries_once()
-                if self._hours_since_state("last_bounce_rescue_run", min_hours=1.5):
-                    rescue_res = await asyncio.wait_for(rescue_bounced_leads_batch(max_leads=5), timeout=45.0)
-                    set_system_state("last_bounce_rescue_run", now_str)
-                    if rescue_res.get("rescued", 0) > 0:
-                        print(f"[AutoScheduler] BounceRescue recovered {rescue_res['rescued']} alternative contact(s).")
-            except asyncio.TimeoutError:
-                set_system_state("last_bounce_rescue_run", now_str)
-                print("[AutoScheduler] BounceRescue wave timeboxed cleanly (45s).")
-            except Exception as e:
-                print(f"[AutoScheduler] BounceRescue notice: {e}")
-
-            # 4. Autonomous Second Brain OS Evolution (max once per day)
-            if self._hours_since_state("last_brain_run", min_hours=20.0):
-                try:
-                    from core.feedback_loop import second_brain
-                    brain_insights = await second_brain.evolve_second_brain()
-                    set_system_state("last_brain_run", now_str)
-                    print(f"[AutoScheduler] Second Brain self-improvement completed: {brain_insights.get('metrics', {}).get('unit_economics', {})}")
-                except Exception as e:
-                    print(f"[AutoScheduler] Second Brain evolution notice: {e}")
+            # 3b-4: Autonomous Reactivation, Human Followups, Bounce Rescue & SecondBrain
+            await self._run_autonomous_background_jobs(now_str)
 
             # 5. Autonomous 6-Hour Telegram Progress Check-In (also covered continuously by _scheduler_loop)
             await self._maybe_send_periodic_report()
 
             return res
+
+    async def _run_replenish_if_due(self, now_str: str) -> int:
+        """Maintains a healthy lead reservoir regardless of whether today's cold quota already finished."""
+        from core.lead_replenisher import lead_replenisher
+        from core.account_pool import account_pool
+        try:
+            pool_summary = account_pool.get_pool_summary()
+            daily_cap = pool_summary.get("total_capacity_today", 30)
+            remaining_cap = pool_summary.get("remaining_capacity", 0)
+            camp_id = self._get_primary_active_campaign_id()
+            if camp_id is None:
+                return 0
+            current_buf = lead_replenisher.get_uncontacted_lead_count(camp_id)
+            low_threshold = max(30, min(500, remaining_cap or daily_cap))
+            low_buffer = current_buf < low_threshold
+            should_replenish = self._hours_since_state("last_replenish_run", min_hours=20.0) or (
+                low_buffer and self._hours_since_state("last_replenish_run", min_hours=0.25)
+            )
+            if not should_replenish:
+                return 0
+            deficit = max(15, low_threshold - current_buf)
+            dynamic_batch = min(100, max(20, deficit))
+            replenish_res = await asyncio.wait_for(
+                lead_replenisher.ensure_lead_buffer(
+                    campaign_id=camp_id,
+                    min_buffer=low_threshold,
+                    batch_size=dynamic_batch,
+                ),
+                timeout=120.0,
+            )
+            set_system_state("last_replenish_run", now_str)
+            added = int(replenish_res.get("added", 0) or 0)
+            if added > 0:
+                print(f"[AutoScheduler] Lead replenishment: +{added} fresh leads added to reservoir.")
+            return added
+        except asyncio.TimeoutError:
+            set_system_state("last_replenish_run", now_str)
+            print("[AutoScheduler] Lead replenishment wave timeboxed (120s); wrapping cleanly.")
+        except Exception as e:
+            print(f"[AutoScheduler] Lead replenishment notice: {e}")
+        return 0
+
+    async def _run_autonomous_background_jobs(self, now_str: str, include_warmup_and_replenish: bool = False):
+        """Runs quota-independent self-healing (warmup, bounce rescue, reactivation, SecondBrain, lead buffer)."""
+        if include_warmup_and_replenish:
+            if self._hours_since_state("last_warmup_run", min_hours=4.0):
+                try:
+                    from core.peer_warmup_engine import peer_warmup_engine
+                    warmup_res = await peer_warmup_engine.execute_p2p_warmup_round()
+                    set_system_state("last_warmup_run", now_str)
+                    print(f"[AutoScheduler] Peer warmup round completed: {warmup_res}")
+                except Exception as e:
+                    print(f"[AutoScheduler] Warmup round warning: {e}")
+            await self._run_replenish_if_due(now_str)
+
+        if self._hours_since_state("last_reactivation_run", min_hours=2.0):
+            try:
+                from core.reactivation_agent import reactivation_agent
+                react_res = await reactivation_agent.sweep_and_reactivate_leads()
+                set_system_state("last_reactivation_run", now_str)
+                if react_res.get("reactivated_count", 0) > 0:
+                    print(f"[AutoScheduler] Reactivated {react_res['reactivated_count']} stalled lead(s).")
+            except Exception as e:
+                print(f"[AutoScheduler] Reactivation sweep notice: {e}")
+
+        try:
+            from core.human_followup_tracker import human_followup_tracker
+            hf_res = await human_followup_tracker.check_and_notify_due_followups()
+            if hf_res.get("notified", 0) > 0:
+                print(f"[AutoScheduler] Sent {hf_res['notified']} human follow-up reminder(s) via Telegram.")
+        except Exception as e:
+            print(f"[AutoScheduler] Human follow-up tracker notice: {e}")
+
+        try:
+            from core.delivery_recovery import heal_misclassified_deliveries_once, rescue_bounced_leads_batch
+            heal_misclassified_deliveries_once()
+            if self._hours_since_state("last_bounce_rescue_run", min_hours=1.5):
+                rescue_res = await asyncio.wait_for(rescue_bounced_leads_batch(max_leads=5), timeout=45.0)
+                set_system_state("last_bounce_rescue_run", now_str)
+                if rescue_res.get("rescued", 0) > 0:
+                    print(f"[AutoScheduler] BounceRescue recovered {rescue_res['rescued']} alternative contact(s).")
+        except asyncio.TimeoutError:
+            set_system_state("last_bounce_rescue_run", now_str)
+            print("[AutoScheduler] BounceRescue wave timeboxed cleanly (45s).")
+        except Exception as e:
+            print(f"[AutoScheduler] BounceRescue notice: {e}")
+
+        if self._hours_since_state("last_brain_run", min_hours=20.0):
+            try:
+                from core.feedback_loop import second_brain
+                camp_id = self._get_primary_active_campaign_id()
+                brain_insights = await second_brain.evolve_second_brain(campaign_id=camp_id)
+                set_system_state("last_brain_run", now_str)
+                if not brain_insights.get("skipped"):
+                    print(f"[AutoScheduler] Second Brain self-improvement completed: {brain_insights.get('metrics', {}).get('unit_economics', {})}")
+            except Exception as e:
+                print(f"[AutoScheduler] Second Brain evolution notice: {e}")
 
     async def _imap_loop(self):
         """Dedicated continuous 2.5-minute inbox listener so reply closing & Telegram alerts never stall during sends."""
@@ -503,6 +525,12 @@ class AutoScheduler:
                 loop = asyncio.get_running_loop()
                 recovered_emails = await loop.run_in_executor(None, account_pool.auto_retry_auth_required_accounts)
                 if recovered_emails:
+                    self._held_retry_until = None
+                    try:
+                        from core.imap_poller import imap_poller
+                        await imap_poller.poll_all_accounts()
+                    except Exception:
+                        pass
                     try:
                         import html as _html
                         from core.notifier import notifier
@@ -567,6 +595,13 @@ class AutoScheduler:
                             set_system_state("last_warmup_sweep_run", datetime.now().isoformat())
                     except Exception as e:
                         print(f"[AutoScheduler] Warmup deliverability sweep notice: {e}")
+
+                # Quota-independent 24/7 maintenance (warmup every 4h, bounce rescue 1.5h, reactivation 2h, buffer fill, SecondBrain 20h)
+                if not self._cycle_lock.locked():
+                    if not getattr(self, "_bg_jobs_task", None) or self._bg_jobs_task.done():
+                        self._bg_jobs_task = loop.create_task(
+                            self._run_autonomous_background_jobs(datetime.now().isoformat(), include_warmup_and_replenish=True)
+                        )
 
                 if self.should_run_today():
                     if self._held_retry_until and datetime.now() < self._held_retry_until:

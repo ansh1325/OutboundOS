@@ -163,32 +163,30 @@ def sanitize_subject(raw_subject: str, company_name: str) -> str:
     if len(clean) > 40:
         clean = clean[:40].rsplit(' ', 1)[0].strip()
     
-    # If empty or 1 short word, build a crisp 2-3 word internal subject without cutting words mid-token
+    # If empty or 1 short word, build a crisp 2-3 word internal subject without alarmist spam triggers
     if len(clean) < 5 or len(clean.split()) < 2:
         co_words = [w for w in re.sub(r'[,.;:!&]+', ' ', company_name.lower()).split() if w not in ("llc", "inc", "corp", "co", "ltd")]
-        co_tag = " ".join(co_words[:2]) if co_words else "dispatch"
+        co_tag = " ".join(co_words[:2]) if co_words else "calls"
         if len(co_tag) > 20 and co_words:
             co_tag = co_words[0]
-        clean = f"emergency dispatch {co_tag}".strip()
+        clean = f"{co_tag} after hours".strip()
         if len(clean) > 38:
             clean = clean[:38].rsplit(' ', 1)[0].strip()
-        
+
     return clean
 
+
 def sanitize_body(body: str, max_words: int = 100, append_signature: bool = True) -> str:
-    """Strips URLs, markdown links, banned cliches, normalizes dashes, and preserves natural human Ansh signature."""
-    # Hard cap of 100 words maximum across all outreach touches
+    """Strips URLs, markdown links, banned cliches, normalizes dashes/paragraphs, and preserves clean '- Ansh' signature."""
     max_words = min(max_words, 100)
     text = spin_text((body or "").strip())
     text = text.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")
-    
-    # Strip markdown links [text](url) -> text
+
+    # Strip markdown links [text](url) -> text and raw URLs in Touch 1 cold emails
     text = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', text)
-    # Strip raw URLs to protect deliverability in Email #1
     text = re.sub(r'https?://\S+', '', text)
     text = re.sub(r'www\.\S+', '', text)
-    
-    # Clean up banned cliches
+
     for phrase in BANNED_PHRASES:
         pattern = re.compile(re.escape(phrase), re.IGNORECASE)
         text = pattern.sub('', text)
@@ -197,38 +195,56 @@ def sanitize_body(body: str, max_words: int = 100, append_signature: bool = True
     text = re.sub(r'\b\d+\s+(fields|sub-?pages|screens)\b', 'the current intake', text, flags=re.IGNORECASE)
     text = re.sub(r'\ban\s+(caller|call|homeowner|missed|shop|crew|team)\b', r'a \1', text, flags=re.IGNORECASE)
 
-    # Strip only broken placeholders / stiff corporate closers / stray 'Aaron', keeping real human 'Ansh' signatures intact
+    # Strip broken placeholders / stiff corporate closers / stray 'Aaron', keeping real human 'Ansh' signatures intact
     text = re.sub(r'(?im)\n*\[\s*(?:your|sender|my)?\s*name\s*\]\s*$', '', text).strip()
     text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|kind\s+regards|sincerely)[\s,.:]*(-?\s*(?:ansh|aaron|\[[^\]]+\])|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
     text = re.sub(r'(?i)\n*(?:-\s*)?aaron\s*$', '', text).strip()
     text = re.sub(r'(?im)\n*(?:-\s*)?growth\s+partner\s*$', '', text).strip()
 
-    # Clean malformed plural possessives (e.g., "Crawlspaces's" -> "Crawlspaces'", "Props's" -> "Props'")
+    # Clean malformed plural possessives and accidental capital after inline comma splice
     text = re.sub(r"([A-Za-z]+s)['’]s\b", r"\1'", text)
-    # Fix accidental capital after horizontal-space comma splice only (NEVER collapse \n\n after salutation!)
     text = re.sub(r",[ \t]+(Our|We|When|Rather|Whenever|Instead)\b", lambda m: ", " + m.group(1).lower(), text)
 
-    # Clean double spaces/blank lines and punctuation artifacts
+    # Move inline "...useful. - Ansh" onto its own clean signature paragraph
+    text = re.sub(r"[ \t]+(-\s*Ansh)\s*$", r"\n\n\1", text)
+
     text = re.sub(r'\s*,\s*\.', '.', text)
-    text = re.sub(r'\n{3,}', '\n\n', text)
-    text = re.sub(r'[ \t]+', ' ', text).strip()
-    
-    words = text.split()
-    if len(words) > (max_words - 4 if append_signature else max_words):
-        limit_w = (max_words - 4) if append_signature else max_words
-        trimmed = " ".join(words[:limit_w])
-        last_period = max(trimmed.rfind('.'), trimmed.rfind('?'))
-        if last_period > len(trimmed) // 2:
-            text = trimmed[:last_period + 1]
+    text = re.sub(r'[ \t]+', ' ', text)
+    text = re.sub(r' *\n *', '\n', text)
+    text = re.sub(r'\n{3,}', '\n\n', text).strip()
+
+    # Preserve paragraph breaks if trimming to word cap (never flatten newlines via split/join!)
+    limit_w = (max_words - 4) if append_signature else max_words
+    if len(text.split()) > limit_w:
+        paras = [p.strip() for p in text.split("\n\n") if p.strip()]
+        kept_paras = []
+        used_words = 0
+        for p in paras:
+            pw = p.split()
+            if used_words + len(pw) <= limit_w:
+                kept_paras.append(p)
+                used_words += len(pw)
+            else:
+                rem = max(0, limit_w - used_words)
+                if rem >= 6:
+                    partial = " ".join(pw[:rem])
+                    last_end = max(partial.rfind('.'), partial.rfind('?'))
+                    if last_end > len(partial) // 2:
+                        kept_paras.append(partial[:last_end + 1])
+                break
+        if kept_paras:
+            text = "\n\n".join(kept_paras).strip()
         else:
-            text = trimmed
+            partial = " ".join(text.split()[:limit_w])
+            last_end = max(partial.rfind('.'), partial.rfind('?'))
+            text = partial[:last_end + 1] if last_end > len(partial) // 2 else partial
 
     if append_signature and text:
         tail = "\n".join(text.splitlines()[-2:]).lower()
         if "ansh" not in tail:
             sig_choice = random.choice(("- Ansh", "Thanks,\nAnsh", "Best,\nAnsh"))
             text = f"{text.rstrip()}\n\n{sig_choice}"
-            
+
     return text
 
 # In-memory cache for dynamic LLM industry intelligence (analyzed on the fly, zero hardcoding)
@@ -471,16 +487,16 @@ async def generate_dynamic_touch1(
 
     if is_water:
         named_hypotheses = [
-            ("call_backup_builder", f"ultra-short genuine curiosity note to {prompt_company} in {city} asking how their crew currently catches unanswered after-hours calls and grabs homeowner photos/addresses while techs are already out on a job - ZERO pitching of demos or walkthroughs yet"),
-            ("missed_job_recovery", f"brief peer question to {prompt_company} in {city}: ask calmly whether calls that roll to voicemail late at night go to an answering service, voicemail, or an on-call tech cell right now"),
-            ("field_photo_intake", f"concise operational question to {prompt_company}: ask how their crew captures the homeowner's street address and initial damage photos when phones ring while everyone is on site"),
-            ("concurrent_emergency", f"short natural note to {prompt_company} in {city}: mention one line about overflow calls when two urgent jobs hit at once and ask how they keep missed callers from hanging up before leaving a voicemail"),
-            ("done_for_you_overflow", f"low-key peer note to {prompt_company}: ask lightly whether their office phone already catches every after-hours call live or overflow calls still slip to voicemail"),
+            ("call_backup_builder", f"crisp 1-line mechanism + low-friction binary question to {prompt_company} in {city}: mention briefly that you built a lightweight backup on an owner's existing line so missed after-hours calls automatically text the caller back for their street address and a damage photo before they call another company, and ask if it's worth showing a 1-minute clip"),
+            ("missed_job_recovery", f"peer observation + outcome note to {prompt_company} in {city}: note that late-night water callers rarely leave voicemails when a crew is busy, explain in 1 short sentence how an instant missed-call SMS captures their address & photo directly to the on-call phone, and ask how after-hours rings are handled today"),
+            ("field_photo_intake", f"short field-intake note to {prompt_company}: explain simply that instead of callers waiting on hold while techs are on site, a quiet backup behind their existing number texts homeowners to snap 1 photo + send their address right to dispatch, then ask if they'd like to see a quick example"),
+            ("concurrent_emergency", f"brief overflow-call note to {prompt_company} in {city}: share 1 clear sentence on catching simultaneous emergency calls with an automatic 15-second address + photo text so zero jobs slip to voicemail, and ask whether overflow calls go to voicemail or a live dispatcher right now"),
+            ("done_for_you_overflow", f"straightforward 2-sentence note to {prompt_company}: state clearly what you built (missed calls on their main number trigger an instant homeowner address + photo SMS to their cell, no apps for crew), and ask calmly if they want a quick look at how it works on a local restoration shop"),
         ]
     else:
         named_hypotheses = [
-            ("generic_overflow_check", f"direct business question to {prompt_company} in {city} asking simply how unanswered after-hours or busy-hour calls get handled today before offering any link"),
-            ("generic_booking_helper", f"concise service-provider curiosity question asking whether late or busy-hour inquiries at {prompt_company} in {city} ever go to voicemail or an answering service"),
+            ("generic_overflow_check", f"clear 2-sentence note to {prompt_company} in {city}: explain briefly how unanswered calls automatically trigger a fast SMS follow-up on their existing line to capture job details before the caller moves on, then ask if they'd like a quick look"),
+            ("generic_booking_helper", f"concise service-operator note to {prompt_company} in {city}: mention your missed-call SMS backup keeps after-hours callers engaged without new crew apps, and ask simply how late/busy-hour inquiries are caught today"),
         ]
 
     # Multi-Armed Bandit Exploitation (75%) / Exploration (25%) when a winning angle emerges
@@ -501,7 +517,8 @@ async def generate_dynamic_touch1(
         selected = named_hypotheses[lead_idx % len(named_hypotheses)]
     angle_tag, focus_angle = selected
 
-    city_short = (city or "local").split(",")[0].lower().strip() or "local"
+    city_clean = (city or "").split(",")[0].strip()
+    city_short = (city_clean or "local").lower()
     if len(city_short) > 18:
         city_short = city_short[:18].rsplit(" ", 1)[0].strip() or city_short[:18]
     if has_real_brand:
@@ -519,31 +536,37 @@ async def generate_dynamic_touch1(
 
     target_role = icp or "US water damage restoration business owner"
     safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer).strip() if offer else ""
-    offer_hint = f"- Context (background only, DO NOT pitch features yet): {safe_offer}\n" if safe_offer else ""
-    signal_hint = f"- Real Site Detail (mention naturally if relevant): {pitch_angle}\n" if pitch_angle else ""
+    offer_hint = f"- Offer Context (keep concise & zero hype): {safe_offer}\n" if safe_offer else ""
+    signal_hint = f"- Real Site Detail (use naturally if helpful): {pitch_angle}\n" if pitch_angle else ""
+    kb_hint = f"\nOUTBOUND PLAYBOOK NOTES:\n{kb_principles[:420]}\n" if kb_principles else ""
     prompt = f"""
-Write a short, genuinely curious, human first-touch email (30 to 52 words max, including greeting and "- Ansh" signature) from Ansh to a {target_role}.
+Write a crisp, high-reply human first-touch email (38 to 65 words max, including greeting and "- Ansh" signature) from Ansh to a {target_role}.
 
 PROSPECT:
 - Exact greeting line to start with: "{greeting}"
 {f"- Brand: {prompt_company}" if has_real_brand else "- Address 'your team' naturally without inventing a company name."}
-- City: {city}
+- City: {city_clean or 'Local metro'}
 {offer_hint}{signal_hint}- Angle: {focus_angle}
-- Subject style example (make unique to this company/city, 2-4 lowercase words, no punctuation): "{default_subj_hint}"
+- Subject style example (exact city spelling if city included, 2-4 lowercase words, no punctuation): "{default_subj_hint}"
+{kb_hint}{f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
-{f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
-
-HUMAN VOICE & HIGH-REPLY RULES (CRITICAL):
-1. EARN THE REPLY WITH CURIOSITY FIRST (NO SALES PITCH IN EMAIL 1): Briefly reference their actual trade/location once (do NOT echo our service terms like "missed-call recovery" back at them, and do NOT repeat their company name twice), then ask ONE natural question about how their crew handles unanswered calls or homeowner photos/addresses when techs are busy or after hours.
-2. NEVER say "plain-text walkthrough", "plain text walkthrough", "plain-text walk-through", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", or "within 60 seconds".
-3. Sound like a real person (Ansh) typing a quick 2-3 sentence note on Gmail - plain ASCII hyphens '-' only (zero unicode em-dashes), zero flattery ("trusted partner", "top-notch"), and zero fabricated storms/floods/cleanups.
-4. Zero URLs/links, zero dollar numbers, max 1 question mark '?', and end naturally with "- Ansh" or "Thanks,\nAnsh".
+HIGH-REPLY RULES (CRITICAL):
+1. CLARITY + ONE EASY QUESTION: Mention their trade/location briefly, explain in ONE concrete plain-English sentence what the missed-call photo + address SMS backup actually does behind their existing line (no crew apps, no call push), and close with ONE simple low-friction binary question.
+2. NEVER repeat an adjective like "curious" twice, NEVER misspell the city name ({city_clean or ''}), and NEVER say "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", or "within 60 seconds".
+3. Sound like a real operator (Ansh) typing quickly in Gmail - plain ASCII hyphens '-' only (zero unicode em-dashes), zero flattery ("trusted partner", "top-notch"), and zero fabricated storms/floods/cleanups.
+4. Zero URLs/links, zero dollar numbers, max 1 question mark '?', and ALWAYS put "- Ansh" or "Thanks,\nAnsh" on its own signature line at the bottom.
 5. Return ONLY JSON with keys: "subject", "body".
 """
     try:
         from core.sales_qa_gate import FAKE_EVENT_REGEX
-        res = await llm.generate_json(prompt, "You write clear, natural human B2B cold emails (up to 100 words max) with real value and zero fabricated events.")
+        res = await llm.generate_json(prompt, "You write clear, natural human B2B cold emails (up to 100 words max) with concrete value and zero fabricated events.")
         subj = sanitize_subject(res.get("subject", "") or default_subj_hint, clean_company)
+        # Guard against typoed city token in subject (e.g., "tula" for "Tulsa")
+        if city_short and len(city_short) >= 4 and city_short not in subj and any(
+            abs(len(w) - len(city_short)) <= 1 and w[:2] == city_short[:2] and w != city_short
+            for w in subj.split()
+        ):
+            subj = default_subj_hint
         if subj in ("overflow calls", "missed calls", "quick question") or "flood" in subj:
             subj = default_subj_hint
         raw_body = (res.get("body") or "").strip()
@@ -559,8 +582,10 @@ HUMAN VOICE & HIGH-REPLY RULES (CRITICAL):
             raw_body = f"{greeting}\n\n{raw_body}"
         body = sanitize_body(raw_body, max_words=100)
         b_low = body.lower()
+        has_dup_curious = b_low.count("curious") > 1
         has_bad = (
             body.count("?") > 1
+            or has_dup_curious
             or any(tok in b_low for tok in (
                 "riverside st", "maple st", "main st", "you posted", "posted last week", "instagram post",
                 "aurora award", "$497", "$99/mo", "i've helped companies", "i’ve helped companies",
@@ -591,8 +616,9 @@ HUMAN VOICE & HIGH-REPLY RULES (CRITICAL):
     is_water_fb = (not icp) or any(k in (icp or "").lower() for k in ("water", "restoration", "flood", "mitigation"))
     sig_clean = re.sub(r"^(?:we\s+)?(?:provide|provides|offer|offers|specialize\s+in|specializes\s+in)\s+", "", (pitch_angle or "").strip().rstrip("."), flags=re.IGNORECASE).strip()
     sig_ok = bool(sig_clean and len(sig_clean) <= 95 and has_real_brand and not any(b in sig_clean.lower() for b in ("since 18", "since 19", "flood", "riverside")))
+    city_phrase = f" in {city_clean}" if city_clean else ""
     sig_hook = (
-        f"{{Saw {prompt_company} covers {sig_clean.lower()} in {city}|Noticing {prompt_company}'s {sig_clean.lower()} service in {city}}}. "
+        f"{{Saw {prompt_company} handles {sig_clean.lower()}{city_phrase}|Noticed {prompt_company} offers {sig_clean.lower()}{city_phrase}}}. "
         if sig_ok
         else ""
     )
@@ -601,22 +627,22 @@ HUMAN VOICE & HIGH-REPLY RULES (CRITICAL):
         fallbacks = [
             (
                 default_subj_hint,
-                f"{greeting}\n\n{sig_hook}{{We help|Our team helps}} local operators turn {{missed|unanswered}} calls into booked jobs via automatic SMS follow-up off your existing phone line.\n\n{{Worth a quick 10-minute look this week for|How are missed calls handled today at}} {prompt_company}?"
+                f"{greeting}\n\n{sig_hook}{{We set up|Our team builds}} a quiet missed-call SMS backup off your existing phone line so late callers automatically reply with job details instead of moving on.\n\n{{Worth a quick 1-minute clip showing how it runs|How are missed after-hours calls handled today at}} {prompt_company}?\n\n- Ansh"
             ),
         ]
     else:
         fallbacks = [
             (
                 f"{co_short} after hours",
-                f"{greeting}\n\n{sig_hook}{{Quick question|Curious}} - when an urgent call comes in {calls_at}late at night or while {{crews|your techs}} are already out on a job, how do you usually grab the homeowner's address and photos before someone heads over?\n\n- Ansh"
+                f"{greeting}\n\n{sig_hook}Built a simple backup that sits behind an existing line - when an urgent call hits voicemail after hours, the homeowner immediately gets a text for their address and a damage photo sent right to the on-call phone.\n\nWorth sending a 1-minute clip showing how it runs?\n\n- Ansh"
             ),
             (
                 f"quick q - {co_short}",
-                f"{greeting}\n\n{sig_hook}{{When a phone call rolls to voicemail after hours|When overflow calls hit voicemail}} {calls_at}in {city}, {{is an on-call person answering every ring live|do those callers usually leave a voicemail or go somewhere else}}?\n\nThanks,\nAnsh"
+                f"{greeting}\n\n{sig_hook}When calls roll to voicemail {calls_at}while crews are out on a job, we turn that missed ring into an automatic text asking the homeowner for their street address and damage photo before they dial another company.\n\nHow does {prompt_company} catch overflow calls right now?\n\nThanks,\nAnsh"
             ),
             (
                 f"{city_short} dispatch",
-                f"{greeting}\n\n{sig_hook}{{Wanted to ask briefly|Quick operational question}} - if two emergency calls come in at the same time {calls_at}, do callers wait on hold or get {{a text|an answering service}} for their street address and damage photos?\n\n- Ansh"
+                f"{greeting}\n\n{sig_hook}Set up a lightweight missed-call SMS flow for restoration crews - no apps for techs, just instant homeowner address and photo capture straight off your current number.\n\nOpen to seeing a short workflow clip for a local shop?\n\n- Ansh"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

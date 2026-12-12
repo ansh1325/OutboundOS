@@ -23,6 +23,8 @@ AUTOMATED_SENDER_PREFIXES = (
 CALENDAR_BOOKING_SENDERS = (
     "notifications@calendly.com",
     "calendar-notification@google.com",
+    "notifications@cal.com",
+    "hello@cal.com",
 )
 
 class IMAPPoller:
@@ -475,10 +477,15 @@ class IMAPPoller:
 
                             is_peer = peer_warmup_engine.is_peer_account(from_addr)
                             is_bounce = any(d in from_addr for d in ("mailer-daemon", "postmaster", "mail-daemon", "daemon")) or any(
-                                w in subj_low for w in ("delivery status notification", "undelivered", "returned to sender", "undeliverable")
+                                w in subj_low for w in (
+                                    "delivery status notification", "undelivered", "returned to sender",
+                                    "undeliverable", "mail delivery failed", "failure notice",
+                                    "non-delivery", "returning message to sender",
+                                )
                             )
                             is_calendar = (from_addr in CALENDAR_BOOKING_SENDERS) or (
-                                "calendly.com" in from_addr and any(k in subj_low for k in ("new event", "scheduled", "confirmed", "invitation"))
+                                any(d in from_addr for d in ("calendly.com", "cal.com"))
+                                and any(k in subj_low for k in ("new event", "scheduled", "confirmed", "invitation", "booking"))
                             )
                             ref_hit = (in_rep in outreach_msgids) or any(t in outreach_msgids for t in refs.split())
                             dom = from_addr.split("@", 1)[1] if "@" in from_addr else ""
@@ -638,13 +645,20 @@ class IMAPPoller:
                             print(f"[IMAPPoller] Sent Mail sync notice for {user}: {se}")
 
                     _collect_sent_handoffs()
-                    _collect_from_folder("[Gmail]/Spam", check_spam_only=True)
+                    spam_folders = ("[Gmail]/Spam",) if "gmail" in imap_host.lower() else ("Junk Email", "Junk", "Spam", "[Gmail]/Spam")
+                    for sf in spam_folders:
+                        try:
+                            _collect_from_folder(sf, check_spam_only=True)
+                            if sf != "[Gmail]/Spam":
+                                break
+                        except Exception:
+                            continue
                     _collect_from_folder("INBOX", check_spam_only=False)
                     return new_replies, sent_events
                 except Exception as e:
                     err_txt = str(e)
                     err_low = err_txt.lower()
-                    if any(tok in err_low for tok in ("authenticationfailed", "invalid credentials", "application-specific password", "535")):
+                    if any(tok in err_low for tok in ("authenticationfailed", "invalid credentials", "application-specific password", "535", "web login required")):
                         print(f"[IMAPPoller] Error checking {user}: {err_txt}")
                         try:
                             c_err = get_connection()
@@ -874,9 +888,10 @@ class IMAPPoller:
                         loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
                     continue
 
-                # 0.6 CALENDLY / GOOGLE CALENDAR BOOKING CONFIRMATION SYNC
+                # 0.6 CALENDLY / CAL.COM / GOOGLE CALENDAR BOOKING CONFIRMATION SYNC
                 is_calendar_booking = (from_email in CALENDAR_BOOKING_SENDERS) or (
-                    "calendly.com" in from_email and any(k in reply.get("subject", "").lower() for k in ("new event", "scheduled", "confirmed", "invitation"))
+                    any(d in from_email for d in ("calendly.com", "cal.com"))
+                    and any(k in reply.get("subject", "").lower() for k in ("new event", "scheduled", "confirmed", "invitation", "booking"))
                 )
                 if is_calendar_booking:
                     msg_id = reply["message_id"]
@@ -888,7 +903,7 @@ class IMAPPoller:
                     matched_invitee = ""
                     for ce in cal_emails:
                         ce_low = ce.strip().lower()
-                        if ce_low == acc_email_low or any(skip_d in ce_low for skip_d in ("calendly.com", "google.com", "noreply", "no-reply", "notifications@")):
+                        if ce_low == acc_email_low or any(skip_d in ce_low for skip_d in ("calendly.com", "cal.com", "google.com", "noreply", "no-reply", "notifications@")):
                             continue
                         cal_lead = self._resolve_lead_for_inbound(
                             cursor=cursor,
@@ -901,6 +916,27 @@ class IMAPPoller:
                         if cal_lead:
                             matched_invitee = ce_low
                             break
+                    if not cal_lead:
+                        # Fallback match by decision maker / company name words inside calendar invitee body
+                        cand_rows = cursor.execute(
+                            "SELECT * FROM leads WHERE assigned_account_id = ? AND status IN ('contacted', 'replied', 'hot_deal_in_progress') ORDER BY id DESC LIMIT 120",
+                            (account.get("id"),),
+                        ).fetchall()
+                        blob_cal = f"{reply.get('subject', '')} {body_low}".lower()
+                        for r in cand_rows:
+                            rd = dict(r)
+                            dm_txt = (rd.get("decision_maker") or "").strip().lower()
+                            co_txt = (rd.get("company_name") or "").strip().lower()
+                            if (dm_txt and dm_txt not in ("owner", "team", "unknown") and len(dm_txt) >= 5 and dm_txt in blob_cal) or (len(co_txt) >= 6 and co_txt in blob_cal):
+                                cal_lead = rd
+                                break
+                    if not cal_lead:
+                        cursor.execute(
+                            "INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent) VALUES (?, ?, ?, ?, 'CALENDLY_UNMATCHED')",
+                            (account.get("id"), msg_id, from_email, reply.get("subject", "")),
+                        )
+                        conn.commit()
+                        continue
                     if cal_lead:
                         cursor.execute(
                             "INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent) VALUES (?, ?, ?, ?, 'CALENDLY_BOOKED')",
@@ -1127,6 +1163,31 @@ class IMAPPoller:
             for res in results:
                 if isinstance(res, list):
                     all_replies.extend(res)
+
+            # Immediately surface any newly flagged auth_required accounts (once per 12h per inbox)
+            try:
+                polled_ids = [int(a["id"]) for a in accounts if a.get("id")]
+                if polled_ids:
+                    c_chk = get_connection()
+                    try:
+                        ph = ",".join("?" for _ in polled_ids)
+                        newly_auth = c_chk.execute(
+                            f"SELECT id, email, COALESCE(last_error_message,'') as err FROM email_accounts WHERE id IN ({ph}) AND status = 'auth_required'",
+                            polled_ids,
+                        ).fetchall()
+                    finally:
+                        c_chk.close()
+                    if newly_auth:
+                        from core.notifier import notifier as _ntf
+                        for row in newly_auth:
+                            await _ntf.send_telegram_alert(
+                                f"⚠️ <b>Inbox Auth Required (IMAP):</b> <code>{row['email']}</code>\n"
+                                f"<code>{str(row['err'])[:180]}</code>",
+                                dedup_key=f"auth_req_{row['id']}",
+                                dedup_hours=12,
+                            )
+            except Exception:
+                pass
 
             return {
                 "accounts_checked": len(accounts),

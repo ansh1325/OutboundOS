@@ -9,17 +9,27 @@ import httpx
 from config import settings
 
 _PORT_25_BLOCKED_UNTIL: float = 0.0
+_PORT_25_TIMEOUT_STREAK: int = 0
 
 
 def is_port_25_blocked() -> bool:
-    """Returns True when outbound port 25 was recently detected as ISP-firewalled."""
+    """Returns True when outbound port 25 was recently confirmed ISP-firewalled."""
     return time.monotonic() < _PORT_25_BLOCKED_UNTIL
 
 
 def mark_port_25_blocked(ttl_seconds: float = 1800.0):
-    """Caches ISP port-25 firewall state so leads never stall 4-6s per domain."""
-    global _PORT_25_BLOCKED_UNTIL
-    _PORT_25_BLOCKED_UNTIL = time.monotonic() + ttl_seconds
+    """Caches ISP port-25 firewall state only after repeated timeouts across distinct hosts."""
+    global _PORT_25_BLOCKED_UNTIL, _PORT_25_TIMEOUT_STREAK
+    _PORT_25_TIMEOUT_STREAK += 1
+    if _PORT_25_TIMEOUT_STREAK >= 2:
+        _PORT_25_BLOCKED_UNTIL = time.monotonic() + ttl_seconds
+
+
+def reset_port_25_streak():
+    """Resets timeout streak once any live port-25 SMTP handshake succeeds."""
+    global _PORT_25_BLOCKED_UNTIL, _PORT_25_TIMEOUT_STREAK
+    _PORT_25_TIMEOUT_STREAK = 0
+    _PORT_25_BLOCKED_UNTIL = 0.0
 
 
 def _clean_name_part(raw: str) -> str:
@@ -74,46 +84,60 @@ def _probe_smtp_candidates(mx_host: str, domain: str, candidates: List[str]) -> 
     via SMTP RCPT TO (without sending DATA). Aborts immediately if port 25 is cached as blocked.
     """
     if is_port_25_blocked():
-        return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
+        return {"verified_email": None, "verified_emails": [], "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
 
     # Fast single-IP port-25 reachability check so dual-stack/multi-MX hosts never stall 6 x 2.5s = 15s+
     try:
         addr_list = socket.getaddrinfo(mx_host, 25, socket.AF_INET, socket.SOCK_STREAM) or socket.getaddrinfo(mx_host, 25, socket.AF_UNSPEC, socket.SOCK_STREAM)
         if not addr_list:
-            return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
+            return {"verified_email": None, "verified_emails": [], "rejected_emails": [], "is_catch_all": False, "port_25_blocked": False}
         af, socktype, proto, _, sa = addr_list[0]
         with socket.socket(af, socktype, proto) as probe_sock:
             probe_sock.settimeout(2.0)
             probe_sock.connect(sa)
+        reset_port_25_streak()
     except (socket.timeout, TimeoutError, OSError):
         mark_port_25_blocked()
-        return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
+        return {"verified_email": None, "verified_emails": [], "rejected_emails": [], "is_catch_all": False, "port_25_blocked": is_port_25_blocked()}
 
     fake_probe = f"zz9x8q7m4p2v@{domain}"
+    verified_list: List[str] = []
     rejected: List[str] = []
     try:
         with smtplib.SMTP(mx_host, 25, timeout=2.5) as smtp:
-            smtp.helo("gmail.com")
-            smtp.mail("verify@gmail.com")
+            smtp.helo("mail.outboundos.local")
+            smtp.mail("verify@outboundos.local")
 
             # Catch-all guard: if server accepts a guaranteed fake mailbox, do NOT guess
             code_fake, _ = smtp.rcpt(fake_probe)
             if code_fake == 250:
-                return {"verified_email": None, "rejected_emails": [], "is_catch_all": True, "port_25_blocked": False}
+                return {"verified_email": None, "verified_emails": [], "rejected_emails": [], "is_catch_all": True, "port_25_blocked": False}
 
             for candidate in candidates[:6]:
-                code, msg = smtp.rcpt(candidate)
+                code, _msg = smtp.rcpt(candidate)
                 if code == 250:
-                    return {"verified_email": candidate, "rejected_emails": rejected, "is_catch_all": False, "port_25_blocked": False}
-                if code in (550, 551, 553, 511):
+                    verified_list.append(candidate)
+                elif code in (550, 551, 553, 511):
                     rejected.append(candidate)
 
-            return {"verified_email": None, "rejected_emails": rejected, "is_catch_all": False, "port_25_blocked": False}
+            return {
+                "verified_email": verified_list[0] if verified_list else None,
+                "verified_emails": verified_list,
+                "rejected_emails": rejected,
+                "is_catch_all": False,
+                "port_25_blocked": False,
+            }
     except (socket.timeout, TimeoutError, OSError):
         mark_port_25_blocked()
-        return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
+        return {
+            "verified_email": verified_list[0] if verified_list else None,
+            "verified_emails": verified_list,
+            "rejected_emails": rejected,
+            "is_catch_all": False,
+            "port_25_blocked": is_port_25_blocked(),
+        }
     except Exception:
-        return {"verified_email": None, "rejected_emails": [], "is_catch_all": False, "port_25_blocked": True}
+        return {"verified_email": None, "verified_emails": [], "rejected_emails": rejected, "is_catch_all": False, "port_25_blocked": False}
 
 
 async def _query_anymailfinder(full_name: str, domain: str) -> Optional[str]:

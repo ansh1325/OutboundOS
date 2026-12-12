@@ -84,11 +84,6 @@ PUSHY_SALES_PHRASES = (
     "within 60 seconds",
     "dispatcher is the bottleneck",
     "visual capture",
-    "plain-text walkthrough",
-    "plain text walkthrough",
-    "plain-text walk-through",
-    "plain-text example",
-    "plain text example",
     "plain-text demo",
     "ask one",
     "conversational question:",
@@ -283,7 +278,8 @@ class SalesQAGate:
         txt = re.sub(r"\bI help (?:›\s*)?water keep\b", "I help local restoration teams keep", txt, flags=re.IGNORECASE)
         txt = re.sub(r"\bplain[- ]text\s+(?:walk[- ]?through|example|demo)\b", "quick walkthrough", txt, flags=re.IGNORECASE)
 
-        # Repair broken scraped greetings on already-drafted emails before dispatch
+        # Clean broken scraped greetings and stray inline "- Ansh" signatures
+        txt = re.sub(r"[ \t]+(-\s*Ansh)\s*$", r"\n\n\1", txt)
         lines = txt.splitlines()
         if lines and _find_bad_greeting(lines[0]):
             first_line = lines[0]

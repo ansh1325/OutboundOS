@@ -312,6 +312,9 @@ class ReplyAgent:
                 if sent_body:
                     note = f" [Actions completed: {act_str}]" if act_str and act_str != "NONE" else ""
                     thread_lines.append(f"- You previously replied{note}: {sent_body[:350]}")
+            elif h["sequence_step"] in (97, 98, 99) and h["status"] == "sent" and sent_body:
+                label = "You personally followed up" if h["sequence_step"] == 99 else "Follow-up sent"
+                thread_lines.append(f"- {label}: {sent_body[:320]}")
             elif h["sequence_step"] in (1, 2, 3, 4, 5) and sent_body:
                 thread_lines.append(f"- Cold Touch {h['sequence_step']} sent: {sent_body[:280]}")
 
@@ -470,7 +473,6 @@ Return a JSON object with keys:
             and (
                 _matches_any(POLITE_DECLINE_PATTERNS, fresh_reply)
                 or _matches_any(POST_CLOSE_PASSIVE_PATTERNS, fresh_reply)
-                or len(fresh_reply.split()) <= 28
             )
         )
         if is_explicit_opt_out(reply_text):
@@ -569,10 +571,11 @@ Return a JSON object with keys:
                 "OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW",
             }:
                 intent = "QUESTION"
-            # If lead was already closed/not_interested or already received a closing reply and gave a passive note, stay quiet
+            # Only downgrade ACKNOWLEDGEMENT when explicit passive/decline close cues appear (never drop 'Sounds good, let's do it')
             if (prior_lead_status == "not_interested" or sent_breakup_touch5 or prior_agent_replies >= 1) and intent in ("POLITE_DECLINE", "WRONG_PERSON", "ACKNOWLEDGEMENT") and not has_question_or_demo_interest:
-                intent = "POLITE_DECLINE"
-                analysis["recommended_response"] = ""
+                if intent != "ACKNOWLEDGEMENT" or _matches_any(POST_CLOSE_PASSIVE_PATTERNS, fresh_reply) or _matches_any(POLITE_DECLINE_PATTERNS, fresh_reply):
+                    intent = "POLITE_DECLINE"
+                    analysis["recommended_response"] = ""
             is_hot = bool(analysis.get("is_hot_lead", False)) or intent in ("MEETING_READY", "ASYNC_DEAL_READY", "NEEDS_HUMAN_REVIEW")
 
         raw_actions = analysis.get("chosen_actions") or []
@@ -598,11 +601,18 @@ Return a JSON object with keys:
                 is_hot = True
                 valid_actions = ["ATTACH_DEMO_VIDEO"]
                 analysis["reasoning"] = "Prospect asked to see how it works; sharing recorded local-business Loom + demo file naturally."
+            elif intent in ("MEETING_READY", "ASYNC_DEAL_READY"):
+                # Never downgrade a ready-to-book prospect just because the demo video was already attached earlier
+                is_hot = True
+                valid_actions = []
+            elif "BUILD_CUSTOM_INTAKE_MOCKUP" not in prior_actions_taken:
+                is_hot = True
+                valid_actions = ["BUILD_CUSTOM_INTAKE_MOCKUP"]
             else:
                 intent = "NEEDS_HUMAN_REVIEW"
                 is_hot = True
                 valid_actions = []
-                analysis["reasoning"] = "Prospect asked for a demo/walkthrough — held for manual review."
+                analysis["reasoning"] = "Prospect asked for a repeat walkthrough — held for manual review."
         elif intent in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "NEEDS_HUMAN_REVIEW"):
             valid_actions = []
         elif intent == "ACKNOWLEDGEMENT" and not has_question_or_demo_interest:
@@ -764,7 +774,7 @@ Return JSON: {{"recommended_response": string}}
             )
             if cal_link.startswith("http") and "your-agency" not in cal_link.lower():
                 txt = re.sub(
-                    r"https?://calendly\.com/[A-Za-z0-9_/-]*",
+                    r"https?://(?:calendly|cal)\.com/[A-Za-z0-9_/-]*",
                     lambda m: m.group(0) if m.group(0).rstrip(".") == cal_link else cal_link,
                     txt,
                     flags=re.IGNORECASE,
@@ -1131,7 +1141,18 @@ Return JSON: {{"recommended_response": string}}
                 attachments=attachments,
                 is_reply=True,
             )
-            if res.get("success") and outreach_row_id:
+            if not res.get("success") and outreach_row_id:
+                try:
+                    c_fail = get_connection()
+                    c_fail.execute(
+                        "UPDATE outreach SET error_message = ?, action_taken = 'REPLY_DISPATCH_HELD' WHERE id = ?",
+                        (str(res.get("error") or "Reply dispatch held")[:220], outreach_row_id),
+                    )
+                    c_fail.commit()
+                    c_fail.close()
+                except Exception:
+                    pass
+            elif res.get("success") and outreach_row_id:
                 try:
                     conn = get_connection()
                     conn.execute(

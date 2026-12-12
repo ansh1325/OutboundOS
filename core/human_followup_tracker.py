@@ -69,17 +69,18 @@ class HumanFollowupTracker:
                        ea.email AS inbox_email,
                        (
                            SELECT o.subject FROM outreach o
-                           WHERE o.lead_id = l.id AND o.subject IS NOT NULL AND o.subject != ''
+                           WHERE o.lead_id = l.id AND o.status IN ('sent', 'replied') AND COALESCE(o.is_warmup, 0) = 0
+                             AND o.subject IS NOT NULL AND o.subject != ''
                            ORDER BY o.id DESC LIMIT 1
                        ) AS latest_subject,
                        (
                            SELECT COALESCE(o.sent_at, o.created_at) FROM outreach o
-                           WHERE o.lead_id = l.id AND o.status IN ('sent', 'replied')
+                           WHERE o.lead_id = l.id AND o.status IN ('sent', 'replied') AND COALESCE(o.is_warmup, 0) = 0
                            ORDER BY COALESCE(o.sent_at, o.created_at) DESC, o.id DESC LIMIT 1
                        ) AS latest_touch_at,
                        (
                            SELECT o.reply_snippet FROM outreach o
-                           WHERE o.lead_id = l.id AND o.reply_snippet IS NOT NULL AND o.reply_snippet != ''
+                           WHERE o.lead_id = l.id AND o.status = 'replied' AND o.reply_snippet IS NOT NULL AND o.reply_snippet != ''
                            ORDER BY o.id DESC LIMIT 1
                        ) AS latest_reply,
                        (
@@ -155,10 +156,8 @@ class HumanFollowupTracker:
             if not subj.lower().startswith("re:"):
                 subj = f"Re: {subj}"
 
-            first_hint = ""
-            dm = (item.get("decision_maker") or "").strip()
-            if dm and dm.lower() not in ("owner", "team", "unknown", "manager"):
-                first_hint = dm.split()[0]
+            from core.clean_copywriter import _safe_first_name
+            first_hint = _safe_first_name(item.get("decision_maker"), company_name=company)
             if not first_hint and item.get("latest_reply"):
                 import re as _re
                 sig_m = _re.search(
@@ -166,8 +165,8 @@ class HumanFollowupTracker:
                     str(item.get("latest_reply") or ""),
                     _re.IGNORECASE,
                 )
-                if sig_m and sig_m.group(1).lower() not in ("athens", "plumbing", "restoration", "team", "service", "ansh"):
-                    first_hint = sig_m.group(1).capitalize()
+                if sig_m:
+                    first_hint = _safe_first_name(sig_m.group(1), company_name=company)
             suggested = _build_suggested_followup(company, next_step, prospect_name_hint=first_hint)
 
             final_note = (
@@ -191,6 +190,13 @@ class HumanFollowupTracker:
             )
 
             dedup_key = f"human_fup_{lead_id}_{next_step}"
+            c_dup = get_connection()
+            try:
+                already_sent = c_dup.execute("SELECT 1 FROM system_notifications WHERE dedup_key = ? LIMIT 1", (dedup_key,)).fetchone()
+            finally:
+                c_dup.close()
+            if already_sent:
+                continue
             sent_ok = await notifier.send_telegram_alert(msg)
             conn_u = get_connection()
             try:

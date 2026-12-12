@@ -219,13 +219,18 @@ class RemoteNotifier:
                 else:
                     lines.append(f"  • {email}: Domain resting in peer warmup (auto-graduates)")
 
-        if degraded:
+        auth_accounts = summary.get("auth_required_accounts") or []
+        if degraded or auth_accounts:
             lines.append("")
             lines.append("<b>⚠️ Inbox Attention Needed:</b>")
             for acc in degraded[:5]:
                 email = _html.escape(str(acc.get("email", "")))
                 err = _html.escape(str(acc.get("last_error_message") or "check credentials")[:120])
                 lines.append(f"  - {email}: {err}")
+            for acc in auth_accounts[:6]:
+                email = _html.escape(str(acc.get("email", "")))
+                err = _html.escape(str(acc.get("last_error_message") or "re-auth required")[:90])
+                lines.append(f"  - {email} [auth]: {err}")
         else:
             lines.append("")
             lines.append("✅ Agent alive 24/7 — inbox reply listener active every 2.5 min.")
@@ -615,8 +620,9 @@ class RemoteNotifier:
             )
             degraded_accounts = [dict(r) for r in cur.fetchall()]
 
-            cur.execute("SELECT COUNT(*) as cnt FROM email_accounts WHERE status = 'auth_required'")
-            auth_retrying_inboxes = cur.fetchone()["cnt"]
+            cur.execute("SELECT email, COALESCE(last_error_message, '') as last_error_message FROM email_accounts WHERE status = 'auth_required' ORDER BY id ASC")
+            auth_required_accounts = [dict(r) for r in cur.fetchall()]
+            auth_retrying_inboxes = len(auth_required_accounts)
 
             cur.execute(
                 """
@@ -691,6 +697,7 @@ class RemoteNotifier:
                 "active_accounts": active_accounts,
                 "total_capacity_today": account_pool.get_pool_summary().get("total_capacity_today", 0),
                 "auth_retrying_inboxes": auth_retrying_inboxes,
+                "auth_required_accounts": auth_required_accounts,
                 "auto_rehab_accounts": auto_rehab_accounts,
                 "degraded_accounts": degraded_accounts,
                 "hot_pipeline_leads": hot_pipeline_leads,

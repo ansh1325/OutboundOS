@@ -53,17 +53,10 @@ async def hunt_hiring_intent_leads(
                 if not host or any(agg in host for agg in AGGREGATOR_HOSTS):
                     continue
 
-                # For Greenhouse / Lever job boards, resolve slug as company hint; otherwise keep company site
-                company_hint = ""
-                website = href
+                # Skip external aggregator/ATS job links without verified company sites instead of guessing {slug}.com
                 if "greenhouse.io" in host or "lever.co" in host:
-                    parts = [p for p in parsed.path.split("/") if p]
-                    if parts:
-                        company_hint = parts[0].replace("-", " ").title()
-                        website = f"https://{re.sub(r'[^a-z0-9]', '', parts[0].lower())}.com"
-                        host = urlparse(website).netloc.lower()
-                else:
-                    company_hint = re.split(r"\s*(?:\||—|–|-|:)\s*", title)[0].strip()[:45]
+                    continue
+                company_hint = re.split(r"\s*(?:\||—|–|-|:)\s*", title)[0].strip()[:45]
 
                 if not host or host in seen_hosts or len(company_hint) < 2:
                     continue

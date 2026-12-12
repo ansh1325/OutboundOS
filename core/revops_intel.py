@@ -18,7 +18,7 @@ class RevOpsIntelligence:
             camp_filter = "WHERE campaign_id = ?" if campaign_id else ""
             params = (campaign_id,) if campaign_id else ()
 
-            # 1. Pipeline Funnel
+            # 1. Pipeline Funnel (exclude filtered_invalid pre-flight catches from bounce metrics)
             cursor.execute(f"""
             SELECT
                 COUNT(*) AS total_leads,
@@ -29,6 +29,7 @@ class RevOpsIntelligence:
                 SUM(CASE WHEN status = 'meeting_booked' THEN 1 ELSE 0 END) AS meetings_booked,
                 SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won_deals,
                 SUM(CASE WHEN status = 'bounced' THEN 1 ELSE 0 END) AS bounced,
+                SUM(CASE WHEN status = 'filtered_invalid' THEN 1 ELSE 0 END) AS pre_filtered,
                 SUM(CASE WHEN status = 'unsubscribed' THEN 1 ELSE 0 END) AS unsubscribed
             FROM leads
             {camp_filter}

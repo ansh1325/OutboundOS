@@ -38,12 +38,12 @@ class AutonomousReactivationAgent:
               AND COALESCE(l.human_handoff, 0) = 0
               AND l.status NOT IN ('meeting_booked', 'call_booked', 'won', 'unsubscribed', 'bounced', 'not_interested')
               AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
-              AND o.sent_at <= datetime('now', '-2 days')
-              AND o.sent_at >= datetime('now', '-14 days')
+              AND COALESCE(o.sent_at, o.created_at) <= datetime('now', '-2 days')
+              AND COALESCE(o.sent_at, o.created_at) >= datetime('now', '-14 days')
               AND l.id NOT IN (
                   SELECT lead_id FROM outreach WHERE sequence_step = 98
               )
-            ORDER BY o.sent_at ASC
+            ORDER BY COALESCE(o.sent_at, o.created_at) ASC
             """)
             candidates = [dict(r) for r in cursor.fetchall()]
 
@@ -56,15 +56,38 @@ class AutonomousReactivationAgent:
                 WHERE o2.lead_id = l.id AND o2.status IN ('sent', 'replied')
             )
             WHERE l.status = 'hot_deal_in_progress'
-              AND COALESCE(l.human_handoff, 0) = 0
+              AND COALESCE(l.human_followup_count, 0) = 0
               AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
-              AND o.sent_at <= datetime('now', '-48 hours')
-              AND o.sent_at >= datetime('now', '-14 days')
-              AND l.id NOT IN (SELECT lead_id FROM outreach WHERE sequence_step = 97)
-            ORDER BY o.sent_at ASC
+              AND COALESCE(o.sent_at, o.created_at) <= datetime('now', '-48 hours')
+              AND COALESCE(o.sent_at, o.created_at) >= datetime('now', '-14 days')
+              AND l.id NOT IN (SELECT lead_id FROM outreach WHERE sequence_step = 97 OR action_taken IN ('HUMAN_GMAIL_SENT', 'MANUAL_REPLY'))
+            ORDER BY COALESCE(o.sent_at, o.created_at) ASC
             LIMIT 10
             """)
             stalled_meetings = [dict(r) for r in cursor.fetchall()]
+
+            # Phase 3: Re-queue verified out_of_office leads cleanly after 6 days so they never die in an OOO black hole
+            cursor.execute("""
+                SELECT l.id, (
+                    SELECT MAX(o2.sequence_step) FROM outreach o2
+                    WHERE o2.lead_id = l.id AND o2.status = 'sent' AND o2.sequence_step BETWEEN 1 AND 5
+                ) AS max_cold_step
+                FROM leads l
+                JOIN outreach o ON o.id = (
+                    SELECT MAX(o3.id) FROM outreach o3 WHERE o3.lead_id = l.id AND o3.status = 'replied'
+                )
+                WHERE l.status = 'out_of_office'
+                  AND COALESCE(o.sent_at, o.created_at) <= datetime('now', '-6 days')
+                  AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
+            """)
+            ooo_rows = cursor.fetchall()
+            for ooo_r in ooo_rows:
+                step_done = int(ooo_r["max_cold_step"] or 0)
+                if step_done < 5:
+                    new_st = "contacted" if step_done >= 1 else "ready_for_outreach"
+                    cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (new_st, ooo_r["id"]))
+            if ooo_rows:
+                conn.commit()
         finally:
             conn.close()
 
@@ -148,8 +171,13 @@ class AutonomousReactivationAgent:
                 print(f"[Reactivation] Polite decline / wrong recipient detected in thread for {cand['company_name']}; skipping permanently.")
                 continue
 
-            if last_intent_row and (last_intent_row["detected_intent"] or "").upper() in ("ACKNOWLEDGEMENT", "POLITE_DECLINE", "WRONG_PERSON", "OUT_OF_OFFICE", "UNSUBSCRIBE"):
+            if last_intent_row and (last_intent_row["detected_intent"] or "").upper() in ("POLITE_DECLINE", "WRONG_PERSON", "OUT_OF_OFFICE", "UNSUBSCRIBE"):
                 print(f"[Reactivation] Skipping {cand['company_name']}: prior intent was {last_intent_row['detected_intent']}.")
+                continue
+
+            from core.timezone_helper import is_within_prospect_business_hours
+            in_win_c, _ = is_within_prospect_business_hours(cand.get("location", ""))
+            if not in_win_c:
                 continue
 
             evaluation = await self._evaluate_and_draft_reactivation(
@@ -175,6 +203,11 @@ class AutonomousReactivationAgent:
             subject = (cand.get("subject") or "quick follow up").strip()
             if not subject.lower().startswith("re:"):
                 subject = f"Re: {subject}"
+
+            from core.sales_qa_gate import sales_qa_gate
+            subject, draft_body, qa_rep = await sales_qa_gate.ensure_send_ready(subject, draft_body, step=4, company_name=cand["company_name"])
+            if not qa_rep.get("passed"):
+                continue
 
             print(f"[Reactivation] Reviving ghosted lead: {cand['company_name']} ({cand['email']})...")
             res = await safe_mailer.send_plain_email(
@@ -254,11 +287,18 @@ class AutonomousReactivationAgent:
             if not subject.lower().startswith("re:"):
                 subject = f"Re: {subject}"
 
+            cal_url = (getattr(settings, "CALCOM_LINK", "") or "").strip()
+            has_real_cal = cal_url.startswith("http") and "your-agency" not in cal_url.lower()
+            cal_line = (
+                f"If it's easiest to grab a 15-minute slot directly, feel free to pick a time here: {cal_url}\n\n"
+                if has_real_cal
+                else ""
+            )
             nudge_body = (
                 f"Hi there,\n\n"
                 f"Just following up briefly on my note below for {co_name} in case things got busy on job sites this week.\n\n"
-                f"If you'd still like to connect for a quick 15-minute walkthrough, feel free to grab any time on Calendly here: {settings.CALCOM_LINK}\n\n"
-                f"Or just reply with two times that work and I'll send an invite right over.\n\n- Ansh"
+                f"{cal_line}"
+                f"Would you like to run a quick test on your own phone this week, or just reply with two times that work?\n\n- Ansh"
             )
 
             res = await safe_mailer.send_plain_email(

@@ -229,33 +229,43 @@ def score_email_confidence(
         signals.append("Domain accepts catch-all addresses")
         return min(72, score), "risky_catch_all", signals
 
-    # Port 25 blocked or unprobed fallback: reject weak generic prefixes and never mark unprobed role/freemail as 90+ verified
+    # Strictly penalize high-bounce generic roles (empirical 46.7% contact@ bounce rate) when unprobed via SMTP
+    high_risk_roles = ("contact@", "inquiries@", "inquiry@", "admin@", "support@", "reception@", "booking@", "workorders@", "frontdesk@")
     if is_generic and smtp_state != "smtp_verified":
+        if el.startswith(high_risk_roles):
+            if on_site and domain_dns.get("has_spf") and domain_dns.get("has_dmarc") and domain_dns.get("provider") in ("Google Workspace", "Microsoft 365"):
+                signals.append("High-bounce-prefix role on authenticated Google/M365 domain (unprobed)")
+                return 64, "likely_valid", signals
+            signals.append("High bounce risk: unprobed role prefix (contact@/admin@/support@)")
+            return 42, "risky_unverified", signals
         if not domain_dns.get("has_spf") or domain_dns.get("self_hosted_mx") or domain_dns.get("forwarding_mx"):
             signals.append("High bounce risk: generic role address without SPF or hosted mail provider")
             return 38, "risky_unverified", signals
         if domain_dns.get("provider") in ("GoDaddy", "Custom SMTP", "Hostinger / Namecheap") and not domain_dns.get("has_dmarc"):
             signals.append("Unprobed role address on shared/custom MX without DMARC")
-            return 58, "risky_unverified", signals
+            return 56, "risky_unverified", signals
 
     if on_site:
-        score = 76 + (8 if domain_dns.get("has_spf") else 0) + (5 if domain_dns.get("has_dmarc") else 0) + (3 if not is_generic else 0)
-        if smtp_state != "smtp_verified" and is_generic:
-            # Without Port-25 RCPT verification, role addresses are likely_valid at best, never smtp-verified
-            score = min(82, score)
+        score = 72 + (6 if domain_dns.get("has_spf") else 0) + (4 if domain_dns.get("has_dmarc") else 0) + (2 if not is_generic else 0)
+        if smtp_state != "smtp_verified":
+            # Never emit 'verified' without SMTP RCPT confirmation; unprobed on-site emails cap at likely_valid
+            if is_generic:
+                score = min(74, score)
+            else:
+                score = min(84, score)
             status = "likely_valid"
         else:
             status = "verified" if score >= 85 else "likely_valid"
         return min(95, score), status, signals
 
     if matches_pattern:
-        score = 68 + (8 if domain_dns.get("has_spf") else 0) + (5 if domain_dns.get("has_dmarc") else 0) + (3 if not is_generic else 0)
-        signals.append("Matches inferred company domain pattern")
-        return min(84, score), "likely_valid", signals
+        score = 66 + (6 if domain_dns.get("has_spf") else 0) + (4 if domain_dns.get("has_dmarc") else 0) + (2 if not is_generic else 0)
+        signals.append("Matches inferred company domain pattern (unprobed)")
+        return min(79, score), "likely_valid", signals
 
-    score = 56 + (8 if domain_dns.get("has_spf") else 0) + (4 if domain_dns.get("has_dmarc") else 0) - (4 if is_generic else 0)
-    status = "likely_valid" if score >= 70 else "mx_only"
-    return max(30, min(72, score)), status, signals
+    score = 54 + (6 if domain_dns.get("has_spf") else 0) + (4 if domain_dns.get("has_dmarc") else 0) - (8 if is_generic else 0)
+    status = "likely_valid" if (score >= 66 and not is_generic) else ("risky_unverified" if is_generic else "mx_only")
+    return max(30, min(70, score)), status, signals
 
 
 def verify_email_sync(
@@ -291,7 +301,7 @@ def verify_email_sync(
         "confidence": conf,
         "status": status,
         "mx_valid": bool(dns_info.get("mx_valid")),
-        "high_bounce_risk": status in ("invalid", "risky_unverified"),
+        "high_bounce_risk": status in ("invalid", "risky_unverified") or (status == "mx_only" and el.startswith(GENERIC_ROLE_PREFIXES)),
         "provider": dns_info.get("provider", "None"),
         "has_spf": bool(dns_info.get("has_spf")),
         "has_dmarc": bool(dns_info.get("has_dmarc")),
@@ -385,8 +395,13 @@ async def search_domain(domain_or_url: str, full_name: str = "") -> Dict[str, An
             if probe.get("is_catch_all"):
                 for c in probe_pool:
                     smtp_results[c] = "catch_all"
-            elif probe.get("verified_email"):
-                smtp_results[probe["verified_email"]] = "smtp_verified"
+            else:
+                for ve in (probe.get("verified_emails") or []):
+                    smtp_results[ve] = "smtp_verified"
+                if probe.get("verified_email"):
+                    smtp_results[probe["verified_email"]] = "smtp_verified"
+                for rej in (probe.get("rejected_emails") or []):
+                    smtp_results[rej] = "smtp_rejected"
 
     scored_entries: List[Dict[str, Any]] = []
     all_candidates = list(dict.fromkeys(site_emails_ordered + pattern_candidates[:4]))
@@ -403,7 +418,7 @@ async def search_domain(domain_or_url: str, full_name: str = "") -> Dict[str, An
             smtp_state=smtp_st,
             matches_pattern=is_pat,
         )
-        if status == "invalid" and not on_site:
+        if status == "invalid":
             continue
         is_personal = not em.startswith(GENERIC_ROLE_PREFIXES)
         scored_entries.append({

@@ -25,6 +25,21 @@ WARMUP_TOPICS = [
         "subject": "{shared document link|notes from earlier|meeting summary}",
         "body": "{Hi|Hey} {name},\n\n{Attaching the summary points from our earlier discussion|Here are the quick notes from our chat earlier}.\n\n{Let me know if I missed anything|Check it out and let me know}.",
         "reply": "{Thanks for sharing|Got it, thanks}! {Looks comprehensive|All points covered}, {I will review in detail shortly|talk to you soon}."
+    },
+    {
+        "subject": "{Thursday schedule check|Q4 budget sheet|vendor quote review}",
+        "body": "{Hey|Hi} {name},\n\n{Did you get the updated spreadsheet I sent over|Were you able to open the revised draft from Monday}?\n\n{Ping me whenever works best for you|Appreciate you double-checking that}.",
+        "reply": "{Got it|Opened it just now}—{everything lines up nicely|numbers look consistent}. {Talk tomorrow|Thanks for sending}."
+    },
+    {
+        "subject": "{project timeline update|client onboarding doc|Friday check-in}",
+        "body": "{Hi|Hey} {name},\n\n{Just making sure Friday morning still holds on your end|Wanted to confirm whether Friday around 11 works better}.\n\n{No rush at all|Let me know when you get a minute}.",
+        "reply": "{Friday morning works well|Count me in for 11am}! {Appreciate the heads up|See you then}."
+    },
+    {
+        "subject": "{quick follow up|logistics question|venue details}",
+        "body": "{Hey|Hi} {name},\n\n{Do you happen to have the parking details handy for tomorrow|Could you resend the arrival instructions when free}?\n\n{Thanks a lot|Talk soon}.",
+        "reply": "{Sure thing|Sending that right now}—{use the east entrance by the main lot|just park near the west lobby}. {See you shortly|Catch up soon}."
     }
 ]
 
@@ -140,6 +155,18 @@ class PeerWarmupEngine:
         acc = account_pool.get_account_by_id(account_id)
         if not acc or acc.get("status") not in ("active", "warmup_only"):
             return False
+        if account_pool.is_in_soak_period(acc):
+            return False
+        err_l = (acc.get("last_error_message") or "").lower()
+        if ("5.4.5" in err_l or "sending limit" in err_l) and acc.get("last_error_at"):
+            try:
+                dt = datetime.fromisoformat(str(acc["last_error_at"]).replace("Z", "+00:00"))
+                if dt.tzinfo is not None:
+                    dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+                if (datetime.now(timezone.utc).replace(tzinfo=None) - dt).total_seconds() < 12 * 3600:
+                    return False
+            except Exception:
+                pass
 
         # If incoming email is from an inbox in Days 1-7, guarantee reply with an elevated cap
         if sender_email and self.is_in_first_7_days(sender_email):
@@ -288,7 +315,20 @@ class PeerWarmupEngine:
         except Exception as e:
             err_msg = str(e)
             print(f"[PeerWarmup] Failed to send warmup {from_email} -> {receiver_email}: {err_msg}")
-            if any(tok in err_msg.lower() for tok in ("535", "authentication", "username and password not accepted", "application-specific password")):
+            err_low = err_msg.lower()
+            if any(
+                tok in err_low
+                for tok in (
+                    "535",
+                    "534",
+                    "authenticationfailed",
+                    "authentication failed",
+                    "username and password not accepted",
+                    "application-specific password",
+                    "invalid credentials",
+                    "web login required",
+                )
+            ):
                 try:
                     from database import get_connection
                     conn = get_connection()
@@ -300,6 +340,13 @@ class PeerWarmupEngine:
                         conn.commit()
                     finally:
                         conn.close()
+                    from core.notifier import notifier as _ntf
+                    asyncio.create_task(_ntf.send_telegram_alert(
+                        f"⚠️ <b>Inbox Auth Required (Warmup SMTP):</b> <code>{from_email}</code>\n"
+                        f"<code>{err_msg[:180]}</code>",
+                        dedup_key=f"auth_req_{sender_acc['id']}",
+                        dedup_hours=12,
+                    ))
                 except Exception:
                     pass
             return False
@@ -501,8 +548,11 @@ class PeerWarmupEngine:
                 seen_keys.add(key)
                 unreplied_items.append(item)
 
-            # Dispatch replies to any unreplied threads
+            # Dispatch replies to any unreplied threads strictly within warmup caps and soak protections
             for item in unreplied_items:
+                rec_acc = item["receiver_acc"]
+                if not self.can_send_warmup_reply(rec_acc["id"], sender_email=item["sender_email"]):
+                    continue
                 try:
                     topic = random.choice(WARMUP_TOPICS)
                     reply_body = spin_text(topic["reply"]).strip()

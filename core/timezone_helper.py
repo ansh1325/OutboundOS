@@ -25,8 +25,9 @@ STATE_TO_TZ = {
     "CO": "America/Denver", "ID": "America/Denver", "MT": "America/Denver", "NM": "America/Denver",
     "UT": "America/Denver", "WY": "America/Denver", "AZ": "America/Phoenix",
 
-    # Pacific Time (America/Los_Angeles)
-    "CA": "America/Los_Angeles", "NV": "America/Los_Angeles", "OR": "America/Los_Angeles", "WA": "America/Los_Angeles"
+    # Pacific / Alaska / Hawaii Time
+    "CA": "America/Los_Angeles", "NV": "America/Los_Angeles", "OR": "America/Los_Angeles", "WA": "America/Los_Angeles",
+    "AK": "America/Anchorage", "HI": "Pacific/Honolulu",
 }
 
 # Major international cities / regions mapping
@@ -116,6 +117,33 @@ US_CITY_TO_TZ = {
     "columbus": "America/New_York",
     "cleveland": "America/New_York",
     "cincinnati": "America/New_York",
+    "toledo": "America/New_York",
+    "akron": "America/New_York",
+    "dayton": "America/New_York",
+    "charleston": "America/New_York",
+    "columbia": "America/New_York",
+    "greenville": "America/New_York",
+    "savannah": "America/New_York",
+    "norfolk": "America/New_York",
+    "naples": "America/New_York",
+    "sarasota": "America/New_York",
+    "pensacola": "America/Chicago",
+    "huntsville": "America/Chicago",
+    "birmingham": "America/Chicago",
+    "little rock": "America/Chicago",
+    "baton rouge": "America/Chicago",
+    "wichita": "America/Chicago",
+    "des moines": "America/Chicago",
+    "milwaukee": "America/Chicago",
+    "madison": "America/Chicago",
+    "el paso": "America/Denver",
+    "knoxville": "America/New_York",
+    "chattanooga": "America/New_York",
+    "lexington": "America/New_York",
+    "durham": "America/New_York",
+    "greensboro": "America/New_York",
+    "honolulu": "Pacific/Honolulu",
+    "anchorage": "America/Anchorage",
 }
 
 def resolve_prospect_timezone(location: str) -> str:
@@ -128,38 +156,46 @@ def resolve_prospect_timezone(location: str) -> str:
 
     clean_loc = location.strip().lower()
 
-    # 1. Check explicit 2-letter US state code BEFORE city names so 'Birmingham, AL' never hits 'Birmingham, UK'.
-    # Require comma+2-letters (any case) OR uppercase 2-letters so lowercase 'in'/'or'/'me' never false-match Indiana/Oregon/Maine.
-    state_match = re.search(r'(?:,\s*([A-Za-z]{2})\b|\b([A-Z]{2})\b)', location)
-    if state_match:
-        state_code = (state_match.group(1) or state_match.group(2)).upper()
-        if state_code in STATE_TO_TZ:
-            return STATE_TO_TZ[state_code]
+    # 1. Explicit comma + 2-letter US state code ('Birmingham, AL') takes top priority
+    comma_state = re.search(r',\s*([A-Za-z]{2})\b', location)
+    if comma_state:
+        sc = comma_state.group(1).upper()
+        if sc in STATE_TO_TZ:
+            return STATE_TO_TZ[sc]
 
-    # 2. Check full US state names with word boundaries
+    # 2. Full US state names with word boundaries
     state_names = {
         "texas": "America/Chicago", "california": "America/Los_Angeles", "florida": "America/New_York",
         "new york": "America/New_York", "illinois": "America/Chicago", "georgia": "America/New_York",
-        "north carolina": "America/New_York", "pennsylvania": "America/New_York", "ohio": "America/New_York",
+        "north carolina": "America/New_York", "south carolina": "America/New_York",
+        "pennsylvania": "America/New_York", "ohio": "America/New_York", "tennessee": "America/Chicago",
+        "alabama": "America/Chicago", "louisiana": "America/Chicago", "kentucky": "America/New_York",
         "michigan": "America/Detroit", "arizona": "America/Phoenix", "colorado": "America/Denver",
         "washington": "America/Los_Angeles", "massachusetts": "America/New_York", "virginia": "America/New_York",
         "oregon": "America/Los_Angeles", "nevada": "America/Los_Angeles", "indiana": "America/Indiana/Indianapolis",
+        "alaska": "America/Anchorage", "hawaii": "Pacific/Honolulu",
     }
     for name, tz in state_names.items():
         if re.search(r'\b' + re.escape(name) + r'\b', clean_loc):
             return tz
 
-    # 3. Check international cities/countries
+    # 3. International cities/countries
     for key, tz in CITY_COUNTRY_TO_TZ.items():
         if re.search(r'\b' + re.escape(key) + r'\b', clean_loc):
             return tz
 
-    # 4. Check major US cities (even without ', ST' or inside multi-metro labels)
+    # 4. Mapped US cities (evaluated BEFORE bare 2-letter uppercase tokens so 'LA' / 'Austin TX' never misroutes)
     for city, tz in US_CITY_TO_TZ.items():
         if re.search(r'\b' + re.escape(city) + r'\b', clean_loc):
             return tz
 
-    # Default to US Eastern as common business standard
+    # 5. Standalone uppercase 2-letter US state code (e.g., 'Austin TX'), ignoring 'LA' ambiguity unless trailing
+    bare_state = re.search(r'\b([A-Z]{2})\b', location)
+    if bare_state:
+        sc = bare_state.group(1).upper()
+        if sc in STATE_TO_TZ and (sc != "LA" or "los angeles" not in clean_loc):
+            return STATE_TO_TZ[sc]
+
     return "America/New_York"
 
 def get_prospect_local_time(location: str) -> Tuple[datetime, str]:
@@ -302,7 +338,7 @@ def detect_industry_hint(text: str) -> Optional[str]:
     # Sort keys by length descending so multi-word keys ("real estate", "auto repair") match before single words
     sorted_keys = sorted(INDUSTRY_PEAK_WINDOWS.keys(), key=len, reverse=True)
     for key in sorted_keys:
-        if re.search(r'\b' + re.escape(key), lower_text):
+        if re.search(r'\b' + re.escape(key) + r'\b', lower_text):
             return key
     return None
 
@@ -409,7 +445,7 @@ def learn_campaign_reply_windows(campaign_id: Optional[int] = None, min_replies:
                     )
                 )
                 WHERE l.campaign_id = ?
-                  AND COALESCE(pm.detected_intent, '') NOT IN ('WARMUP_PEER', 'BOUNCE', 'DEFERRED', 'HUMAN_GMAIL_SENT', 'OUT_OF_OFFICE', 'UNSUBSCRIBE', 'WRONG_PERSON')
+                  AND COALESCE(pm.detected_intent, '') NOT IN ('WARMUP_PEER', 'BOUNCE', 'DEFERRED', 'HUMAN_GMAIL_SENT', 'OUT_OF_OFFICE', 'UNSUBSCRIBE', 'WRONG_PERSON', 'POLITE_DECLINE', 'OBJECTION')
                 """,
                 (campaign_id,),
             ).fetchall()
@@ -419,7 +455,7 @@ def learn_campaign_reply_windows(campaign_id: Optional[int] = None, min_replies:
                 SELECT pm.detected_intent, pm.processed_at, pm.subject, COALESCE(l.location, '') AS location
                 FROM processed_inbox_messages pm
                 LEFT JOIN leads l ON LOWER(TRIM(l.email)) = LOWER(TRIM(pm.sender_email))
-                WHERE COALESCE(pm.detected_intent, '') NOT IN ('WARMUP_PEER', 'BOUNCE', 'DEFERRED', 'HUMAN_GMAIL_SENT', 'OUT_OF_OFFICE', 'UNSUBSCRIBE', 'WRONG_PERSON')
+                WHERE COALESCE(pm.detected_intent, '') NOT IN ('WARMUP_PEER', 'BOUNCE', 'DEFERRED', 'HUMAN_GMAIL_SENT', 'OUT_OF_OFFICE', 'UNSUBSCRIBE', 'WRONG_PERSON', 'POLITE_DECLINE', 'OBJECTION')
                 """,
             ).fetchall()
 
@@ -429,9 +465,7 @@ def learn_campaign_reply_windows(campaign_id: Optional[int] = None, min_replies:
             "HUMAN_HANDOFF": 1.8,
             "CALENDLY_BOOKED": 2.0,
             "QUESTION": 1.6,
-            "ACKNOWLEDGEMENT": 1.2,
-            "OBJECTION": 0.6,
-            "POLITE_DECLINE": 0.4,
+            "ACKNOWLEDGEMENT": 1.0,
         }
         seen_keys = set()
         for r in rows:

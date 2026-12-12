@@ -77,69 +77,82 @@ class SecondBrainOS:
 
     async def evolve_second_brain(self, campaign_id: Optional[int] = None) -> Dict[str, Any]:
         """
-        Feeds live campaign telemetry to Groq 120B to evolve the Second Brain:
-        - Extracts what specific copy angles generated positive replies.
-        - Identifies recurring objections and synthesizes objection handlers.
-        - Prunes dead angles.
-        - Persists knowledge into second_brain_memory table for autonomous copy improvement.
+        Feeds campaign-isolated empirical telemetry to Groq 120B to evolve SecondBrainOS:
+        - Skips noisy idle cycles until >=2 new replies OR >=100 new cold sends occurred.
+        - Extracts which step & angle earned real replies and synthesizes validated objection handlers.
         """
+        from database import get_system_state, set_system_state
         metrics = self.calculate_funnel_metrics(campaign_id)
+        total_sent_now = int(metrics.get("total_sent", 0) or 0)
+        total_rep_now = int(metrics.get("total_replies", 0) or 0)
+        prev_sent = int(get_system_state(f"brain_eval_sent_{campaign_id or 'all'}", "0") or 0)
+        prev_rep = int(get_system_state(f"brain_eval_rep_{campaign_id or 'all'}", "0") or 0)
+        if prev_sent > 0 and (total_rep_now - prev_rep) < 2 and (total_sent_now - prev_sent) < 100:
+            return {"metrics": metrics, "skipped": "insufficient_new_telemetry", "timestamp": datetime.now().isoformat()}
+
         conn = get_connection()
         cursor = conn.cursor()
+        camp_sql = "AND l.campaign_id = ?" if campaign_id is not None else ""
+        camp_params = (campaign_id,) if campaign_id is not None else ()
 
-        # 1. Fetch actual winning emails & exact prospect reply snippets (empirical evidence of what worked)
-        cursor.execute("""
+        # 1. Fetch actual winning emails & exact prospect reply snippets (campaign-isolated)
+        cursor.execute(f"""
         SELECT o.sequence_step, o.subject, o.body, l.company_name, l.status
         FROM outreach o
         JOIN leads l ON o.lead_id = l.id
-        WHERE o.status = 'sent' AND o.is_warmup = 0
+        WHERE o.status = 'sent' AND o.is_warmup = 0 AND o.sequence_step BETWEEN 1 AND 5
           AND l.status IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress')
+          {camp_sql}
         ORDER BY o.id DESC LIMIT 10
-        """)
+        """, camp_params)
         winning_samples = [dict(r) for r in cursor.fetchall()]
 
-        cursor.execute("""
+        cursor.execute(f"""
         SELECT o.reply_snippet, o.body as ai_reply, l.company_name, l.status
         FROM outreach o
         JOIN leads l ON o.lead_id = l.id
         WHERE o.sequence_step = 99 AND o.reply_snippet IS NOT NULL AND o.reply_snippet != ''
+          {camp_sql}
         ORDER BY o.id DESC LIMIT 10
-        """)
+        """, camp_params)
         real_reply_quotes = [dict(r) for r in cursor.fetchall()]
 
         # 2. Fetch ignored / no-reply / unsubscribed emails so weak patterns get pruned
-        cursor.execute("""
+        cursor.execute(f"""
         SELECT o.sequence_step, o.subject, o.body, l.company_name, l.status
         FROM outreach o
         JOIN leads l ON o.lead_id = l.id
-        WHERE o.status = 'sent' AND o.is_warmup = 0
+        WHERE o.status = 'sent' AND o.is_warmup = 0 AND o.sequence_step BETWEEN 1 AND 5
           AND l.status IN ('contacted', 'completed_no_reply', 'unsubscribed')
+          {camp_sql}
         ORDER BY o.id DESC LIMIT 12
-        """)
+        """, camp_params)
         ignored_samples = [dict(r) for r in cursor.fetchall()]
 
         # 3. Fetch reply count breakdown by step
-        cursor.execute("""
+        cursor.execute(f"""
         SELECT o.sequence_step, COUNT(*) as sent_cnt,
                SUM(CASE WHEN l.status IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress') THEN 1 ELSE 0 END) as reply_cnt
         FROM outreach o
         JOIN leads l ON o.lead_id = l.id
         WHERE o.status = 'sent' AND o.is_warmup = 0 AND o.sequence_step BETWEEN 1 AND 5
+          {camp_sql}
         GROUP BY o.sequence_step
         ORDER BY o.sequence_step ASC
-        """)
+        """, camp_params)
         step_performance = [dict(r) for r in cursor.fetchall()]
 
         # 3b. Track which small tasks / created resources convert replies into meetings
-        cursor.execute("""
+        cursor.execute(f"""
         SELECT COALESCE(o.action_taken, 'NONE') as action_taken, COUNT(*) as times_used,
                SUM(CASE WHEN l.status IN ('meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won') THEN 1 ELSE 0 END) as bookings_or_hot
         FROM outreach o
         JOIN leads l ON o.lead_id = l.id
         WHERE o.sequence_step = 99 AND o.status = 'replied'
+          {camp_sql}
         GROUP BY COALESCE(o.action_taken, 'NONE')
         ORDER BY bookings_or_hot DESC, times_used DESC
-        """)
+        """, camp_params)
         action_performance = [dict(r) for r in cursor.fetchall()]
 
         # 4. Fetch active campaign details
@@ -205,19 +218,7 @@ Return a valid JSON object with EXACT keys:
                 "copy_directives": "Rotate fresh operational hooks across new leads, vary subject styles instead of identical prefixes, and never ask for a call on unread cold sequences."
             }
 
-        # 5. Save evolving patterns into second_brain_memory table (with anti-hallucination & anti-jargon filter)
-        bad_mem_tokens = (
-            "riverside", "maple st", "main st", "you posted", "posted last week",
-            "instagram post", "flood cleanup you posted", "downtown water",
-            "aurora award", "recent local award", "certification or award", "regulation change",
-            "intake log", "dispatch ticket", "photo text-back", "photo text-backs",
-            "capture flow", "backend logistics", "would that be worth hearing more",
-            "walking out the door", "no strings attached", "pain right now", "$4,000-$8,000",
-        )
-        def _is_clean_memory(txt: str) -> bool:
-            low = (txt or "").lower()
-            return bool(low.strip()) and not any(tok in low for tok in bad_mem_tokens)
-
+        # 5. Save evolving patterns into second_brain_memory table using unified BANNED_MEMORY_TOKENS filter
         for hook in learning_insights.get("winning_hooks", []):
             if self._is_clean_memory(hook):
                 cursor.execute("""
@@ -262,6 +263,8 @@ Return a valid JSON object with EXACT keys:
 
         conn.commit()
         conn.close()
+        set_system_state(f"brain_eval_sent_{campaign_id or 'all'}", str(total_sent_now))
+        set_system_state(f"brain_eval_rep_{campaign_id or 'all'}", str(total_rep_now))
 
         print(f"[SecondBrain] 🧠 Self-improvement cycle complete. Updated memory with {len(learning_insights.get('winning_hooks', []))} winning hooks.")
         return {
@@ -281,7 +284,6 @@ Return a valid JSON object with EXACT keys:
         "live person answering", "saw your ", "streamline", "current workflow",
         "recent flood", "recent, publicly", "flood response", "flood or fire",
         "storm activity", "last week", "recent storm", "downtown", "river road",
-        "water damage in", "emergency job",
         "how they currently capture", "how do you capture",
         "after hours while a crew is already on site",
         "when a crew is already on site", "when a tech is already on a job",
@@ -298,10 +300,21 @@ Return a valid JSON object with EXACT keys:
 
     def get_second_brain_heuristics(self, for_replies: bool = False) -> str:
         """Returns active clean winning rules, pruned anti-patterns, directives, and objection handlers."""
-        if for_replies:
-            return ""
         conn = get_connection()
         cursor = conn.cursor()
+        if for_replies:
+            cursor.execute("""
+            SELECT sample_quote, content FROM second_brain_memory
+            WHERE category = 'objection_handled'
+            ORDER BY id DESC LIMIT 5
+            """)
+            objs = [
+                f"Objection '{r['sample_quote']}': counter with '{r['content']}'"
+                for r in cursor.fetchall()
+                if r["sample_quote"] and self._is_clean_memory(r["content"])
+            ][:3]
+            conn.close()
+            return ("VALIDATED OBJECTION COUNTERS: " + " | ".join(objs)) if objs else ""
         cursor.execute("""
         SELECT content FROM second_brain_memory
         WHERE category = 'winning_hook'

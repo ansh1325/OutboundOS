@@ -165,8 +165,15 @@ class SafeMailer:
                         "category": "domain_dead" if "dns_" in str(mx_res.get("reason") or "") or "mx" in str(mx_res.get("reason") or "") else "recipient_hard_bounce",
                         "error": f"Pre-flight MX verification failed ({mx_res.get('reason')}).",
                     }
-            except Exception:
-                pass
+            except Exception as mx_exc:
+                print(f"[SafeMailer] ⚠️ Pre-flight MX exception for {to_email}: {mx_exc}. Holding safely.")
+                return {
+                    "success": False,
+                    "held": True,
+                    "transient": True,
+                    "bounced": False,
+                    "error": f"Pre-flight MX check error ({mx_exc}); holding safely.",
+                }
 
         # Natural human mode: only add opt-out line if explicitly requested in config
         if getattr(settings, "REQUIRE_OPTOUT_FOOTER", False):
@@ -193,6 +200,19 @@ class SafeMailer:
                         "held": True,
                         "error": f"Assigned account {candidate['email']} is in 24h warmup rest; holding follow-up to preserve Gmail thread."
                     }
+                elif is_reply:
+                    return {
+                        "success": False,
+                        "held": True,
+                        "auth_required": (c_stat == "auth_required"),
+                        "error": f"Assigned account {candidate['email']} unavailable ({c_stat}); holding reply to preserve thread continuity."
+                    }
+            elif is_reply:
+                return {
+                    "success": False,
+                    "held": True,
+                    "error": f"Assigned account id={preferred_account_id} not found; holding reply to preserve thread continuity."
+                }
 
         if not account:
             account = account_pool.get_next_available_account(exclude_account_ids=exclude_account_ids)
@@ -362,12 +382,22 @@ class SafeMailer:
                         UPDATE email_accounts 
                         SET first_send_date = COALESCE(first_send_date, date('now')),
                             last_sent_at = CURRENT_TIMESTAMP,
+                            health_status = CASE
+                                WHEN status = 'active'
+                                 AND (cooldown_until IS NULL OR cooldown_until <= CURRENT_TIMESTAMP)
+                                 AND (last_error_at IS NULL OR last_error_at <= datetime('now', '-6 hours'))
+                                THEN 'healthy'
+                                ELSE health_status
+                            END,
                             last_error_message = CASE 
                                 WHEN last_error_message LIKE '%getaddrinfo%' 
                                   OR last_error_message LIKE '%timeout%' 
                                   OR last_error_message LIKE '%11001%' 
                                   OR last_error_message LIKE '%connection%' 
                                 THEN NULL 
+                                WHEN status = 'active'
+                                 AND (last_error_at IS NULL OR last_error_at <= datetime('now', '-6 hours'))
+                                THEN NULL
                                 ELSE last_error_message 
                             END
                         WHERE id = ?
@@ -434,7 +464,19 @@ class SafeMailer:
         cls = classify_delivery_failure(err_msg)
         cat = cls["category"]
         is_bounce = cat in ("recipient_hard_bounce", "domain_dead")
-        is_auth_err = any(token in err_low for token in ["535", "authentication", "username and password not accepted", "invalid credentials", "application-specific password"])
+        is_auth_err = any(
+            token in err_low
+            for token in (
+                "535",
+                "534",
+                "authenticationfailed",
+                "authentication failed",
+                "username and password not accepted",
+                "invalid credentials",
+                "application-specific password",
+                "web login required",
+            )
+        )
         is_block = (cat == "sender_blocked") or is_auth_err
         is_soft_deferred = (cat == "soft_bounce_temp")
         is_transient = (not is_auth_err) and (cat == "transient_network")
@@ -458,6 +500,16 @@ class SafeMailer:
                         last_error_message = ?
                     WHERE id = ?
                     """, (f"SMTP auth failed: {err_msg[:220]}", acc_id))
+                    try:
+                        from core.notifier import notifier as _ntf
+                        asyncio.create_task(_ntf.send_telegram_alert(
+                            f"⚠️ <b>Inbox Auth Required (SMTP):</b> <code>{from_email}</code>\n"
+                            f"<code>{err_msg[:180]}</code>",
+                            dedup_key=f"auth_req_{acc_id}",
+                            dedup_hours=12,
+                        ))
+                    except Exception:
+                        pass
                 else:
                     cursor.execute("""
                     UPDATE email_accounts 

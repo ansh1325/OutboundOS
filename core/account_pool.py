@@ -120,7 +120,7 @@ class AccountPoolManager:
         bounces = health.get("bounces_7d", 0)
         blocks = health.get("blocks_7d", 0)
 
-        critical_bounce = (bounces >= 4) if total_sent < 20 else (health["bounce_rate_7d"] > 0.08 and bounces >= 3)
+        critical_bounce = (bounces >= 3) if total_sent < 20 else (health["bounce_rate_7d"] > 0.08 and bounces >= 3)
         warning_bounce = (bounces >= 2) if total_sent < 20 else (health["bounce_rate_7d"] > 0.03)
         is_critical = (blocks >= 2) or critical_bounce
         is_warning = (not is_critical) and (warning_bounce or blocks == 1)
@@ -152,6 +152,18 @@ class AccountPoolManager:
             account["health_status"] = "degraded"
             self.invalidate_cache()
             tripped_cooldown = True
+        elif is_warning and account.get("health_status") != "degraded" and account.get("status") == "active":
+            conn = get_connection()
+            try:
+                conn.execute(
+                    "UPDATE email_accounts SET health_status = 'degraded' WHERE id = ? AND status = 'active'",
+                    (account["id"],),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            account["health_status"] = "degraded"
+            self.invalidate_cache()
 
         return {
             "health": health,
@@ -404,6 +416,7 @@ class AccountPoolManager:
             return []
 
         import imaplib
+        import smtplib
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
         recovered = []
 
@@ -415,8 +428,8 @@ class AccountPoolManager:
                     if last_err_dt.tzinfo is not None:
                         last_err_dt = last_err_dt.astimezone(timezone.utc).replace(tzinfo=None)
                     elapsed_hours = (now_utc - last_err_dt).total_seconds() / 3600.0
-                    if elapsed_hours < 4.0:
-                        continue  # Wait for full 4-hour exponential rest interval
+                    if elapsed_hours < 2.0:
+                        continue  # Wait for 2-hour credential recovery interval
                 except Exception:
                     pass
 
@@ -426,23 +439,33 @@ class AccountPoolManager:
                 continue
 
             from core.imap_poller import imap_poller
-            host = imap_poller._get_imap_host(str(acc.get("smtp_host") or "smtp.gmail.com"))
+            imap_host = imap_poller._get_imap_host(str(acc.get("smtp_host") or "smtp.gmail.com"))
+            smtp_host = str(acc.get("smtp_host") or "smtp.gmail.com")
+            smtp_port = int(acc.get("smtp_port") or 587)
 
-            success = False
+            imap_ok = False
+            smtp_ok = False
             transient_net_err = False
             client = None
+            smtp_client = None
             try:
-                client = imaplib.IMAP4_SSL(host, 993, timeout=6)
+                client = imaplib.IMAP4_SSL(imap_host, 993, timeout=6)
                 client.login(user, pwd)
-                success = True
+                imap_ok = True
+                if smtp_port == 465:
+                    smtp_client = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=6)
+                else:
+                    smtp_client = smtplib.SMTP(smtp_host, smtp_port, timeout=6)
+                    smtp_client.starttls()
+                smtp_client.login(user, pwd)
+                smtp_ok = True
             except Exception as exc:
                 err_low = str(exc).lower()
                 transient_net_err = isinstance(exc, (OSError, TimeoutError)) and not any(
-                    tok in err_low for tok in ("authenticationfailed", "invalid credentials", "application-specific", "535")
+                    tok in err_low for tok in ("authenticationfailed", "invalid credentials", "application-specific", "535", "534", "web login required")
                 ) and any(
                     tok in err_low for tok in ("11001", "getaddrinfo", "10051", "10054", "10060", "10061", "timed out", "timeout", "unreachable", "reset")
                 )
-                success = False
             finally:
                 if client:
                     try:
@@ -452,6 +475,16 @@ class AccountPoolManager:
                             client.close()
                         except Exception:
                             pass
+                if smtp_client:
+                    try:
+                        smtp_client.quit()
+                    except Exception:
+                        try:
+                            smtp_client.close()
+                        except Exception:
+                            pass
+
+            success = imap_ok and smtp_ok
 
             conn = get_connection()
             try:

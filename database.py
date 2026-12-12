@@ -517,9 +517,10 @@ def save_lead(campaign_id: int, lead_data: dict) -> int:
                 existing_id = row["id"]
 
         if existing_id is None and website_host:
+            host_root = ".".join(website_host.split(".")[-2:]) if "." in website_host else website_host
             cursor.execute(
-                "SELECT id, website FROM leads WHERE campaign_id = ? AND website IS NOT NULL AND website != ''",
-                (campaign_id,),
+                "SELECT id, website FROM leads WHERE campaign_id = ? AND website IS NOT NULL AND website != '' AND LOWER(website) LIKE ?",
+                (campaign_id, f"%{host_root}%"),
             )
             for cand in cursor.fetchall():
                 if _normalize_website_host(cand["website"]) == website_host:

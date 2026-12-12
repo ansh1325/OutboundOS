@@ -730,6 +730,117 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         ])
         self.assertEqual(sanitize_website_url("https://example.com/?utm_source=google&fbclid=xyz"), "https://example.com/")
 
+    def test_hunter_drops_smtp_rejected_and_blocks_directory_or_placeholder_emails(self):
+        """Verify SMTP 550 rejections drop even on-site emails and high-risk roles/directories are filtered."""
+        from core.hunter_engine import score_email_confidence, search_domain
+        from core.lead_replenisher import is_blocked_candidate_url, is_clean_lead_email, _is_relevant_trade_site
+
+        self.assertFalse(is_clean_lead_email("yourname@apexrestoration.com", website_domain="apexrestoration.com"))
+        self.assertFalse(is_clean_lead_email("assets@apexrestoration.woff2", website_domain="apexrestoration.com"))
+        self.assertFalse(is_clean_lead_email("owner@jobber.com", website_domain="apexrestoration.com"))
+        self.assertTrue(is_clean_lead_email("office@apexrestoration.com", website_domain="apexrestoration.com"))
+
+        self.assertTrue(is_blocked_candidate_url("https://plumbinginformationsite.com/ga/athens-plumbing/"))
+        self.assertTrue(is_blocked_candidate_url("https://www.instagram.com/someplumber/"))
+        self.assertTrue(is_blocked_candidate_url("https://www.firstonsite.com/locations/"))
+        self.assertFalse(_is_relevant_trade_site("Top 10 Best Plumbers in Dallas - Find local contractors and get free quotes from directory listings.", domain="bestplumbers.example"))
+
+        dns_ok = {"domain": "apexrestoration.com", "mx_valid": True, "mx_host": "aspmx.l.google.com", "provider": "Google Workspace", "has_spf": True, "has_dmarc": True, "self_hosted_mx": False, "forwarding_mx": False}
+        dns_basic = {"domain": "customshop.com", "mx_valid": True, "mx_host": "mail.customshop.com", "provider": "Custom SMTP", "has_spf": True, "has_dmarc": False, "self_hosted_mx": True, "forwarding_mx": False}
+        _, st_unprobed, _ = score_email_confidence("john@apexrestoration.com", dns_ok, on_site=True, smtp_state="unprobed")
+        self.assertEqual(st_unprobed, "likely_valid")  # Never 'verified' without SMTP RCPT
+        conf_contact, st_contact, _ = score_email_confidence("contact@customshop.com", dns_basic, on_site=True, smtp_state="unprobed")
+        self.assertEqual(st_contact, "risky_unverified")
+        self.assertLessEqual(conf_contact, 55)
+
+        fake_html = "<html><body>Contact us at dead@apexrestoration.com or mike@apexrestoration.com for 24/7 water damage restoration.</body></html>"
+
+        class _Resp:
+            status_code = 200
+            text = fake_html
+
+        class _FakeClient:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): pass
+            async def get(self, *a, **kw): return _Resp()
+
+        with patch("core.hunter_engine.httpx.AsyncClient", return_value=_FakeClient()), \
+             patch("core.hunter_engine.inspect_domain_dns", return_value=dns_ok), \
+             patch("core.hunter_engine._probe_smtp_candidates", return_value={
+                 "verified_email": "mike@apexrestoration.com",
+                 "verified_emails": ["mike@apexrestoration.com"],
+                 "rejected_emails": ["dead@apexrestoration.com"],
+                 "is_catch_all": False,
+             }):
+            res = asyncio.run(search_domain("https://apexrestoration.com"))
+        found_emails = [e["email"] for e in res["emails"]]
+        self.assertIn("mike@apexrestoration.com", found_emails)
+        self.assertNotIn("dead@apexrestoration.com", found_emails)
+
+    def test_imap_dsn_timeout_classified_dead_and_preflight_not_inflating_bounce_rate(self):
+        """Verify exhausted IMAP DSN connection errors map to domain_dead and pre-flight stops mark filtered_invalid."""
+        from core.delivery_recovery import classify_delivery_failure, handle_delivery_failure
+
+        dsn = "The recipient server did not accept our requests to connect. The connection attempt timed out."
+        self.assertEqual(classify_delivery_failure(dsn, via_imap=False)["category"], "transient_network")
+        self.assertEqual(classify_delivery_failure(dsn, via_imap=True)["category"], "domain_dead")
+
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Restoration', 'Offer', 'ICP', 'active')")
+        cid = cur.lastrowid
+        cur.execute("INSERT INTO leads (campaign_id, company_name, email, status) VALUES (?, 'Dead MX Co', 'o@deadmx.invalid', 'ready_for_outreach')", (cid,))
+        lid = cur.lastrowid
+        cur.execute("INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status) VALUES (?, 'email', 's', 'b', 1, 'drafted')", (lid,))
+        oid = cur.lastrowid
+        conn.commit()
+        conn.close()
+
+        out = handle_delivery_failure(lid, oid, None, 1, "o@deadmx.invalid", "Pre-flight MX verification failed (dns_nxdomain).", is_preflight=True)
+        self.assertEqual(out["lead_status"], "filtered_invalid")
+        conn = get_connection()
+        l_row = conn.execute("SELECT status FROM leads WHERE id = ?", (lid,)).fetchone()
+        o_row = conn.execute("SELECT status FROM outreach WHERE id = ?", (oid,)).fetchone()
+        conn.close()
+        self.assertEqual(l_row["status"], "filtered_invalid")
+        self.assertEqual(o_row["status"], "cancelled")
+
+    def test_reply_courtesy_and_timezone_boundaries(self):
+        """Verify positive short follow-up replies aren't killed as declines and timezone/industry boundaries are clean."""
+        from core.reply_agent import reply_agent
+        from core.timezone_helper import detect_industry_hint, resolve_prospect_timezone
+
+        self.assertEqual(detect_industry_hint("Barber Plumbing & Supply"), "plumbing")
+        self.assertIsNone(detect_industry_hint("Barber Supply Co"))
+        self.assertEqual(detect_industry_hint("Family Restaurant Group"), "restaurant")
+        self.assertEqual(resolve_prospect_timezone("Honolulu, HI"), "Pacific/Honolulu")
+        self.assertEqual(resolve_prospect_timezone("Austin TX"), "America/Chicago")
+
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Restoration', 'Offer', 'ICP', 'active')")
+        cid = cur.lastrowid
+        cur.execute("INSERT INTO email_accounts (email, smtp_user, smtp_password, status) VALUES ('s@gmail.com', 's@gmail.com', 'd', 'active')")
+        acc_id = cur.lastrowid
+        cur.execute("INSERT INTO leads (campaign_id, company_name, email, status, assigned_account_id) VALUES (?, 'Quick Dry', 'owner@quickdry.example', 'replied', ?)", (cid, acc_id))
+        lid = cur.lastrowid
+        cur.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at, reply_snippet) VALUES (?, ?, 'email', 'Re: hi', 'Here is a walkthrough for a local shop.', 99, 'replied', datetime('now'), 'Yes send it')", (lid, acc_id))
+        conn.commit()
+        conn.close()
+
+        fake_llm_res = {
+            "intent": "MEETING_READY",
+            "is_hot_lead": True,
+            "chosen_actions": ["NONE"],
+            "recommended_response": "Sounds great, Tuesday at 10am works cleanly on our end.\n\n- Ansh",
+            "reasoning": "Prospect agreed to meet Tuesday morning.",
+        }
+        with patch("core.reply_agent.llm.generate_json", return_value=fake_llm_res), \
+             patch("core.feedback_loop.second_brain.get_second_brain_heuristics", return_value=""):
+            res = asyncio.run(reply_agent.analyze_and_respond(lid, "Sounds good, Tuesday morning works", dry_run=True))
+        self.assertEqual(res["intent"], "MEETING_READY")
+        self.assertTrue(res["is_hot_lead"])
+
 
 if __name__ == "__main__":
     unittest.main()

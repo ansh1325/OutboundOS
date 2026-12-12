@@ -55,14 +55,14 @@ def extract_dsn_diagnostic(raw_text: str, fallback: str = "Mailer-daemon deliver
     return re.sub(r"\s+", " ", first_nonempty)[:220]
 
 
-def classify_delivery_failure(error_or_dsn_text: str) -> Dict[str, Any]:
+def classify_delivery_failure(error_or_dsn_text: str, via_imap: bool = False) -> Dict[str, Any]:
     """
     Separates delivery failures into five actionable categories so sender blocks and
     temporary deferrals never permanently suppress valid prospect emails:
       - soft_bounce_temp: 552 OverQuota / mailbox full / 4xx temporary deferral
-      - transient_network: DNS/socket timeout (getaddrinfo, 11001, connection timed out)
-      - domain_dead: NXDOMAIN / Host not found / Null MX
-      - recipient_hard_bounce: 550 5.1.1 user unknown / invalid recipient on live domain
+      - transient_network: local DNS/socket timeout (never returned IMAP mailer-daemon DSNs)
+      - domain_dead: NXDOMAIN / Host not found / Null MX / unreachable recipient domain
+      - recipient_hard_bounce: 550 5.1.1 user unknown / 5.2.1 disabled / 5.4.1 denied
       - sender_blocked: Google 69585 / 550 5.7.1 / 554 / spam or sender policy rejection
     """
     low = (error_or_dsn_text or "").lower()
@@ -86,8 +86,18 @@ def classify_delivery_failure(error_or_dsn_text: str) -> Dict[str, Any]:
             "should_rescue_alt_email": False,
         }
 
-    # 1. Transient local network / DNS hiccups
-    if any(
+    # Explicit temporary delay notices inside returned IMAP DSNs
+    if via_imap and any(tok in low for tok in ("action: delayed", "delivery incomplete", "will keep trying")):
+        return {
+            "category": "soft_bounce_temp",
+            "reason": "temp_deferred_4xx",
+            "retry_hours": 24,
+            "is_mailbox_full": False,
+            "should_rescue_alt_email": False,
+        }
+
+    # 1. Transient local network / DNS hiccups (ONLY when raised locally, NOT exhausted IMAP DSNs)
+    if (not via_imap) and any(
         tok in low
         for tok in (
             "getaddrinfo",
@@ -114,7 +124,7 @@ def classify_delivery_failure(error_or_dsn_text: str) -> Dict[str, Any]:
             "should_rescue_alt_email": False,
         }
 
-    # 2. Dead domain / non-existent DNS / Null MX
+    # 2. Dead domain / non-existent DNS / Null MX / exhausted unreachable MX DSN
     if any(
         tok in low
         for tok in (
@@ -131,7 +141,7 @@ def classify_delivery_failure(error_or_dsn_text: str) -> Dict[str, Any]:
             "dns_nxdomain",
             "dns_noanswer",
         )
-    ):
+    ) or (via_imap and any(tok in low for tok in ("did not accept our requests to connect", "connection refused", "timed out"))):
         return {
             "category": "domain_dead",
             "reason": "domain_dead_mx",
@@ -140,7 +150,7 @@ def classify_delivery_failure(error_or_dsn_text: str) -> Dict[str, Any]:
             "should_rescue_alt_email": False,
         }
 
-    # 3. Soft bounces: full recipient mailbox OR 4xx temporary deferral
+    # 3. Soft bounces: full recipient mailbox OR explicit 4xx temporary deferral
     is_mailbox_full = any(
         tok in low
         for tok in (
@@ -166,17 +176,22 @@ def classify_delivery_failure(error_or_dsn_text: str) -> Dict[str, Any]:
             "should_rescue_alt_email": True,
         }
 
-    is_temp_4xx = bool(
-        re.search(r"\b(?:421|450|451|452|4\.2\.\d+|4\.4\.\d+|4\.7\.\d+)\b", low)
-    ) or any(
-        tok in low
-        for tok in (
-            "unable to verify user",
-            "temporarily deferred",
-            "try again later",
-            "greylist",
-            "delivery incomplete",
-            "temp fail",
+    # Check hard 5xx recipient markers first so stray digits in queue headers never downgrade a 550 bounce
+    has_explicit_5xx_hard = any(
+        tok in low for tok in ("5.1.1", "5.1.0", "5.1.10", "5.2.1", "5.4.1", "550 ", "550-", "551 ", "553 ", "554 ")
+    )
+    is_temp_4xx = (not has_explicit_5xx_hard) and (
+        bool(re.search(r"(?:^|\s|;|smtp;\s*)(?:421|450|451|452|4\.[247]\.\d+)(?:\s|$|;)", low))
+        or any(
+            tok in low
+            for tok in (
+                "unable to verify user",
+                "temporarily deferred",
+                "try again later",
+                "greylist",
+                "delivery incomplete",
+                "temp fail",
+            )
         )
     )
     if is_temp_4xx:
@@ -196,6 +211,8 @@ def classify_delivery_failure(error_or_dsn_text: str) -> Dict[str, Any]:
             "5.1.1",
             "5.1.0",
             "5.1.10",
+            "5.2.1",
+            "5.4.1",
             "user unknown",
             "no such user",
             "does not exist",
@@ -204,11 +221,14 @@ def classify_delivery_failure(error_or_dsn_text: str) -> Dict[str, Any]:
             "recipient address rejected",
             "mailbox not found",
             "mailbox unavailable",
+            "mailbox disabled",
             "bad destination",
             "no mailbox here",
             "account disabled",
             "no such recipient",
             "address could not be found",
+            "relaying denied",
+            "550 5.4.1 access denied",
             "smtp_rcpt_",
         )
     ):
@@ -339,7 +359,7 @@ def handle_delivery_failure(
     Unified delivery failure handler for both live SMTP errors and async IMAP DSNs.
     Returns dict with keys: category, reason, diag, suppressed, rerouted, account_id, lead_status.
     """
-    cls = classify_delivery_failure(raw_error)
+    cls = classify_delivery_failure(raw_error, via_imap=via_imap)
     category = cls["category"]
     diag = extract_dsn_diagnostic(raw_error, fallback=cls["reason"])
 
@@ -579,11 +599,11 @@ def handle_delivery_failure(
 
         if outreach_id:
             if is_preflight:
-                # Never blame a healthy inbox's bounce rate for pre-flight catches before SMTP send
+                # Never blame inbox bounce rate OR inflate reported bounce rate for pre-flight hygiene catches
                 cur.execute(
                     """
                     UPDATE outreach
-                    SET status = 'bounced',
+                    SET status = 'cancelled',
                         account_id = NULL,
                         error_message = ?
                     WHERE id = ?
@@ -603,7 +623,12 @@ def handle_delivery_failure(
                     (account_id, diag, outreach_id),
                 )
 
-        if category == "domain_dead":
+        if is_preflight:
+            cur.execute(
+                "UPDATE leads SET status = 'filtered_invalid', mx_valid = 0, rescue_attempted_at = NULL WHERE id = ?",
+                (lead_id,),
+            )
+        elif category == "domain_dead":
             cur.execute(
                 "UPDATE leads SET status = 'bounced', mx_valid = 0, rescue_attempted_at = CURRENT_TIMESTAMP WHERE id = ?",
                 (lead_id,),
@@ -621,7 +646,7 @@ def handle_delivery_failure(
             "suppressed": True,
             "rerouted": False,
             "account_id": None if is_preflight else account_id,
-            "lead_status": "bounced",
+            "lead_status": "filtered_invalid" if is_preflight else "bounced",
         }
     finally:
         if close_conn:
@@ -682,15 +707,16 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
         ]
         if not rows:
             return {"checked": 0, "rescued": 0, "skipped_dead_mx": 0}
-        ids = [r["id"] for r in rows]
-        placeholders = ",".join("?" for _ in ids)
-        cur.execute(
-            f"UPDATE leads SET rescue_attempted_at = CURRENT_TIMESTAMP WHERE id IN ({placeholders})",
-            ids,
-        )
-        conn.commit()
     finally:
         conn.close()
+
+    def _mark_rescue_attempted(lid: int):
+        c_m = get_connection()
+        try:
+            c_m.execute("UPDATE leads SET rescue_attempted_at = CURRENT_TIMESTAMP WHERE id = ?", (lid,))
+            c_m.commit()
+        finally:
+            c_m.close()
 
     checked = 0
     rescued = 0
@@ -703,11 +729,15 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
         site = (lead.get("website") or "").strip()
         site_dom = _domain_from_url_or_email(site)
         if not site_dom or "." not in site_dom:
+            _mark_rescue_attempted(lead["id"])
             continue
 
         mx_chk = await loop.run_in_executor(None, verify_mx_detailed, f"probe@{site_dom}")
+        if mx_chk.get("state") == "transient":
+            continue
         if mx_chk.get("state") == "invalid":
             skipped_dead_mx += 1
+            _mark_rescue_attempted(lead["id"])
             continue
 
         try:
@@ -720,6 +750,7 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
 
         if not hunter_res.get("mx_valid"):
             skipped_dead_mx += 1
+            _mark_rescue_attempted(lead["id"])
             continue
 
         chosen = None
@@ -742,6 +773,7 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
                 break
 
         if not chosen:
+            _mark_rescue_attempted(lead["id"])
             continue
 
         new_email = chosen["email"].strip().lower()
