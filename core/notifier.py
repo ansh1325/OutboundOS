@@ -136,8 +136,8 @@ class RemoteNotifier:
         replied = int(summary.get("total_replied", 0) or 0)
         meetings = int(summary.get("meeting_booked", 0) or 0)
         won_deals = int(summary.get("won_deals", 0) or 0)
+        active_handoffs = int(summary.get("active_handoffs", 0) or 0)
         rep_pct = round((replied / total_contacted) * 100.0, 2) if total_contacted else 0.0
-        demo_pct = round((meetings / replied) * 100.0, 1) if replied else 0.0
         warmups_today = int(summary.get("warmups_today", 0) or 0)
         discovered_ready = int(summary.get("discovered_ready", 0) or 0)
         active_accounts = int(summary.get("active_accounts", 0) or 0)
@@ -145,46 +145,47 @@ class RemoteNotifier:
         degraded = summary.get("degraded_accounts") or []
 
         lines = [
-            f"<b>⏱️ GTM Agent — {window_h}-Hour Autonomous Check-In</b>",
+            f"<b>⏱️ GTM Agent — {window_h}-Hour Check-In</b>",
             "",
             f"<b>Work Done (Last {window_h} Hours):</b>",
-            f"• <b>Emails Sent ({window_h}h):</b> {sent_win} total ({new_win} new leads + {fu_win} follow-ups)",
+            f"• <b>Cold Emails Sent ({window_h}h):</b> {sent_win} ({new_win} new + {fu_win} follow-ups)",
             f"• <b>Autonomous Replies Sent:</b> {replies_win}",
-            f"• <b>New Leads Scraped &amp; Verified:</b> +{leads_win}",
+            f"• <b>New Leads Added:</b> +{leads_win}",
             f"• <b>P2P Warmup Emails:</b> {warmups_win}",
-            f"• <b>Bounces Caught &amp; Cleaned:</b> {bounces_win}",
+            f"• <b>Bounces Caught:</b> {bounces_win}",
         ]
         if rerouted_win or rescued_win:
             lines.append(
-                f"• <b>Delivery Recovery ({window_h}h):</b> {rerouted_win} blocked/deferred re-routed | {rescued_win} alt emails rescued"
+                f"• <b>Delivery Recovery ({window_h}h):</b> {rerouted_win} re-routed | {rescued_win} alt emails rescued"
             )
         lines.extend([
             "",
-            "<b>Today's Pipeline &amp; Totals:</b>",
-            f"• <b>Emails Sent Today (PT):</b> {sent_today}" + (f" / {total_cap} cap" if total_cap else "") + f" ({new_today} new leads + {fu_today} follow-ups)",
-            f"• <b>Lifetime Follow-ups Sent:</b> {followups_sent}",
+            "<b>Today's Pipeline &amp; Verified Totals:</b>",
+            f"• <b>Cold Sent Today (PT):</b> {sent_today}" + (f" / {total_cap} cap" if total_cap else "") + f" ({new_today} new + {fu_today} follow-ups)",
+            f"• <b>Lifetime Cold Follow-Ups Sent:</b> {followups_sent}",
             f"• <b>Total Contacted Leads:</b> {total_contacted}",
             f"• <b>Ready Lead Buffer:</b> {discovered_ready}",
-            f"• <b>Genuine Replies:</b> {replied} ({rep_pct}% vs 5% YC goal) | <b>Meetings Ready:</b> {meetings} ({demo_pct}% vs 50% YC goal) | <b>Won:</b> {won_deals} (Goal: 2+ = $1k+/mo)",
-            f"• <b>Warmups Today:</b> {warmups_today} | <b>Active Inboxes:</b> {active_accounts}" + (f" | <b>Auto-Retrying Inboxes:</b> {auth_retrying}" if auth_retrying else ""),
+            f"• <b>Engaged Replies:</b> {replied} ({rep_pct}%) | <b>Human Conversations:</b> {active_handoffs} | <b>Calendly Booked:</b> {meetings} | <b>Won:</b> {won_deals}",
+            f"• <b>Warmups Today:</b> {warmups_today} | <b>Active Inboxes:</b> {active_accounts}" + (f" | <b>Paused (Auth Needed):</b> {auth_retrying}" if auth_retrying else ""),
         ])
 
         hot_leads = summary.get("hot_pipeline_leads") or []
         if hot_leads:
             lines.append("")
-            lines.append("<b>🔥 Meetings Ready &amp; Active Warm Leads:</b>")
+            lines.append("<b>💬 Active Warm &amp; Human Conversations:</b>")
             for hl in hot_leads[:6]:
                 co = _html.escape(str(hl.get("company_name") or "Lead"))
-                st_lbl = _html.escape(str(hl.get("status") or ""))
+                st_raw = str(hl.get("status") or "")
+                st_lbl = _html.escape("calendly_booked" if hl.get("calendly_confirmed") else st_raw)
                 loc = _html.escape(str(hl.get("location") or ""))
-                em = _html.escape(str(hl.get("email") or ""))
+                em = _html.escape(str(hl.get("reply_sender_email") or hl.get("email") or ""))
                 web = _html.escape(str(hl.get("website") or ""))
                 inb = _html.escape(str(hl.get("assigned_inbox") or ""))
                 raw_ph = str(hl.get("phone") or "").strip()
                 digits_only = "".join(ch for ch in raw_ph if ch.isdigit())
                 # Filter out legacy scraped Unix timestamps (e.g. 1795898435)
                 valid_ph = raw_ph if (raw_ph and not digits_only.startswith(("16", "17", "18")) and any(sep in raw_ph for sep in ("-", "(", "+", " "))) else ""
-                snip_raw = str(hl.get("latest_reply") or "").splitlines()[0][:110] if hl.get("latest_reply") else ""
+                snip_raw = self._clean_reply_preview(str(hl.get("latest_reply") or ""), limit=125)
                 detail_bits = [f"<code>{em}</code>"]
                 if valid_ph:
                     detail_bits.append(_html.escape(valid_ph))
@@ -230,6 +231,27 @@ class RemoteNotifier:
             lines.append("✅ Agent alive 24/7 — inbox reply listener active every 2.5 min.")
 
         return await self.send_telegram_alert("\n".join(lines))
+
+    @staticmethod
+    def _clean_reply_preview(raw_reply: str, limit: int = 125) -> str:
+        """Extracts meaningful body lines rather than stopping on 'Hi Ansh,' greetings or quoted email headers."""
+        import re as _re
+        if not raw_reply:
+            return ""
+        meaningful: List[str] = []
+        for ln in str(raw_reply).splitlines():
+            s = ln.strip()
+            if not s or s.startswith(">"):
+                continue
+            if _re.match(r"^on\s+.+\s+wrote\s*:$", s, _re.IGNORECASE) or s.lower().startswith("from:"):
+                break
+            if _re.match(r"^(hi|hey|hello|dear)\b[^.?!]{0,30},?\s*$", s, _re.IGNORECASE):
+                continue
+            meaningful.append(s)
+        joined = _re.sub(r"\s+", " ", " ".join(meaningful)).strip()
+        if not joined:
+            joined = _re.sub(r"\s+", " ", str(raw_reply)).strip()
+        return joined[:limit] + ("..." if len(joined) > limit else "")
 
     def build_warmup_report_summary(self, window_hours: int = 24) -> dict:
         """
@@ -494,29 +516,49 @@ class RemoteNotifier:
             warmups_today = cur.fetchone()["cnt"]
 
             cur.execute(
-                "SELECT COUNT(*) as cnt FROM leads WHERE status IN ('contacted', 'replied', 'meeting_booked', 'hot_deal_in_progress')"
+                """
+                SELECT COUNT(DISTINCT o.lead_id) as cnt FROM outreach o
+                WHERE o.status IN ('sent', 'replied') AND COALESCE(o.is_warmup, 0) = 0
+                  AND o.sequence_step BETWEEN 1 AND 5
+                """
             )
-            total_contacted = cur.fetchone()["cnt"]
+            total_contacted = int((cur.fetchone()["cnt"] or 0))
 
             cur.execute(
-                "SELECT COUNT(*) as cnt FROM leads WHERE status IN ('replied', 'meeting_booked', 'hot_deal_in_progress')"
+                "SELECT COUNT(*) as cnt FROM leads WHERE status IN ('replied', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won')"
             )
-            total_replied = cur.fetchone()["cnt"]
+            total_replied = int((cur.fetchone()["cnt"] or 0))
 
-            cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE status = 'meeting_booked'")
-            meeting_booked = cur.fetchone()["cnt"]
+            cur.execute(
+                """
+                SELECT COUNT(DISTINCT l.id) as cnt FROM leads l
+                WHERE l.status IN ('meeting_booked', 'call_booked')
+                  AND (
+                      EXISTS (SELECT 1 FROM outreach o WHERE o.lead_id = l.id AND COALESCE(o.action_taken, '') = 'CALENDLY_BOOKED')
+                      OR EXISTS (SELECT 1 FROM processed_inbox_messages pm WHERE pm.detected_intent = 'CALENDLY_BOOKED' AND LOWER(TRIM(pm.sender_email)) = LOWER(TRIM(l.email)))
+                  )
+                """
+            )
+            meeting_booked = int((cur.fetchone()["cnt"] or 0))
+
+            cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE COALESCE(human_handoff, 0) = 1 AND status NOT IN ('won', 'unsubscribed', 'bounced', 'not_interested')")
+            active_handoffs = int((cur.fetchone()["cnt"] or 0))
 
             cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE status = 'won'")
-            won_deals = cur.fetchone()["cnt"]
+            won_deals = int((cur.fetchone()["cnt"] or 0))
 
             cur.execute(
                 """
-                SELECT COUNT(*) as cnt FROM leads l
+                SELECT COUNT(DISTINCT l.id) as cnt FROM leads l
                 JOIN campaigns c ON l.campaign_id = c.id
-                WHERE l.status = 'discovered' AND c.status = 'active'
+                JOIN outreach o ON l.id = o.lead_id
+                WHERE l.status IN ('discovered', 'ready_for_outreach', 'audited')
+                  AND o.sequence_step = 1 AND o.status = 'drafted'
+                  AND c.status = 'active'
+                  AND COALESCE(l.email, '') != ''
                 """
             )
-            discovered_ready = cur.fetchone()["cnt"]
+            discovered_ready = int((cur.fetchone()["cnt"] or 0))
 
             cur.execute("SELECT COUNT(*) as cnt FROM email_accounts WHERE status = 'active'")
             active_accounts = cur.fetchone()["cnt"]
@@ -579,7 +621,23 @@ class RemoteNotifier:
             cur.execute(
                 """
                 SELECT l.id, l.company_name, l.email, l.phone, l.website, l.location, l.status,
-                       l.decision_maker, ea.email AS assigned_inbox,
+                       l.decision_maker, COALESCE(l.human_handoff, 0) as human_handoff, ea.email AS assigned_inbox,
+                       (
+                           SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END
+                           FROM outreach oc WHERE oc.lead_id = l.id AND COALESCE(oc.action_taken, '') = 'CALENDLY_BOOKED'
+                       ) AS calendly_confirmed,
+                       (
+                           SELECT pm.sender_email FROM processed_inbox_messages pm
+                           WHERE pm.account_id = l.assigned_account_id
+                             AND COALESCE(pm.detected_intent, '') NOT IN ('HUMAN_GMAIL_SENT', 'WARMUP_PEER', 'BOUNCE', 'DEFERRED')
+                             AND LOWER(TRIM(pm.sender_email)) != LOWER(TRIM(COALESCE(ea.email, '')))
+                             AND EXISTS (
+                                 SELECT 1 FROM outreach o3 WHERE o3.lead_id = l.id
+                                   AND LOWER(TRIM(REPLACE(REPLACE(COALESCE(o3.subject,''),'Re: ',''),'re: ',''))) =
+                                       LOWER(TRIM(REPLACE(REPLACE(COALESCE(pm.subject,''),'Re: ',''),'re: ','')))
+                             )
+                           ORDER BY pm.id DESC LIMIT 1
+                       ) AS reply_sender_email,
                        (
                            SELECT o.reply_snippet FROM outreach o
                            WHERE o.lead_id = l.id AND o.status = 'replied'
@@ -627,6 +685,7 @@ class RemoteNotifier:
                 "warmups_today": warmups_today,
                 "total_replied": total_replied,
                 "meeting_booked": meeting_booked,
+                "active_handoffs": active_handoffs,
                 "won_deals": won_deals,
                 "discovered_ready": discovered_ready,
                 "active_accounts": active_accounts,
@@ -1019,9 +1078,12 @@ class RemoteNotifier:
         summary = account_pool.get_pool_summary()
         conn = get_connection()
         cur = conn.cursor()
-        cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE status IN ('contacted', 'replied', 'meeting_booked')")
+        cur.execute("""
+            SELECT COUNT(DISTINCT lead_id) as cnt FROM outreach
+            WHERE status IN ('sent', 'replied') AND COALESCE(is_warmup, 0) = 0 AND sequence_step BETWEEN 1 AND 5
+        """)
         total_contacted = cur.fetchone()["cnt"]
-        cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE status IN ('discovered', 'ready_for_outreach')")
+        cur.execute("SELECT COUNT(*) as cnt FROM leads WHERE status IN ('discovered', 'ready_for_outreach', 'audited')")
         ready_leads = cur.fetchone()["cnt"]
         conn.close()
 
@@ -1038,6 +1100,7 @@ class RemoteNotifier:
             "✅ <i>Background outreach, reply listener & peer warmup immediately resumed.</i>"
         ]
         return await self.send_telegram_alert("\n".join(lines))
+
 
 notifier = RemoteNotifier()
 

@@ -2,7 +2,7 @@ import asyncio
 import re
 from typing import List, Dict, Any
 from urllib.parse import urlparse
-from ddgs import DDGS
+from scrapers.lead_discovery import ddg_search_clean, is_poisoned_url
 
 AGGREGATOR_HOSTS = {
     "linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com",
@@ -37,28 +37,15 @@ async def hunt_hiring_intent_leads(
         if len(discovered) >= limit:
             break
         try:
-            def _run(query=q):
-                for backend_name in ("yahoo", "bing"):
-                    try:
-                        with DDGS(timeout=5) as ddg:
-                            raw = list(ddg.text(query, backend=backend_name, max_results=15))
-                            res = [
-                                r for r in raw
-                                if "bing.com/aclick" not in (r.get("href") or "").lower()
-                                and "googleadservices.com" not in (r.get("href") or "").lower()
-                            ]
-                            if res:
-                                return res
-                    except Exception:
-                        continue
-                return []
-
-            rows = await asyncio.wait_for(loop.run_in_executor(None, _run), timeout=14.0)
+            rows = await asyncio.wait_for(
+                loop.run_in_executor(None, ddg_search_clean, q, ("yahoo", "bing"), 15, 5),
+                timeout=14.0,
+            )
             for item in rows:
                 href = (item.get("href") or "").strip()
                 title = (item.get("title") or "").strip()
                 snippet = (item.get("body") or "").strip()
-                if not href or not title:
+                if not href or not title or is_poisoned_url(href):
                     continue
 
                 parsed = urlparse(href)

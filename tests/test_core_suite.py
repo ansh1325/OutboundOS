@@ -653,6 +653,83 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             self.assertFalse(hold_p)
         _LEARNED_WINDOWS_CACHE.clear()
 
+    def test_daily_digest_accuracy_no_fake_booked_meetings_or_truncated_greeting(self):
+        """Verify meeting_booked strictly tracks CALENDLY_BOOKED and reply previews skip bare greetings."""
+        from core.notifier import notifier, RemoteNotifier
+
+        # Bare greeting followed by substantive ask must strip the greeting line
+        snippet = RemoteNotifier._clean_reply_preview("Hi Ansh,\n\nCould you share your phone number so we can discuss?")
+        self.assertNotEqual(snippet.strip().lower(), "hi ansh,")
+        self.assertIn("share your phone number", snippet)
+
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Restoration', 'Missed Call', 'Water Damage', 'active')")
+        cid = cur.lastrowid
+        cur.execute("INSERT INTO email_accounts (email, smtp_user, smtp_password, status) VALUES ('s1@gmail.com', 's1@gmail.com', 'd', 'active')")
+        acc_id = cur.lastrowid
+        # 1 legacy falsely-tagged 'meeting_booked' lead (0 CALENDLY_BOOKED rows), 1 completed_no_reply, 1 audited ready
+        cur.execute("INSERT INTO leads (campaign_id, company_name, email, status, human_handoff, assigned_account_id) VALUES (?, 'Crawl Pros', 'ld@crawlpros.example', 'meeting_booked', 1, ?)", (cid, acc_id))
+        l1 = cur.lastrowid
+        cur.execute("INSERT INTO leads (campaign_id, company_name, email, status, assigned_account_id) VALUES (?, 'Old Lead', 'old@oldlead.example', 'completed_no_reply', ?)", (cid, acc_id))
+        l2 = cur.lastrowid
+        cur.execute("INSERT INTO leads (campaign_id, company_name, email, status, assigned_account_id) VALUES (?, 'Ready Audited', 'r@ready.example', 'audited', ?)", (cid, acc_id))
+        l3 = cur.lastrowid
+        cur.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, sent_at, reply_snippet) VALUES (?, ?, 'email', 'Re: question', 'b', 1, 'replied', 0, datetime('now'), ?)",
+            (l1, acc_id, "Hi Ansh,\n\nCould you share your phone number so our GM can connect?"),
+        )
+        cur.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup) VALUES (?, ?, 'email', 'draft s', 'draft b', 1, 'drafted', 0)", (l3, acc_id))
+        cur.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, sent_at) VALUES (?, ?, 'email', 's', 'b', 5, 'sent', 0, datetime('now'))", (l2, acc_id))
+        cur.execute("INSERT INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent, processed_at) VALUES (?, '<m1>', 'ld@crawlpros.example', 'Re: question', 'MEETING_READY', datetime('now'))", (acc_id,))
+        conn.commit()
+        conn.close()
+
+        summary = notifier.build_daily_digest_summary()
+        self.assertEqual(summary["total_contacted"], 2)
+        self.assertEqual(summary["discovered_ready"], 1)
+        self.assertEqual(summary["meeting_booked"], 0)
+        self.assertEqual(summary["active_handoffs"], 1)
+        self.assertTrue(summary["hot_pipeline_leads"])
+        rendered_preview = RemoteNotifier._clean_reply_preview(summary["hot_pipeline_leads"][0]["latest_reply"])
+        self.assertIn("share your phone number", rendered_preview)
+
+        sent_msgs = []
+        async def _fake_tg(txt):
+            sent_msgs.append(txt)
+            return True
+        with patch("core.notifier.notifier.send_telegram_alert", side_effect=_fake_tg):
+            asyncio.run(notifier.send_daily_digest(summary))
+        self.assertEqual(len(sent_msgs), 1)
+        self.assertIn("Calendly Booked:", sent_msgs[0])
+        self.assertIn("share your phone number", sent_msgs[0])
+        self.assertNotIn("YC goal", sent_msgs[0])
+
+    def test_search_poison_guard_and_url_cleanup(self):
+        """Verify degraded Wikipedia batches are rejected and UTM parameters are stripped cleanly."""
+        from scrapers.lead_discovery import filter_clean_serp_rows, is_poisoned_serp_batch, sanitize_website_url
+
+        wiki_batch = [
+            {"title": "Water - Wikipedia", "href": "https://en.wikipedia.org/wiki/Water", "body": ""},
+            {"title": "Water | Definition", "href": "https://www.britannica.com/science/water", "body": ""},
+            {"title": "WATER Definition", "href": "https://www.merriam-webster.com/dictionary/water", "body": ""},
+            {"title": "ATEX Restoration", "href": "https://austinwaterdamage.com/", "body": ""},
+        ]
+        self.assertTrue(is_poisoned_serp_batch(wiki_batch))
+
+        clean_batch = [
+            {"title": "ATEX Restoration", "href": "https://austinwaterdamage.com/?utm_source=gbp&utm_medium=maps", "body": ""},
+            {"title": "Total Restoration", "href": "https://trtexas.com/services/water?gclid=123&page=water", "body": ""},
+            {"title": "Water - Wikipedia", "href": "https://en.wikipedia.org/wiki/Water", "body": ""},
+        ]
+        self.assertFalse(is_poisoned_serp_batch(clean_batch))
+        filtered = filter_clean_serp_rows(clean_batch)
+        self.assertEqual([r["href"] for r in filtered], [
+            "https://austinwaterdamage.com/",
+            "https://trtexas.com/services/water?page=water",
+        ])
+        self.assertEqual(sanitize_website_url("https://example.com/?utm_source=google&fbclid=xyz"), "https://example.com/")
+
 
 if __name__ == "__main__":
     unittest.main()

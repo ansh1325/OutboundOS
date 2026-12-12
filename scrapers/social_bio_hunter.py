@@ -2,7 +2,7 @@ import asyncio
 import re
 from typing import List, Dict, Any
 from urllib.parse import urlparse
-from ddgs import DDGS
+from scrapers.lead_discovery import ddg_search_clean, is_poisoned_url
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
 URL_RE = re.compile(r"https?://[^\s)\"'>]+", re.IGNORECASE)
@@ -35,27 +35,16 @@ async def hunt_social_bio_leads(
         if len(leads) >= limit:
             break
         try:
-            def _run(query=q):
-                for backend_name in ("yahoo", "bing"):
-                    try:
-                        with DDGS(timeout=5) as ddg:
-                            raw = list(ddg.text(query, backend=backend_name, max_results=15))
-                            res = [
-                                r for r in raw
-                                if "bing.com/aclick" not in (r.get("href") or "").lower()
-                                and "googleadservices.com" not in (r.get("href") or "").lower()
-                            ]
-                            if res:
-                                return res
-                    except Exception:
-                        continue
-                return []
-
-            rows = await loop.run_in_executor(None, _run)
+            rows = await asyncio.wait_for(
+                loop.run_in_executor(None, ddg_search_clean, q, ("yahoo", "bing"), 15, 5),
+                timeout=14.0,
+            )
             for item in rows:
                 href = (item.get("href") or "").strip()
                 title = (item.get("title") or "").strip()
                 snippet = (item.get("body") or "").strip()
+                if is_poisoned_url(href):
+                    continue
                 combined = f"{title} {snippet}"
 
                 emails = [e.lower().rstrip(".,;:!?") for e in EMAIL_RE.findall(combined)]

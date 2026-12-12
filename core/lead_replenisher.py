@@ -152,6 +152,21 @@ BLOCKED_EMAIL_DOMAINS = {
     'a8c.in', 'a8c.com', 'automattic.com', 'mailinator.com', 'tempmail.com',
 }
 
+from scrapers.lead_discovery import (
+    POISON_SERP_HOSTS,
+    filter_clean_serp_rows as _filter_clean_serp_rows,
+    is_poisoned_serp_batch as _is_poisoned_serp_batch,
+    is_poisoned_url as _is_poisoned_host,
+    sanitize_website_url as _sanitize_website_url,
+)
+
+FRANCHISE_SKIP_TERMS = (
+    "servpro", "puroclean", "paul davis", "servicemaster", "roto-rooter",
+    "911 restoration", "belfor", "1-800-water", "rainbow international",
+    "drymedic", "steamatic", "alacrity", "restoration 1",
+)
+
+
 def _root_domain(host: str) -> str:
     h = (host or "").lower().strip().removeprefix("www.")
     parts = [p for p in h.split(".") if p]
@@ -159,31 +174,17 @@ def _root_domain(host: str) -> str:
         return ".".join(parts[-2:])
     return h
 
-def _ddg_search(query: str, max_results: int = 30) -> List[Dict[str, Any]]:
-    """Queries Yahoo (via DDGS then direct Yahoo HTML /RU= extractor), strictly filtering ad/relative redirects."""
-    from urllib.parse import quote_plus, unquote_plus
 
-    def _clean_rows(raw_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
-        seen_urls = set()
-        for r in raw_rows or []:
-            href = (r.get("href") or "").strip()
-            hl = href.lower()
-            if not hl.startswith(("http://", "https://")):
-                continue
-            if any(bad in hl for bad in ("bing.com/aclick", "googleadservices.com", "r.search.yahoo.com", "yahoo.com/preferences")):
-                continue
-            if href in seen_urls:
-                continue
-            seen_urls.add(href)
-            out.append(r)
-        return out
+def _ddg_search(query: str, max_results: int = 30) -> List[Dict[str, Any]]:
+    """Queries Yahoo (via DDGS then direct Yahoo HTML /RU= extractor), strictly filtering ad/relative and poisoned Wiki results."""
+    from urllib.parse import quote_plus, unquote_plus
 
     collected: List[Dict[str, Any]] = []
     try:
         with DDGS(timeout=7) as ddg:
             raw = list(ddg.text(query, backend="yahoo", max_results=max_results))
-            collected = _clean_rows(raw)
+            if not _is_poisoned_serp_batch(raw):
+                collected = _filter_clean_serp_rows(raw)
     except Exception:
         collected = []
 
@@ -194,9 +195,10 @@ def _ddg_search(query: str, max_results: int = 30) -> List[Dict[str, Any]]:
     try:
         import ddgs.http_client as _hc
         cl = _hc.HttpClient()
+        raw_direct: List[Dict[str, Any]] = []
         seen_direct = {x.get("href") for x in collected}
         for offset in (1, 11):
-            if len(collected) >= max_results:
+            if len(collected) + len(raw_direct) >= max_results:
                 break
             url = f"https://search.yahoo.com/search?p={quote_plus(query)}&b={offset}"
             resp = cl.get(url)
@@ -211,6 +213,7 @@ def _ddg_search(query: str, max_results: int = 30) -> List[Dict[str, Any]]:
                 href = (a.get("href") or "").strip()
                 if "/RU=" in href:
                     href = unquote_plus(href.split("/RU=", 1)[1].split("/RK=", 1)[0].split("/RS=", 1)[0])
+                href = _sanitize_website_url(href)
                 hl = href.lower()
                 if not hl.startswith(("http://", "https://")):
                     continue
@@ -221,19 +224,292 @@ def _ddg_search(query: str, max_results: int = 30) -> List[Dict[str, Any]]:
                 seen_direct.add(href)
                 span_title = blk.select_one("div.compTitle h3 a span, h3.title a")
                 title_txt = (span_title or a).get_text(" ", strip=True)
-                # Strip leading domain/url breadcrumb if Yahoo nested it inside <a>
                 if " http" in title_txt:
                     title_txt = title_txt.split(" http", 1)[1].split(" ", 1)[-1].strip() or title_txt
                 snip_el = blk.select_one("div.compText")
                 body_txt = snip_el.get_text(" ", strip=True) if snip_el else ""
-                collected.append({"title": title_txt, "href": href, "body": body_txt})
+                raw_direct.append({"title": title_txt, "href": href, "body": body_txt})
                 found_page += 1
             if found_page < 3:
                 break
+        if raw_direct and not _is_poisoned_serp_batch(raw_direct):
+            collected.extend(_filter_clean_serp_rows(raw_direct))
     except Exception:
         pass
 
-    return collected[:max_results]
+    return [] if _is_poisoned_serp_batch(collected) else collected[:max_results]
+
+
+async def search_google_maps_contractors(
+    metro_queries: List[Dict[str, str]],
+    existing_domains: Optional[Set[str]] = None,
+    max_total: int = 24,
+    timeout_sec: float = 28.0,
+) -> List[Dict[str, Any]]:
+    """
+    Free headless Playwright Google Maps card extractor sharing ONE browser session.
+    Returns structured independent contractor candidates with verified websites and card metadata.
+    """
+    if not metro_queries:
+        return []
+    try:
+        from playwright.async_api import async_playwright
+    except Exception:
+        return []
+
+    from urllib.parse import quote_plus
+    import time as _time
+
+    blocked_doms = set(existing_domains or ())
+    seen_doms = set()
+    candidates: List[Dict[str, Any]] = []
+    deadline = _time.monotonic() + max(10.0, float(timeout_sec))
+
+    phone_re = re.compile(r'(\+?1?[-.\s]?\(?[0-9]{3}\)?[-.\s]?[0-9]{3}[-.\s]?[0-9]{4})')
+    rating_re = re.compile(r'\b([0-5]\.[0-9])\b')
+    reviews_re = re.compile(r'\(([0-9,]{1,5})\)')
+
+    browser = None
+    context = None
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(
+                headless=True,
+                args=["--disable-blink-features=AutomationControlled", "--no-sandbox"],
+            )
+            context = await browser.new_context(
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1280, "height": 800},
+                locale="en-US",
+            )
+            page = await context.new_page()
+
+            for item in metro_queries[:4]:
+                if len(candidates) >= max_total or _time.monotonic() >= deadline - 3.0:
+                    break
+                q = (item.get("query") or "").strip()
+                if not q:
+                    continue
+                city = (item.get("city") or "").strip()
+                state = (item.get("state") or "").strip()
+                full_loc = (item.get("full_loc") or f"{city}, {state}".strip(", ")).strip()
+
+                try:
+                    url = f"https://www.google.com/maps/search/{quote_plus(q)}?hl=en"
+                    await page.goto(url, wait_until="domcontentloaded", timeout=12000)
+                    await page.wait_for_timeout(1700)
+                    if "sorry/index" in (page.url or "").lower():
+                        print("[LeadReplenisher] Google Maps rate-limit notice; skipping remainder cleanly.")
+                        break
+
+                    feed = await page.query_selector('div[role="feed"]')
+                    if feed:
+                        for _ in range(2):
+                            if _time.monotonic() >= deadline - 2.0:
+                                break
+                            await feed.evaluate("(el) => { el.scrollBy(0, el.scrollHeight); }")
+                            await page.wait_for_timeout(750)
+
+                    cards = await page.query_selector_all("div.Nv2PK")
+                    for card in cards[:18]:
+                        if len(candidates) >= max_total:
+                            break
+                        web_el = await card.query_selector("a[data-value='Website']")
+                        raw_href = (await web_el.get_attribute("href") if web_el else "") or ""
+                        clean_href = _sanitize_website_url(raw_href)
+                        if not clean_href.startswith(("http://", "https://")):
+                            continue
+                        if _is_poisoned_host(clean_href) or is_blocked_candidate_url(clean_href):
+                            continue
+
+                        dom = urlparse(clean_href).netloc.lower().removeprefix("www.")
+                        if not dom or dom in blocked_doms or dom in seen_doms or dom.endswith(NON_US_TLDS):
+                            continue
+
+                        name_el = await card.query_selector("a.hfpxzc")
+                        raw_name = (await name_el.get_attribute("aria-label") if name_el else "") or ""
+                        if not raw_name:
+                            q_el = await card.query_selector("div.qBF1Pd")
+                            raw_name = (await q_el.inner_text() if q_el else "") or ""
+                        clean_name = _clean_brand(raw_name.strip(), dom.split(".")[0])
+                        if len(clean_name) < 3 or _is_generic_brand(clean_name):
+                            continue
+                        name_low = clean_name.lower()
+                        if any(fr in name_low for fr in FRANCHISE_SKIP_TERMS):
+                            continue
+
+                        card_txt = ""
+                        try:
+                            card_txt = await card.inner_text()
+                        except Exception:
+                            card_txt = ""
+                        pm = phone_re.search(card_txt)
+                        rm = rating_re.search(card_txt)
+                        rvm = reviews_re.search(card_txt)
+
+                        seen_doms.add(dom)
+                        candidates.append({
+                            "company_name": clean_name,
+                            "website": clean_href,
+                            "domain": dom,
+                            "city": city,
+                            "state": state,
+                            "location": full_loc,
+                            "phone": pm.group(1).strip() if pm else "",
+                            "rating": float(rm.group(1)) if rm else 0.0,
+                            "review_count": int(rvm.group(1).replace(",", "")) if rvm else 0,
+                            "source": "google_maps",
+                        })
+                except Exception as e:
+                    print(f"[LeadReplenisher] Maps metro notice ({full_loc}): {e}")
+                    continue
+    except Exception as e:
+        print(f"[LeadReplenisher] Maps Playwright notice: {e}")
+    finally:
+        if context is not None:
+            try:
+                await asyncio.wait_for(context.close(), timeout=3.0)
+            except Exception:
+                pass
+        if browser is not None:
+            try:
+                await asyncio.wait_for(browser.close(), timeout=3.0)
+            except Exception:
+                pass
+
+    return candidates
+
+
+async def search_bbb_contractors(
+    niche: str,
+    city: str,
+    state: str,
+    existing_domains: Optional[Set[str]] = None,
+    limit: int = 8,
+    timeout_sec: float = 14.0,
+) -> List[Dict[str, Any]]:
+    """
+    Free BBB API lookup with strict HTML location/phone verification before accepting guessed domains.
+    Zero false-positive domain matches: requires BBB phone 7-digit suffix OR (city AND state) in live HTML.
+    """
+    if not city:
+        return []
+    from urllib.parse import quote_plus
+
+    loc_str = f"{city}, {state}".strip(", ")
+    api_url = f"https://www.bbb.org/api/search?find_text={quote_plus(niche)}&find_loc={quote_plus(loc_str)}&page=1"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+        "Referer": "https://www.bbb.org/",
+    }
+
+    listings: List[Dict[str, Any]] = []
+    try:
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True, headers=headers) as client:
+            resp = await client.get(api_url)
+            if resp.status_code != 200:
+                return []
+            payload = resp.json()
+            listings = payload.get("results") or []
+    except Exception:
+        return []
+
+    blocked_doms = set(existing_domains or ())
+    probe_targets = []
+    for item in listings:
+        biz = re.sub(r"<[^>]+>", "", (item.get("businessName") or "")).strip()
+        if len(biz) < 3 or _is_generic_brand(biz):
+            continue
+        biz_low = biz.lower()
+        if any(fr in biz_low for fr in FRANCHISE_SKIP_TERMS):
+            continue
+        b_city = (item.get("city") or city).strip()
+        b_state = (item.get("state") or state).strip()
+        if state and b_state and b_state.upper() != state.upper():
+            continue
+        phones = item.get("phone") or []
+        phone_val = phones[0] if isinstance(phones, list) and phones else (phones if isinstance(phones, str) else "")
+
+        base_slug = re.sub(r"\b(llc|inc|corp|co|ltd|company|services|service)\b", "", biz_low)
+        slug_primary = re.sub(r"[^a-z0-9]", "", biz_low)
+        slug_short = re.sub(r"[^a-z0-9]", "", base_slug)
+        slugs = []
+        for s in (slug_primary, slug_short):
+            if 5 <= len(s) <= 32 and s not in slugs:
+                slugs.append(s)
+        if not slugs:
+            continue
+        probe_targets.append((biz, b_city, b_state, phone_val, slugs[:2]))
+        if len(probe_targets) >= 10:
+            break
+
+    if not probe_targets:
+        return []
+
+    sem = asyncio.Semaphore(5)
+    found: List[Dict[str, Any]] = []
+    seen_doms = set()
+
+    async def _probe_entry(entry):
+        biz, b_city, b_state, phone_val, slugs = entry
+        phone_digits = re.sub(r"\D", "", phone_val or "")[-7:]
+        city_low = b_city.lower()
+        state_low = b_state.lower()
+        trade_kws = ("water", "restoration", "flood", "mold", "plumb", "damage", "repair", "emergency")
+        async with sem:
+            async with httpx.AsyncClient(timeout=4.0, follow_redirects=True, headers={"User-Agent": headers["User-Agent"]}) as client:
+                for sl in slugs:
+                    cand_dom = f"{sl}.com"
+                    if cand_dom in blocked_doms or cand_dom in seen_doms:
+                        continue
+                    try:
+                        r = await client.get(f"https://{cand_dom}/")
+                        if r.status_code != 200 or not r.text:
+                            continue
+                        final_host = urlparse(str(r.url)).netloc.lower().removeprefix("www.")
+                        if not final_host or _is_poisoned_host(str(r.url)) or is_blocked_candidate_url(str(r.url)):
+                            continue
+                        if final_host in blocked_doms or final_host in seen_doms:
+                            continue
+                        html_low = r.text[:40000].lower()
+                        digits_only = re.sub(r"\D", "", r.text[:40000])
+                        matched_phone = bool(len(phone_digits) == 7 and phone_digits in digits_only)
+                        matched_geo = bool(city_low and state_low and city_low in html_low and re.search(rf"\b{re.escape(state_low)}\b", html_low))
+                        matched_trade = any(k in html_low for k in trade_kws)
+                        if (matched_phone or (matched_geo and matched_trade)):
+                            seen_doms.add(final_host)
+                            return {
+                                "company_name": _clean_brand(biz, sl),
+                                "website": _sanitize_website_url(str(r.url)),
+                                "domain": final_host,
+                                "city": b_city,
+                                "state": b_state,
+                                "location": f"{b_city}, {b_state}".strip(", "),
+                                "phone": phone_val,
+                                "source": "bbb_verified",
+                            }
+                    except Exception:
+                        continue
+        return None
+
+    try:
+        probed = await asyncio.wait_for(
+            asyncio.gather(*[_probe_entry(e) for e in probe_targets], return_exceptions=True),
+            timeout=timeout_sec,
+        )
+        for res in probed:
+            if isinstance(res, dict) and res.get("domain"):
+                found.append(res)
+                if len(found) >= limit:
+                    break
+    except Exception:
+        pass
+
+    return found
 
 
 DOORWAY_EXACT_TOKENS = (
@@ -1072,9 +1348,21 @@ class LeadReplenisher:
 
             loop = asyncio.get_running_loop()
             search_entries = []
+            maps_queries = []
             for c_val, s_val, fl_val, p_val in batch_metros:
                 for q in _build_queries(c_val, s_val, fl_val, p_val):
                     search_entries.append((c_val, s_val, fl_val, q))
+                if is_water_damage:
+                    maps_q = (
+                        f"emergency water damage restoration {c_val} {s_val}".strip()
+                        if (p_val % 3 != 1)
+                        else f"flood cleanup mold remediation {c_val} {s_val}".strip()
+                    )
+                else:
+                    raw_q = (camp_queries[0] if camp_queries else camp_icp) or "contractor"
+                    clean_q = re.sub(r"[^a-zA-Z0-9 ]+", " ", raw_q).strip()[:40] or "contractor"
+                    maps_q = f"{clean_q} {c_val} {s_val}".strip()
+                maps_queries.append({"query": maps_q, "city": c_val, "state": s_val, "full_loc": fl_val})
 
             search_sem = asyncio.Semaphore(2)
 
@@ -1087,18 +1375,39 @@ class LeadReplenisher:
                     await asyncio.sleep(0.25)
                     return res_q
 
-            search_batches = await asyncio.gather(
-                *[_throttled_search(q) for _, _, _, q in search_entries],
+            search_batches, maps_candidates = await asyncio.gather(
+                asyncio.gather(*[_throttled_search(q) for _, _, _, q in search_entries], return_exceptions=True),
+                search_google_maps_contractors(maps_queries, existing_domains=existing_domains, max_total=20, timeout_sec=28.0),
                 return_exceptions=True,
             )
+            if not isinstance(search_batches, list):
+                search_batches = []
+            if not isinstance(maps_candidates, list):
+                maps_candidates = []
 
             candidate_sites = []
+            candidate_meta: Dict[str, Dict[str, Any]] = {}
             seen_batch_domains = set()
+
+            # 1. Prioritize real local contractors discovered via Google Maps Playwright cards
+            for mc in maps_candidates:
+                href = (mc.get("website") or "").strip()
+                dom = (mc.get("domain") or "").strip().lower()
+                clean_name = (mc.get("company_name") or "").strip()
+                if not href or not dom or not clean_name:
+                    continue
+                if dom in existing_domains or dom in seen_batch_domains or _is_poisoned_host(href) or is_blocked_candidate_url(href):
+                    continue
+                seen_batch_domains.add(dom)
+                candidate_meta[dom] = {"phone": mc.get("phone") or "", "source": "google_maps"}
+                candidate_sites.append((href, dom, clean_name, mc.get("city") or "", mc.get("state") or "", mc.get("location") or "", ""))
+
+            # 2. Merge non-poisoned organic SERP candidates
             for (city, state, full_loc, _q), batch in zip(search_entries, search_batches):
                 if not isinstance(batch, list):
                     continue
                 for r in batch:
-                    href = (r.get('href') or '').strip()
+                    href = _sanitize_website_url(r.get('href') or '')
                     title = (r.get('title') or '').strip()
                     if not href or not title:
                         continue
@@ -1106,7 +1415,7 @@ class LeadReplenisher:
                     href_lower = href.lower()
                     if 'bing.com/aclick' in href_lower or 'googleadservices.com' in href_lower:
                         continue
-                    if is_blocked_candidate_url(href):
+                    if _is_poisoned_host(href) or is_blocked_candidate_url(href):
                         continue
 
                     domain = href.replace('https://', '').replace('http://', '').split('/')[0].lower().removeprefix('www.')
@@ -1126,7 +1435,28 @@ class LeadReplenisher:
                     ]
 
                     seen_batch_domains.add(domain)
+                    candidate_meta[domain] = {"phone": "", "source": "web_serp"}
                     candidate_sites.append((href, domain, clean_name, city, state, full_loc, snippet_emails[0] if snippet_emails else ""))
+
+            # 3. Free BBB API fallback when Maps+SERP yielded sparse sites and time budget allows
+            if len(candidate_sites) < 10 and batch_metros and time.monotonic() < start_mono + 65.0:
+                bbb_niche = "water damage restoration" if is_water_damage else ((camp_queries[0] if camp_queries else camp_icp) or "contractor")[:40]
+                bc, bs, bfl, _ = batch_metros[0]
+                bbb_hits = await search_bbb_contractors(
+                    bbb_niche, bc, bs,
+                    existing_domains=existing_domains | seen_batch_domains,
+                    limit=8,
+                    timeout_sec=14.0,
+                )
+                for bh in bbb_hits:
+                    dom = (bh.get("domain") or "").strip().lower()
+                    href = (bh.get("website") or "").strip()
+                    clean_name = (bh.get("company_name") or "").strip()
+                    if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
+                        continue
+                    seen_batch_domains.add(dom)
+                    candidate_meta[dom] = {"phone": bh.get("phone") or "", "source": "bbb_verified"}
+                    candidate_sites.append((href, dom, clean_name, bh.get("city") or bc, bh.get("state") or bs, bh.get("location") or bfl, ""))
 
             # Crawl candidate websites concurrently with per-site timeouts so 1 slow host never discards the batch
             crawl_sem = asyncio.Semaphore(8)
@@ -1185,13 +1515,14 @@ class LeadReplenisher:
                 href, domain, clean_name, city, state, full_loc, site_info, email, email_domain = entry
                 if email in existing_emails or (email_domain not in FREE_EMAIL_DOMAINS and email_domain in existing_domains):
                     continue
-                phone = site_info.get('phone') or ""
+                meta = candidate_meta.get(domain, {})
+                phone = site_info.get('phone') or meta.get('phone') or ""
                 dm = site_info.get('decision_maker') or "Owner"
                 pitch_angle = site_info.get('pitch_angle') or ""
                 if not h_ver.get("mx_valid") or h_ver.get("status") in ("invalid", "risky_unverified") or h_ver.get("high_bounce_risk") or h_ver.get("confidence", 0) <= 0:
                     continue
 
-                base_score = _score_lead_priority(email, dm, pitch_angle, source="web_serp")
+                base_score = _score_lead_priority(email, dm, pitch_angle, source=meta.get("source") or "web_serp")
                 if h_ver["confidence"] >= 85:
                     base_score = min(100.0, base_score + 4.0)
                 elif h_ver["status"] == "risky_catch_all":
@@ -1314,11 +1645,11 @@ class LeadReplenisher:
             ready_extra = []
             seen_extra_doms = set()
             for cand in extra_candidates:
-                site_url = (cand.get("website") or "").strip()
+                site_url = _sanitize_website_url(cand.get("website") or "")
                 dom = site_url.replace("https://", "").replace("http://", "").split("/")[0].lower().removeprefix("www.")
                 if dom and (dom in existing_domains or dom in seen_extra_doms):
                     continue
-                if site_url and is_blocked_candidate_url(site_url):
+                if site_url and (_is_poisoned_host(site_url) or is_blocked_candidate_url(site_url)):
                     continue
                 if dom:
                     seen_extra_doms.add(dom)
