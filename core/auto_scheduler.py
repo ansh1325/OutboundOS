@@ -1,6 +1,6 @@
 import asyncio
 from datetime import datetime, date, timedelta, timezone
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 from zoneinfo import ZoneInfo
 from database import get_connection, get_system_state, set_system_state
 from core.sequence_manager import sequence_manager

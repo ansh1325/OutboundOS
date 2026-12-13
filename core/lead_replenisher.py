@@ -7,7 +7,7 @@ import dns.resolver
 from ddgs import DDGS
 import httpx
 from bs4 import BeautifulSoup
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Set
 from database import get_connection, save_lead, save_outreach, get_system_state, set_system_state, is_email_suppressed
 from core.notifier import notifier
 

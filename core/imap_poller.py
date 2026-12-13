@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 from database import get_connection
+from core.account_pool import account_pool
 from core.reply_agent import reply_agent
 
 FREEMAIL_DOMAINS = {

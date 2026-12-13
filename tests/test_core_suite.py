@@ -1414,6 +1414,44 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(st_stale, "completed_no_reply")
         self.assertEqual(st_rec, "replied")
 
+        # Verify repaired imports, type hints, verify_email_sync (GENERIC_ROLE_PREFIXES), and send_telegram_alert dedup_key/dedup_hours
+        import typing
+        from config import settings
+        from core import human_lead_finder, hunter_engine, imap_poller as ip_mod, lead_replenisher as lr_mod, orchestrator as orch_mod
+        from core.notifier import _RECENT_TG_HASHES
+        self.assertIn("return", typing.get_type_hints(auto_scheduler._get_active_campaign_ids))
+        self.assertIn("existing_domains", typing.get_type_hints(lr_mod.search_google_maps_contractors))
+        self.assertTrue(hasattr(ip_mod, "account_pool"))
+        self.assertTrue(hasattr(human_lead_finder, "asyncio"))
+        self.assertTrue(hasattr(orch_mod, "json"))
+
+        ve_res = hunter_engine.verify_email_sync(
+            "info@acme-test.org",
+            domain_dns={"domain": "acme-test.org", "mx_valid": True, "mx_host": None, "provider": "Google Workspace", "has_spf": True, "has_dmarc": True},
+        )
+        self.assertEqual(ve_res["email"], "info@acme-test.org")
+
+        _RECENT_TG_HASHES.clear()
+        tg_posts = []
+        class _FakeResp:
+            status_code = 200
+            text = "ok"
+        class _FakeClient:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def post(self, url, json=None):
+                tg_posts.append(json)
+                return _FakeResp()
+        with patch.object(settings, "TELEGRAM_BOT_TOKEN", "tok"), \
+             patch.object(settings, "TELEGRAM_CHAT_ID", "chat"), \
+             patch("httpx.AsyncClient", return_value=_FakeClient()):
+            a1 = asyncio.run(notifier.send_telegram_alert("Auth failed 1", dedup_key="auth_req_999", dedup_hours=12))
+            a2 = asyncio.run(notifier.send_telegram_alert("Auth failed 2 (different body)", dedup_key="auth_req_999", dedup_hours=12))
+        self.assertTrue(a1)
+        self.assertFalse(a2)
+        self.assertEqual(len(tg_posts), 1)
+        _RECENT_TG_HASHES.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

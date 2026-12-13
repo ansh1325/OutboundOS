@@ -55,7 +55,12 @@ class RemoteNotifier:
             print(f"[Notifier] Email alert error: {e}")
             return False
 
-    async def send_telegram_alert(self, text: str) -> bool:
+    async def send_telegram_alert(
+        self,
+        text: str,
+        dedup_key: Optional[str] = None,
+        dedup_hours: float = 4.0,
+    ) -> bool:
         """Sends an instant push notification to your Telegram on phone/desktop."""
         import re as _re
         if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_CHAT_ID:
@@ -68,13 +73,20 @@ class RemoteNotifier:
         if len(safe_text) > 4000:
             safe_text = safe_text[:3980] + "\n...[truncated]"
 
-        # Suppress identical duplicate Telegram messages within 4 hours
-        msg_hash = hashlib.sha256(_re.sub(r"\s+", " ", safe_text).encode("utf-8", errors="ignore")).hexdigest()
+        # Suppress duplicate Telegram messages within dedup_hours (default 4h, 12h for auth_required alerts)
+        ttl_secs = max(0.0, float(4.0 if dedup_hours is None else dedup_hours)) * 3600.0
+        clean_dkey = (dedup_key or "").strip()
+        msg_hash = (
+            f"tgkey:{clean_dkey}"
+            if clean_dkey
+            else hashlib.sha256(_re.sub(r"\s+", " ", safe_text).encode("utf-8", errors="ignore")).hexdigest()
+        )
         now_mono = _time.monotonic()
         last_mono = _RECENT_TG_HASHES.get(msg_hash)
-        if last_mono is not None and (now_mono - last_mono) < 14400.0:
+        if last_mono is not None and ttl_secs > 0 and (now_mono - last_mono) < ttl_secs:
             return False
-        for k in [hk for hk, ts in _RECENT_TG_HASHES.items() if (now_mono - ts) > 14400.0]:
+        purge_after = max(ttl_secs, 86400.0)
+        for k in [hk for hk, ts in _RECENT_TG_HASHES.items() if (now_mono - ts) > purge_after]:
             _RECENT_TG_HASHES.pop(k, None)
 
         payload = {

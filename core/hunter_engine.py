@@ -275,6 +275,7 @@ def verify_email_sync(
     matches_pattern: bool = False,
     site_domain: str = "",
 ) -> Dict[str, Any]:
+    from core.lead_replenisher import GENERIC_ROLE_PREFIXES
     el = (email or "").strip().lower()
     dom = el.split("@", 1)[1] if "@" in el else ""
     dns_info = domain_dns or inspect_domain_dns(dom)
