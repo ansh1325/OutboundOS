@@ -114,10 +114,11 @@ class AutoScheduler:
             if now_pt > last_pt:
                 return True
 
-            # If same day, check if pool still has remaining quota and 5m wave pacing elapsed
+            # If same day, check if pool still has remaining quota and wave retry pacing elapsed
             from core.account_pool import account_pool
             pool_summary = account_pool.get_pool_summary()
-            if pool_summary.get("remaining_capacity", 0) > 0 and elapsed_minutes >= 5.0:
+            min_wave_gap = 1.25 if self._held_retry_until is not None else 5.0
+            if pool_summary.get("remaining_capacity", 0) > 0 and elapsed_minutes >= min_wave_gap:
                 return True
 
             return elapsed_minutes >= (20.0 * 60.0)
@@ -343,7 +344,13 @@ class AutoScheduler:
             if (sent_count > 0 or held_cooldown > 0) and remaining_after > 0:
                 eff_cd = int(res.get("effective_cooldown_seconds") or 240)
                 min_wait = account_pool.get_min_wait_for_available_account(min_cooldown_seconds=eff_cd)
-                retry_secs = max(90, min(300, int(min_wait or 90))) if held_cooldown > 0 and sent_count == 0 else 90
+                max_wait = max(300, eff_cd)
+                if min_wait is not None and min_wait > 90:
+                    retry_secs = max(90, min(max_wait, int(min_wait) + 2))
+                elif held_cooldown > 0 and sent_count == 0:
+                    retry_secs = max(90, min(max_wait, eff_cd))
+                else:
+                    retry_secs = 90
                 self._held_retry_until = now_local + timedelta(seconds=retry_secs)
                 print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Cooldown-queued: {held_cooldown}, Remaining capacity: {remaining_after}). Next wave in {retry_secs}s.")
             elif held_outside > 0 and remaining_after > 0:
@@ -655,8 +662,20 @@ class AutoScheduler:
         last_run = get_system_state("last_daily_cycle_run", "Never")
         last_stats = get_system_state("last_cycle_stats", "{}")
 
+        from core.account_pool import account_pool
+        from core.lead_replenisher import lead_replenisher
+        pool_summary = account_pool.get_pool_summary()
+        total_cap = int(pool_summary.get("total_capacity_today", 0) or 0)
+        sent_today = int(pool_summary.get("total_sent_today", 0) or 0)
+        remaining_cap = int(pool_summary.get("remaining_capacity", 0) or 0)
+        accounts_list = pool_summary.get("accounts") or []
+        active_accs = sum(1 for a in accounts_list if a.get("status") == "active")
+        total_accs = int(pool_summary.get("total_accounts", len(accounts_list)) or 0)
+
         if self._held_retry_until and datetime.now() < self._held_retry_until:
-            next_run = f"Waiting US Hours (recheck {self._held_retry_until.strftime('%I:%M %p')})"
+            next_run = f"Next wave / recheck {self._held_retry_until.strftime('%I:%M %p')}"
+        elif remaining_cap > 0 and total_cap > 0:
+            next_run = "Next wave pending (~1-15m cooldown/business hours)"
         else:
             try:
                 pt_now = datetime.now(PACIFIC_TZ)
@@ -665,13 +684,6 @@ class AutoScheduler:
             except Exception:
                 next_run = "Next Pacific Midnight"
 
-        from core.account_pool import account_pool
-        from core.lead_replenisher import lead_replenisher
-        pool_summary = account_pool.get_pool_summary()
-        total_cap = int(pool_summary.get("total_capacity_today", 0) or 0)
-        sent_today = int(pool_summary.get("total_sent_today", 0) or 0)
-        remaining_cap = int(pool_summary.get("remaining_capacity", 0) or 0)
-        active_accs = int(pool_summary.get("total_accounts", 0) or 0)
         eff_quota = max(total_cap, sent_today + remaining_cap)
         raw_pct = round((sent_today / eff_quota) * 100.0, 1) if eff_quota > 0 else 100.0
         comp_pct = min(99.9, raw_pct) if remaining_cap > 0 else 100.0
@@ -714,6 +726,7 @@ class AutoScheduler:
             "laptop_reboot_resilient": True,
             "waiting_for_business_hours": waiting_hours,
             "active_accounts": active_accs,
+            "total_accounts": total_accs,
             "sent_today": sent_today,
             "daily_quota_total": eff_quota,
             "remaining_daily_capacity": remaining_cap,

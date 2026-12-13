@@ -377,7 +377,37 @@ class AutonomousReactivationAgent:
                 print(f"[Reactivation] Sent stalled meeting demo closer to {co_name} ({sm['email']}).")
                 await safe_mailer.wait_human_delay()
 
-        return {"status": "completed", "reactivated_count": reactivated_count}
+        # Phase 4: Archive non-handoff 'replied' leads once one-shot reactivation (step=98) has gone unanswered >= 7 days
+        archived_count = 0
+        c_arch = get_connection()
+        try:
+            cur_arch = c_arch.cursor()
+            stale_replied = cur_arch.execute(
+                """
+                SELECT l.id, l.company_name
+                FROM leads l
+                JOIN outreach o ON o.lead_id = l.id AND o.sequence_step = 98 AND o.status = 'sent'
+                WHERE l.status = 'replied'
+                  AND COALESCE(l.human_handoff, 0) = 0
+                  AND COALESCE(o.sent_at, o.created_at) <= datetime('now', '-7 days')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM outreach o2
+                      WHERE o2.lead_id = l.id
+                        AND o2.id > o.id
+                        AND (o2.status = 'replied' OR COALESCE(o2.action_taken, '') IN ('HUMAN_GMAIL_SENT', 'MANUAL_REPLY', 'HUMAN_HANDOFF_INBOUND'))
+                  )
+                """
+            ).fetchall()
+            for row in stale_replied:
+                cur_arch.execute("UPDATE leads SET status = 'completed_no_reply' WHERE id = ?", (row["id"],))
+                archived_count += 1
+            if archived_count > 0:
+                c_arch.commit()
+                print(f"[Reactivation] Archived {archived_count} silent post-reactivation thread(s) to completed_no_reply.")
+        finally:
+            c_arch.close()
+
+        return {"status": "completed", "reactivated_count": reactivated_count, "archived_count": archived_count}
 
     async def _evaluate_and_draft_reactivation(
         self,

@@ -20,6 +20,23 @@ class RemoteNotifier:
     5. High-visibility Terminal Banner
     """
 
+    def clear_dedup_prefix(self, prefix: str) -> None:
+        """Clears cached & persisted alert dedup keys matching `prefix` when a fresh conversation turn starts."""
+        pref = (prefix or "").strip()
+        if not pref:
+            return
+        for k in [key for key in list(_DISPATCHED_DEDUP_KEYS) if str(key).startswith(pref)]:
+            _DISPATCHED_DEDUP_KEYS.discard(k)
+        try:
+            conn = get_connection()
+            try:
+                conn.execute("DELETE FROM system_notifications WHERE dedup_key LIKE ?", (f"{pref}%",))
+                conn.commit()
+            finally:
+                conn.close()
+        except Exception:
+            pass
+
     async def send_personal_email_alert(self, subject: str, body: str) -> bool:
         """Sends an urgent email directly to your personal phone email address."""
         if not settings.ALERT_EMAIL:

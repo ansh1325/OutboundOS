@@ -1032,7 +1032,23 @@ class IMAPPoller:
                         (lead["id"], account.get("id"), reply.get("subject", ""), msg_id, reply.get("body", "")),
                     )
                     cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead["id"],))
+                    # Prospect replied on a human-handoff thread: unlock a fresh 5-touch human reminder cycle
+                    cursor.execute(
+                        """
+                        UPDATE leads
+                        SET human_followup_count = 0,
+                            human_last_nudge_at = NULL,
+                            human_last_outbound_at = NULL
+                        WHERE id = ?
+                        """,
+                        (lead["id"],),
+                    )
                     conn.commit()
+                    try:
+                        from core.notifier import notifier
+                        notifier.clear_dedup_prefix(f"human_fup_{lead['id']}_")
+                    except Exception:
+                        pass
                     if reply.get("folder") == "INBOX":
                         loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
                     try:

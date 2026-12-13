@@ -915,7 +915,11 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             sent_alerts.append(msg)
             return True
 
-        with patch("core.notifier.notifier.send_telegram_alert", side_effect=_fake_tg):
+        with patch("core.human_followup_tracker.datetime") as mock_hf_dt, \
+             patch("core.notifier.notifier.send_telegram_alert", side_effect=_fake_tg):
+            from datetime import datetime as _dt
+            mock_hf_dt.now.return_value = _dt(2026, 12, 14, 14, 0, 0)
+            mock_hf_dt.fromisoformat.side_effect = _dt.fromisoformat
             hf_res = asyncio.run(human_followup_tracker.check_and_notify_due_followups())
         self.assertEqual(hf_res["notified"], 1)
         self.assertNotIn("Hey On", sent_alerts[0])
@@ -1240,6 +1244,175 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             auto_scheduler._hours_since_state = lambda *a, **k: True
             asyncio.run(auto_scheduler._run_replenish_if_due("2026-12-13T18:00:00"))
         self.assertTrue(any(mb > 500 for _cid, mb, _bs in captured_buffers), captured_buffers)
+
+    def test_scheduler_pacing_handoff_reset_and_reactivation_archival(self):
+        """Verify active_accounts count, wave cooldown retry >300s, human handoff inbound reset+dedup clear, and 7d post-reactivation archival."""
+        from datetime import datetime, timedelta
+        from database import add_email_account, save_campaign, save_lead, set_system_state, get_connection
+        from core.account_pool import account_pool
+        from core.auto_scheduler import auto_scheduler
+        from core.human_followup_tracker import human_followup_tracker, HUMAN_FOLLOWUP_INTERVALS_HOURS
+        from core.imap_poller import imap_poller
+        from core.notifier import notifier, _DISPATCHED_DEDUP_KEYS
+        from core.reactivation_agent import reactivation_agent
+
+        acc_act = add_email_account("act1@testdom.com", "act1@testdom.com", "pw", "smtp.gmail.com", 587, "Ansh", is_warmup=0, daily_limit=30)
+        acc_bad = add_email_account("bad1@testdom.com", "bad1@testdom.com", "pw", "smtp.gmail.com", 587, "Ansh", is_warmup=0, daily_limit=30)
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-2 days') WHERE id IN (?, ?)", (acc_act, acc_bad))
+        conn.execute("UPDATE email_accounts SET status = 'auth_required' WHERE id = ?", (acc_bad,))
+        conn.commit()
+        conn.close()
+        account_pool.invalidate_cache()
+
+        st = auto_scheduler.get_status()
+        self.assertEqual(st["active_accounts"], 1)
+        self.assertEqual(st["total_accounts"], 2)
+
+        # Verify should_run_today honors 1.25m wave pacing when _held_retry_until has just elapsed
+        set_system_state("last_daily_cycle_run", (datetime.now() - timedelta(minutes=2)).isoformat())
+        auto_scheduler._held_retry_until = datetime.now() - timedelta(seconds=5)
+        self.assertTrue(auto_scheduler.should_run_today())
+
+        # Verify trigger_cycle_now preserves >300s min_wait (e.g. 720s) instead of clamping to 300s
+        auto_scheduler._is_running = False
+        async def _fake_cycle():
+            return {
+                "followups_sent": 0,
+                "new_leads_contacted": 0,
+                "held_cooldown": 5,
+                "effective_cooldown_seconds": 900,
+                "remaining_daily_capacity": 20,
+            }
+        with patch("core.sequence_manager.sequence_manager.run_daily_outreach_cycle", side_effect=_fake_cycle), \
+             patch("core.account_pool.account_pool.get_min_wait_for_available_account", return_value=720.0), \
+             patch.object(auto_scheduler, "_run_autonomous_background_jobs", return_value=None):
+            asyncio.run(auto_scheduler.trigger_cycle_now(trigger_source="test_wave"))
+        self.assertIsNotNone(auto_scheduler._held_retry_until)
+        rem_wait = (auto_scheduler._held_retry_until - datetime.now()).total_seconds()
+        self.assertGreater(rem_wait, 650.0)
+        auto_scheduler._held_retry_until = None
+
+        # Verify human_handoff inbound reset + dedup clear allows a fresh 5-step follow-up cycle
+        cid = save_campaign("Demo Camp", "Offer", "ICP", "Austin, TX")
+        lid = save_lead(cid, {"company_name": "Acme Restoration", "email": "owner@acmerest.com", "location": "Austin, TX"})
+        conn = get_connection()
+        conn.execute(
+            """
+            UPDATE leads
+            SET status = 'hot_deal_in_progress',
+                human_handoff = 1,
+                human_followup_count = 5,
+                human_last_nudge_at = datetime('now', '-5 days'),
+                human_last_outbound_at = datetime('now', '-5 days'),
+                assigned_account_id = ?
+            WHERE id = ?
+            """,
+            (acc_act, lid),
+        )
+        conn.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at, message_id) VALUES (?, ?, 'email', 'Re: workflow', 'hi', 1, 'sent', datetime('now', '-6 days'), '<orig-1>')",
+            (lid, acc_act),
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS system_notifications (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                status TEXT DEFAULT 'unread',
+                dedup_key TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO system_notifications (title, message, channel, dedup_key) VALUES ('old', 'old', 'human_followup', ?)",
+            (f"human_fup_{lid}_1",),
+        )
+        conn.commit()
+        conn.close()
+        _DISPATCHED_DEDUP_KEYS.add(f"human_fup_{lid}_1")
+
+        # Simulate inbound reply on active human_handoff lead through imap_poller.poll_account logic
+        fake_msg = {
+            "mid": b"1",
+            "folder": "INBOX",
+            "from_email": "owner@acmerest.com",
+            "from_name": "Owner",
+            "subject": "Re: workflow",
+            "body": "Sounds good, let us reconnect Thursday afternoon!",
+            "message_id": "<inbound-turn-2>",
+            "in_reply_to": "<orig-1>",
+            "date": "Mon, 14 Dec 2026 10:00:00 +0000",
+        }
+        def _fake_exec(executor, func, *args):
+            fut = asyncio.get_running_loop().create_future()
+            fut.set_result(([fake_msg], []) if getattr(func, "__name__", "") == "sync_fetch" else None)
+            return fut
+
+        with patch("asyncio.BaseEventLoop.run_in_executor", side_effect=_fake_exec), \
+             patch("core.notifier.notifier.dispatch_hot_lead_alert", return_value={"telegram_alert": True}):
+            events = asyncio.run(imap_poller.poll_account({"id": acc_act, "email": "act1@testdom.com", "smtp_user": "act1@testdom.com", "smtp_host": "smtp.gmail.com", "smtp_password": "pw"}))
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["intent"], "HUMAN_HANDOFF")
+        self.assertNotIn(f"human_fup_{lid}_1", _DISPATCHED_DEDUP_KEYS)
+
+        conn = get_connection()
+        lrow = dict(conn.execute("SELECT human_followup_count, human_last_nudge_at, human_last_outbound_at FROM leads WHERE id = ?", (lid,)).fetchone())
+        sys_cnt = conn.execute("SELECT COUNT(*) FROM system_notifications WHERE dedup_key = ?", (f"human_fup_{lid}_1",)).fetchone()[0]
+        conn.close()
+        self.assertEqual(lrow["human_followup_count"], 0)
+        self.assertIsNone(lrow["human_last_nudge_at"])
+        self.assertIsNone(lrow["human_last_outbound_at"])
+        self.assertEqual(sys_cnt, 0)
+
+        # Immediately after inbound reply (0h elapsed), human_followup_tracker must wait 48h (not nudge prematurely)
+        dt_midday = datetime(2026, 12, 14, 14, 0, 0)
+        with patch("core.human_followup_tracker.datetime") as mock_dt:
+            mock_dt.now.return_value = dt_midday
+            mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+            hf_early = asyncio.run(human_followup_tracker.check_and_notify_due_followups())
+        self.assertEqual(hf_early["notified"], 0)
+
+        # Age inbound reply >= 48h and confirm step 1/5 fires fresh!
+        conn = get_connection()
+        conn.execute(
+            "UPDATE outreach SET sent_at = datetime('now', ?), created_at = datetime('now', ?) WHERE lead_id = ? AND action_taken = 'HUMAN_HANDOFF_INBOUND'",
+            (f"-{int(HUMAN_FOLLOWUP_INTERVALS_HOURS[1]) + 2} hours", f"-{int(HUMAN_FOLLOWUP_INTERVALS_HOURS[1]) + 2} hours", lid),
+        )
+        conn.commit()
+        conn.close()
+        with patch("core.human_followup_tracker.datetime") as mock_dt, \
+             patch("core.notifier.notifier.send_telegram_alert", return_value=True):
+            mock_dt.now.return_value = dt_midday
+            mock_dt.fromisoformat.side_effect = datetime.fromisoformat
+            hf_due = asyncio.run(human_followup_tracker.check_and_notify_due_followups())
+        self.assertEqual(hf_due["notified"], 1)
+
+        # Verify Phase 4 archival: stale post-step-98 replied lead (>=7d silent) archives cleanly, while <7d stays open
+        l_stale = save_lead(cid, {"company_name": "Stale Co", "email": "a@staleco.com"})
+        l_recent = save_lead(cid, {"company_name": "Recent Co", "email": "b@recentco.com"})
+        conn = get_connection()
+        conn.execute("UPDATE leads SET status = 'replied', human_handoff = 0 WHERE id IN (?, ?)", (l_stale, l_recent))
+        conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 'Re: s', 'check', 98, 'sent', datetime('now', '-8 days'))", (l_stale, acc_act))
+        conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 'Re: r', 'check', 98, 'sent', datetime('now', '-5 days'))", (l_recent, acc_act))
+        conn.commit()
+        conn.close()
+
+        async def _fake_poll_ok(*a, **k):
+            return {"new_replies_found": 0}
+        with patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_fake_poll_ok):
+            arch_res = asyncio.run(reactivation_agent.sweep_and_reactivate_leads())
+        self.assertEqual(arch_res["archived_count"], 1)
+        conn = get_connection()
+        st_stale = conn.execute("SELECT status FROM leads WHERE id = ?", (l_stale,)).fetchone()["status"]
+        st_rec = conn.execute("SELECT status FROM leads WHERE id = ?", (l_recent,)).fetchone()["status"]
+        conn.close()
+        self.assertEqual(st_stale, "completed_no_reply")
+        self.assertEqual(st_rec, "replied")
 
 
 if __name__ == "__main__":
