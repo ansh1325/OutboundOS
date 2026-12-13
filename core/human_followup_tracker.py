@@ -160,10 +160,15 @@ class HumanFollowupTracker:
             first_hint = _safe_first_name(item.get("decision_maker"), company_name=company)
             if not first_hint and item.get("latest_reply"):
                 import re as _re
-                sig_m = _re.search(
-                    r"(?:thanks|regards|best|sincerely|cheers),?\s*\r?\n+\s*([A-Z][a-z]{1,15})\b",
+                reply_clean = _re.split(
+                    r"(?:\r?\n\s*(?:on\s+.{5,80}\bwrote:|from:\s+|sent from my\s+|get outlook for\s+|_+|>+))",
                     str(item.get("latest_reply") or ""),
-                    _re.IGNORECASE,
+                    maxsplit=1,
+                    flags=_re.IGNORECASE,
+                )[0]
+                sig_m = _re.search(
+                    r"(?i:(?:thanks|thank you|regards|best|sincerely|cheers)),?\s*\r?\n+\s*([A-Z][a-z]{2,15})\b",
+                    reply_clean,
                 )
                 if sig_m:
                     first_hint = _safe_first_name(sig_m.group(1), company_name=company)

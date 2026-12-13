@@ -338,8 +338,9 @@ class AutoScheduler:
             set_system_state("last_daily_cycle_run", now_str)
             set_system_state("last_cycle_stats", str(res))
             if (sent_count > 0 or held_cooldown > 0) and remaining_after > 0:
-                min_wait = account_pool.get_min_wait_for_available_account()
-                retry_secs = max(90, min(270, int(min_wait or 90))) if held_cooldown > 0 and sent_count == 0 else 90
+                eff_cd = int(res.get("effective_cooldown_seconds") or 240)
+                min_wait = account_pool.get_min_wait_for_available_account(min_cooldown_seconds=eff_cd)
+                retry_secs = max(90, min(300, int(min_wait or 90))) if held_cooldown > 0 and sent_count == 0 else 90
                 self._held_retry_until = now_local + timedelta(seconds=retry_secs)
                 print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Cooldown-queued: {held_cooldown}, Remaining capacity: {remaining_after}). Next wave in {retry_secs}s.")
             elif held_outside > 0 and remaining_after > 0:
@@ -449,8 +450,9 @@ class AutoScheduler:
             print(f"[AutoScheduler] Human follow-up tracker notice: {e}")
 
         try:
-            from core.delivery_recovery import heal_misclassified_deliveries_once, rescue_bounced_leads_batch
+            from core.delivery_recovery import heal_misclassified_deliveries_once, repair_orphaned_pipeline_leads, rescue_bounced_leads_batch
             heal_misclassified_deliveries_once()
+            repair_orphaned_pipeline_leads()
             if self._hours_since_state("last_bounce_rescue_run", min_hours=1.5):
                 rescue_res = await asyncio.wait_for(rescue_bounced_leads_batch(max_leads=5), timeout=45.0)
                 set_system_state("last_bounce_rescue_run", now_str)

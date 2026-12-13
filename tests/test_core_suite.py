@@ -851,6 +851,82 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(res["intent"], "MEETING_READY")
         self.assertTrue(res["is_hot_lead"])
 
+    def test_brand_name_sanitization_orphan_repair_and_http_routes(self):
+        """Verify garbage brand/name blocking, quoted-header stripping, orphan healing, and HTTP routes."""
+        from core.clean_copywriter import _safe_first_name, _safe_company_greeting, is_valid_company_brand
+        from core.sales_qa_gate import sales_qa_gate
+        from core.delivery_recovery import repair_orphaned_pipeline_leads
+        from core.human_followup_tracker import human_followup_tracker
+        from fastapi.testclient import TestClient
+        import app as app_mod
+
+        for bad_name in ("On", "Re", "Sent", "Thanks", "To", "Best", "Ghcsradmin"):
+            self.assertEqual(_safe_first_name(bad_name), "", bad_name)
+        for good_name in ("David", "Liam", "Al", "Dr. Maya"):
+            self.assertTrue(bool(_safe_first_name(good_name)), good_name)
+
+        for bad_co in ("Toilet", "(402", "water", "waco", "areas", "Grand", "Mass"):
+            self.assertFalse(is_valid_company_brand(bad_co), bad_co)
+            self.assertEqual(_safe_company_greeting(bad_co, ""), "Hi there,", bad_co)
+            _, qa_body, _ = asyncio.run(
+                sales_qa_gate.ensure_send_ready("question for crew", f"Hey {bad_co} team,\n\nHow do you catch missed calls?\n\n- Ansh", step=1, company_name=bad_co)
+            )
+            self.assertTrue(qa_body.startswith("Hi there,"), qa_body)
+
+        for good_co in ("Dilling", "Dr. Steam", "Tan & Taz", "Classic Restoration"):
+            self.assertTrue(is_valid_company_brand(good_co), good_co)
+
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Restoration', 'Offer', 'ICP', 'active')")
+        cid = cur.lastrowid
+        cur.execute("INSERT INTO leads (campaign_id, company_name, email, status) VALUES (?, 'Tan & Taz', 'info@tandtaz.example', 'ready_for_outreach')", (cid,))
+        orph_id = cur.lastrowid
+        cur.execute("INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status) VALUES (?, 'email', 's1', 'b1', 1, 'deferred')", (orph_id,))
+        cur.execute("INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status) VALUES (?, 'email', 's2', '', 2, 'drafted')", (orph_id,))
+
+        cur.execute("INSERT INTO email_accounts (email, smtp_user, smtp_password, status) VALUES ('h@gmail.com', 'h@gmail.com', 'd', 'active')")
+        acc_id = cur.lastrowid
+        cur.execute(
+            "INSERT INTO leads (campaign_id, company_name, email, status, assigned_account_id, decision_maker, human_handoff, human_followup_count, human_last_outbound_at) "
+            "VALUES (?, 'Crawl Pros', 'info@crawlpros.example', 'hot_deal_in_progress', ?, 'Owner', 1, 0, datetime('now', '-5 days'))",
+            (cid, acc_id),
+        )
+        hf_lid = cur.lastrowid
+        cur.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at, reply_snippet) "
+            "VALUES (?, ?, 'email', 'after hours', '', 99, 'replied', datetime('now', '-5 days'), ?)",
+            (hf_lid, acc_id, "Yes please show us\n\nThanks,\nOn Tue, Dec 8, 2026 Ansh wrote:\n> hi"),
+        )
+        conn.commit()
+        conn.close()
+
+        repaired = repair_orphaned_pipeline_leads()
+        self.assertEqual(repaired, 1)
+        conn = get_connection()
+        step1_draft = conn.execute("SELECT status FROM outreach WHERE lead_id = ? AND sequence_step = 1 AND status = 'drafted'", (orph_id,)).fetchone()
+        step2_left = conn.execute("SELECT status FROM outreach WHERE lead_id = ? AND sequence_step = 2 AND status = 'drafted'", (orph_id,)).fetchone()
+        conn.close()
+        self.assertIsNotNone(step1_draft)
+        self.assertIsNone(step2_left)
+
+        sent_alerts = []
+        async def _fake_tg(msg):
+            sent_alerts.append(msg)
+            return True
+
+        with patch("core.notifier.notifier.send_telegram_alert", side_effect=_fake_tg):
+            hf_res = asyncio.run(human_followup_tracker.check_and_notify_due_followups())
+        self.assertEqual(hf_res["notified"], 1)
+        self.assertNotIn("Hey On", sent_alerts[0])
+
+        with patch("core.auto_scheduler.auto_scheduler.start", lambda: None), \
+             patch("core.auto_scheduler.auto_scheduler.stop", lambda: None):
+            client = TestClient(app_mod.app)
+            for path in ("/", "/chat", "/crm", "/followups", "/demo", "/api/scheduler/status", "/api/pool-stats", "/api/revops/executive-summary", "/api/second-brain/telemetry"):
+                resp = client.get(path)
+                self.assertEqual(resp.status_code, 200, f"{path} -> {resp.status_code}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -57,6 +57,10 @@ BAD_NAME_TOKENS = {
     "page", "site", "menu", "call", "click", "read", "learn", "next", "back",
     "privacy", "policy", "terms", "copyright", "licensed", "insured", "bonded",
     "certified", "nearby",
+    "sent", "thanks", "thank", "regards", "sincerely", "cheers", "fwd", "re",
+    "outlook", "iphone", "android", "get", "wrote", "monday", "tuesday",
+    "wednesday", "thursday", "friday", "saturday", "sunday", "mon", "tue",
+    "wed", "thu", "fri", "sat", "sun",
     "needs", "need", "began", "begin", "begins", "stays", "stay", "want", "wants",
     "gets", "get", "uses", "use", "keeps", "keep", "makes", "make", "helps", "help",
     "handles", "handle", "provides", "provide", "serves", "serve", "starts", "start",
@@ -69,6 +73,17 @@ BAD_NAME_TOKENS = {
     "apex", "summit", "allied", "american", "national", "united", "reliable", "trusted",
     "metro", "city", "county", "state", "pacific", "atlantic", "liberty", "eagle", "shield",
     "scottgray", "jesussaves", "aquavantage", "aircare", "caprock", "dryzone", "protrust",
+}
+
+
+_KNOWN_2LETTER_NAMES = {"al", "bo", "ed", "jo", "ty", "cj", "dj", "jj", "jp", "jr", "kc", "pj", "tj"}
+
+_GENERIC_SINGLE_COMPANY_WORDS = {
+    "macon", "peoria", "duluth", "akron", "chicago", "austin", "dallas", "atlanta",
+    "waco", "grand", "mass", "toilet", "areas", "water", "about", "home", "contact",
+    "services", "service", "dry", "needs", "began", "stays", "request", "owner",
+    "founder", "admin", "support", "office", "dispatch", "plumbing", "plumber",
+    "plumbers", "restoration", "mold", "flood", "drain", "drains", "sewage", "repair",
 }
 
 
@@ -90,6 +105,8 @@ def _safe_first_name(decision_maker: Optional[str], company_name: str = "") -> s
     if re.search(r"[a-z][A-Z]", first) or any(tok.isupper() for tok in tokens if len(tok) > 2):
         return ""
     f_low = first.lower()
+    if len(first) == 2 and f_low not in _KNOWN_2LETTER_NAMES:
+        return ""
     if f_low in BAD_NAME_TOKENS or any(
         sub in f_low
         for sub in ("form", "ship", "funding", "info", "modal", "wrapper", "btn", "widget", "admin", "support", "dispatch", "service", "staff", "guest", "noreply", "webmaster", "office", "desk", "ghcsr")
@@ -105,12 +122,23 @@ def _safe_first_name(decision_maker: Optional[str], company_name: str = "") -> s
     return first.capitalize()
 
 
-def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
-    if first_name:
-        return f"Hi {first_name},"
+def _normalize_company_label(company_name: str) -> str:
     clean = re.sub(r"^[›»•|\-–—\s]+", "", (company_name or "").strip())
-    clean = re.sub(r"\s*\(24/7\)\s*$", "", clean, flags=re.IGNORECASE).strip()
+    return re.sub(r"\s*\(24/7\)\s*$", "", clean, flags=re.IGNORECASE).strip()
+
+
+def is_valid_company_brand(company_name: str) -> bool:
+    """Returns True only when company_name reads like a genuine business brand safe for greetings."""
+    clean = _normalize_company_label(company_name)
+    if not clean or not (4 <= len(clean) <= 28) or "@" in clean:
+        return False
+    if not clean[0].isalnum():
+        return False
+    if " " not in clean and (clean[0].isdigit() or clean[0].islower()):
+        return False
     low = clean.lower()
+    if " " not in clean and low in _GENERIC_SINGLE_COMPANY_WORDS:
+        return False
     bad_company = any(
         b in low
         for b in (
@@ -131,15 +159,20 @@ def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
         )
     ) or bool(re.search(r"\bin\s+[a-z\s]+(?:,\s*[a-z]{2}|\s+[a-z]{2})$", low)) or bool(
         re.match(r"^(?:plumber|plumbers|plumbing|water damage|restoration|mold)\b.*\s(?:[A-Za-z]{2}|#\d+)$", clean, re.IGNORECASE)
-    ) or (
-        low in ("macon", "peoria", "duluth", "akron", "chicago", "austin", "dallas", "atlanta", "about", "home", "contact", "services", "dry", "needs", "began", "stays", "request an", "water")
-    )
+    ) or low in ("request an",)
     is_domain_like = any(tld in low for tld in (".com", ".net", ".org", ".io", ".co", ".us"))
     is_city_state = bool(re.match(r"^[a-z .'-]+,\s*[a-z]{2}$", low))
     is_unspaced_slug = len(clean) >= 14 and " " not in clean and (
         len(clean) >= 18 or any(k in low for k in ("water", "flood", "mold", "restoration", "damage", "cleanup", "frenchdrain"))
     )
-    if clean and 4 <= len(clean) <= 28 and not bad_company and not is_domain_like and not is_city_state and not is_unspaced_slug:
+    return not (bad_company or is_domain_like or is_city_state or is_unspaced_slug)
+
+
+def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
+    if first_name:
+        return f"Hi {first_name},"
+    clean = _normalize_company_label(company_name)
+    if is_valid_company_brand(clean):
         return f"Hey {clean} team,"
     return "Hi there,"
 

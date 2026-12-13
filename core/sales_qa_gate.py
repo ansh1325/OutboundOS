@@ -144,6 +144,7 @@ FAKE_EVENT_REGEX = re.compile(
 
 CORRUPT_SINGLE_SALUTATION_RE = re.compile(
     r"^(?:hi|hey|hello|dear)\s+(?:is|on|of|in|at|to|by|for|with|from|before|after|"
+    r"sent|thanks|thank|regards|sincerely|cheers|fwd|re|get|wrote|"
     r"name|title|id|knew|occupied|free|document|same|about|the|your|our|owner|team|"
     r"admin|contact|founder|none|unknown|nearby|local|water|drypro|pro|plumber|restoration)\s*,",
     re.IGNORECASE,
@@ -157,6 +158,11 @@ def _find_bad_greeting(first_line: str) -> Optional[str]:
     if CORRUPT_SINGLE_SALUTATION_RE.match(low):
         return "corrupt_first_name"
     salutation = low.split(",", 1)[0] if "," in low else low[:50]
+    m_team = re.match(r"^(?:hi|hey|hello)\s+(.+?)\s+team$", (first_line or "").strip().split(",", 1)[0].strip(), re.IGNORECASE)
+    if m_team:
+        from core.clean_copywriter import is_valid_company_brand
+        if not is_valid_company_brand(m_team.group(1)):
+            return f"invalid_company:{m_team.group(1).lower()}"
     for bg in BAD_GREETING_TOKENS:
         if bg in salutation:
             return bg

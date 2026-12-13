@@ -629,6 +629,7 @@ class SequenceManager:
             "held_cooldown": held_cooldown,
             "total_sent_today": summary.get("total_sent_today", followups_sent + new_leads_sent),
             "remaining_daily_capacity": summary.get("remaining_capacity", 0),
+            "effective_cooldown_seconds": eff_cooldown,
             "replies_detected": poll_res.get("new_replies_found", 0),
             "accounts_in_pool": summary.get("total_accounts", 0)
         }

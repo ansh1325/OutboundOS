@@ -998,3 +998,63 @@ def heal_misclassified_deliveries_once() -> Dict[str, int]:
         _bump_recovery_counter("recovery_blocks_rerouted", healed_leads)
         print(f"[DeliveryRecovery] Healed {healed_leads} misclassified lead(s) ({healed_outreach} outreach rows) for healthy inbox re-routing.")
     return {"healed_leads": healed_leads, "healed_outreach": healed_outreach}
+
+
+def repair_orphaned_pipeline_leads() -> int:
+    """
+    Rebuilds missing drafted Touch 1 rows for active-campaign uncontacted leads
+    that were stranded with only deferred/cancelled/higher-step outreach rows.
+    """
+    conn = get_connection()
+    repaired = 0
+    try:
+        cur = conn.cursor()
+        orphans = [
+            dict(r)
+            for r in cur.execute(
+                """
+                SELECT l.id, l.company_name, l.email
+                FROM leads l
+                JOIN campaigns c ON l.campaign_id = c.id
+                WHERE c.status = 'active'
+                  AND l.status IN ('ready_for_outreach', 'audited', 'discovered')
+                  AND COALESCE(l.human_handoff, 0) = 0
+                  AND COALESCE(l.email, '') != ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM outreach o
+                      WHERE o.lead_id = l.id AND o.status = 'sent' AND COALESCE(o.is_warmup, 0) = 0
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM outreach o
+                      WHERE o.lead_id = l.id AND o.sequence_step = 1 AND o.status = 'drafted'
+                  )
+                """
+            ).fetchall()
+        ]
+        for orph in orphans:
+            lid = orph["id"]
+            deferred_cnt = cur.execute(
+                "SELECT COUNT(*) AS c FROM outreach WHERE lead_id = ? AND sequence_step = 1 AND status = 'deferred'",
+                (lid,),
+            ).fetchone()["c"]
+            if deferred_cnt >= MAX_DEFERRED_RETRIES_PER_STEP:
+                if orph.get("email"):
+                    add_to_suppression_list(orph["email"], reason="repeated_soft_bounce_exhausted", conn=conn)
+                cur.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (lid,))
+                cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lid,))
+            else:
+                cur.execute("DELETE FROM outreach WHERE lead_id = ? AND status = 'drafted'", (lid,))
+                cur.execute(
+                    """
+                    INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status, action_taken)
+                    VALUES (?, 'email', ?, '', 1, 'drafted', 'REROUTE_AFTER_BLOCK')
+                    """,
+                    (lid, f"question for {orph.get('company_name') or 'your team'}"),
+                )
+            repaired += 1
+        if repaired:
+            conn.commit()
+            print(f"[DeliveryRecovery] Repaired {repaired} orphaned uncontacted pipeline lead(s) for fresh Touch 1 dispatch.")
+    finally:
+        conn.close()
+    return repaired
