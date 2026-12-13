@@ -379,8 +379,8 @@ class SequenceManager:
                         used_acc_id = res.get("account_id") or use_pref_acc
                         msg_id = res.get("message_id")
                         ops = [(
-                            "UPDATE outreach SET status = 'sent', account_id = ?, message_id = COALESCE(?, message_id), sent_at = CURRENT_TIMESTAMP WHERE id = ?",
-                            (used_acc_id, msg_id, draft["id"]),
+                            "UPDATE outreach SET status = 'sent', subject = ?, body = ?, account_id = ?, message_id = COALESCE(?, message_id), sent_at = CURRENT_TIMESTAMP WHERE id = ?",
+                            (draft["subject"], draft["body"], used_acc_id, msg_id, draft["id"]),
                         )]
                         if used_acc_id and used_acc_id != assigned_acc_id:
                             ops.append(("UPDATE leads SET assigned_account_id = ? WHERE id = ?", (used_acc_id, lead_id)))
@@ -597,7 +597,7 @@ class SequenceManager:
                 acc_id = res.get("account_id")
                 msg_id = res.get("message_id")
                 _exec_new_write([
-                    ("UPDATE outreach SET status = 'sent', account_id = ?, message_id = COALESCE(?, message_id), sent_at = CURRENT_TIMESTAMP WHERE id = ?", (acc_id, msg_id, lead["outreach_id"])),
+                    ("UPDATE outreach SET status = 'sent', subject = ?, body = ?, account_id = ?, message_id = COALESCE(?, message_id), sent_at = CURRENT_TIMESTAMP WHERE id = ?", (lead["subject"], lead["body"], acc_id, msg_id, lead["outreach_id"])),
                     ("UPDATE leads SET status = 'contacted', assigned_account_id = ? WHERE id = ?", (acc_id, lead["id"])),
                 ])
                 new_leads_sent += 1

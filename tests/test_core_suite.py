@@ -115,6 +115,11 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         )
         self.assertEqual(hb_rejected_unknown["category"], "recipient_hard_bounce")
 
+        relay_denied = classify_delivery_failure(
+            "Diagnostic-Code: smtp; 554 5.7.1 <info@drypropertynow.com>: Relay access denied"
+        )
+        self.assertEqual(relay_denied["category"], "recipient_hard_bounce")
+
         quota = classify_delivery_failure(
             "552 5.2.2 The recipient's inbox is out of storage space and inactive. OverQuota"
         )
@@ -810,11 +815,16 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         from core.reply_agent import reply_agent
         from core.timezone_helper import detect_industry_hint, resolve_prospect_timezone
 
+        from core.clean_copywriter import _safe_company_greeting, _safe_first_name, sanitize_body
         self.assertEqual(detect_industry_hint("Barber Plumbing & Supply"), "plumbing")
         self.assertIsNone(detect_industry_hint("Barber Supply Co"))
         self.assertEqual(detect_industry_hint("Family Restaurant Group"), "restaurant")
         self.assertEqual(resolve_prospect_timezone("Honolulu, HI"), "Pacific/Honolulu")
         self.assertEqual(resolve_prospect_timezone("Austin TX"), "America/Chicago")
+        self.assertEqual(_safe_first_name("Ghcsradmin", "Beaver Property Restoration"), "")
+        self.assertEqual(_safe_company_greeting("Plumber Myrtle Beach SC"), "Hi there,")
+        self.assertEqual(_safe_company_greeting("Plumbers of Greensboro"), "Hi there,")
+        self.assertNotIn("plain-text walkthrough", sanitize_body("Hi there,\n\nI can send a 1-minute plain-text walkthrough.\n\n- Ansh").lower())
 
         conn = get_connection()
         cur = conn.cursor()

@@ -228,6 +228,8 @@ def classify_delivery_failure(error_or_dsn_text: str, via_imap: bool = False) ->
             "no such recipient",
             "address could not be found",
             "relaying denied",
+            "relay access denied",
+            "relay not permitted",
             "550 5.4.1 access denied",
             "smtp_rcpt_",
         )

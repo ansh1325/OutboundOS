@@ -79,6 +79,7 @@ class AccountPoolManager:
             SELECT 
                 SUM(CASE WHEN status IN ('sent', 'bounced', 'blocked') THEN 1 ELSE 0 END) as total_sent_7d,
                 SUM(CASE WHEN status = 'bounced' THEN 1 ELSE 0 END) as bounces_7d,
+                SUM(CASE WHEN status = 'bounced' AND COALESCE(sent_at, created_at) >= datetime('now', '-48 hours') THEN 1 ELSE 0 END) as bounces_48h,
                 SUM(CASE WHEN status = 'blocked'
                       OR (status = 'failed' AND (
                           LOWER(COALESCE(error_message, '')) LIKE '%block%'
@@ -88,7 +89,18 @@ class AccountPoolManager:
                           OR LOWER(COALESCE(error_message, '')) LIKE '%spam%'
                           OR LOWER(COALESCE(error_message, '')) LIKE '%rejected%'
                           OR LOWER(COALESCE(error_message, '')) LIKE '%denied%'
-                      )) THEN 1 ELSE 0 END) as blocks_7d
+                      )) THEN 1 ELSE 0 END) as blocks_7d,
+                SUM(CASE WHEN COALESCE(sent_at, created_at) >= datetime('now', '-48 hours') AND (
+                          status = 'blocked'
+                          OR (status = 'failed' AND (
+                              LOWER(COALESCE(error_message, '')) LIKE '%block%'
+                              OR LOWER(COALESCE(error_message, '')) LIKE '%69585%'
+                              OR LOWER(COALESCE(error_message, '')) LIKE '%5.7.%'
+                              OR LOWER(COALESCE(error_message, '')) LIKE '%554%'
+                              OR LOWER(COALESCE(error_message, '')) LIKE '%spam%'
+                              OR LOWER(COALESCE(error_message, '')) LIKE '%rejected%'
+                              OR LOWER(COALESCE(error_message, '')) LIKE '%denied%'
+                          ))) THEN 1 ELSE 0 END) as blocks_48h
             FROM outreach
             WHERE account_id = ?
               AND COALESCE(is_warmup, 0) = 0
@@ -102,6 +114,8 @@ class AccountPoolManager:
         total = row["total_sent_7d"] if row and row["total_sent_7d"] else 0
         bounces = row["bounces_7d"] if row and row["bounces_7d"] else 0
         blocks = row["blocks_7d"] if row and row["blocks_7d"] else 0
+        bounces_48h = row["bounces_48h"] if row and row["bounces_48h"] else 0
+        blocks_48h = row["blocks_48h"] if row and row["blocks_48h"] else 0
         bounce_rate = (bounces / total) if total > 0 else 0.0
         clean_last_7d = (bounces == 0 and blocks == 0)
 
@@ -109,6 +123,8 @@ class AccountPoolManager:
             "total_sent_7d": total,
             "bounces_7d": bounces,
             "blocks_7d": blocks,
+            "bounces_48h": bounces_48h,
+            "blocks_48h": blocks_48h,
             "bounce_rate_7d": bounce_rate,
             "clean_last_7d": clean_last_7d
         }
@@ -119,6 +135,7 @@ class AccountPoolManager:
         total_sent = health.get("total_sent_7d", 0)
         bounces = health.get("bounces_7d", 0)
         blocks = health.get("blocks_7d", 0)
+        recent_issues = (health.get("bounces_48h", 0) > 0) or (health.get("blocks_48h", 0) > 0)
 
         critical_bounce = (bounces >= 3) if total_sent < 20 else (health["bounce_rate_7d"] > 0.08 and bounces >= 3)
         warning_bounce = (bounces >= 2) if total_sent < 20 else (health["bounce_rate_7d"] > 0.03)
@@ -152,7 +169,7 @@ class AccountPoolManager:
             account["health_status"] = "degraded"
             self.invalidate_cache()
             tripped_cooldown = True
-        elif is_warning and account.get("health_status") != "degraded" and account.get("status") == "active":
+        elif is_warning and recent_issues and account.get("health_status") != "degraded" and account.get("status") == "active":
             conn = get_connection()
             try:
                 conn.execute(
@@ -163,6 +180,18 @@ class AccountPoolManager:
             finally:
                 conn.close()
             account["health_status"] = "degraded"
+            self.invalidate_cache()
+        elif (not is_critical) and (not recent_issues) and account.get("health_status") == "degraded" and account.get("status") == "active":
+            conn = get_connection()
+            try:
+                conn.execute(
+                    "UPDATE email_accounts SET health_status = 'healthy', last_error_message = NULL WHERE id = ? AND status = 'active'",
+                    (account["id"],),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            account["health_status"] = "healthy"
             self.invalidate_cache()
 
         return {

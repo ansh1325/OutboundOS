@@ -90,7 +90,12 @@ def _safe_first_name(decision_maker: Optional[str], company_name: str = "") -> s
     if re.search(r"[a-z][A-Z]", first) or any(tok.isupper() for tok in tokens if len(tok) > 2):
         return ""
     f_low = first.lower()
-    if f_low in BAD_NAME_TOKENS or any(sub in f_low for sub in ("form", "ship", "funding", "info", "modal", "wrapper", "btn", "widget")):
+    if f_low in BAD_NAME_TOKENS or any(
+        sub in f_low
+        for sub in ("form", "ship", "funding", "info", "modal", "wrapper", "btn", "widget", "admin", "support", "dispatch", "service", "staff", "guest", "noreply", "webmaster", "office", "desk", "ghcsr")
+    ):
+        return ""
+    if not re.search(r"[aeiouy]", f_low):
         return ""
     co_compact = re.sub(r"[^a-z]", "", (company_name or "").lower())
     if co_compact and len(f_low) >= 4 and (f_low == co_compact[:len(f_low)] or f_low in co_compact):
@@ -122,8 +127,11 @@ def _safe_company_greeting(company_name: str, first_name: str = "") -> str:
             "drainage and", "mold inspection", "sewage backup",
             "restoration in ", "plumbing in ", " office", "request an",
             "concrete contractor", "water, fire", "disaster restoration",
+            "plumbers of ", "plumber of ", "restoration of ",
         )
-    ) or bool(re.search(r"\bin\s+[a-z\s]+(?:,\s*[a-z]{2}|\s+[a-z]{2})$", low)) or (
+    ) or bool(re.search(r"\bin\s+[a-z\s]+(?:,\s*[a-z]{2}|\s+[a-z]{2})$", low)) or bool(
+        re.match(r"^(?:plumber|plumbers|plumbing|water damage|restoration|mold)\b.*\s(?:[A-Za-z]{2}|#\d+)$", clean, re.IGNORECASE)
+    ) or (
         low in ("macon", "peoria", "duluth", "akron", "chicago", "austin", "dallas", "atlanta", "about", "home", "contact", "services", "dry", "needs", "began", "stays", "request an", "water")
     )
     is_domain_like = any(tld in low for tld in (".com", ".net", ".org", ".io", ".co", ".us"))
@@ -201,7 +209,8 @@ def sanitize_body(body: str, max_words: int = 100, append_signature: bool = True
     text = re.sub(r'(?i)\n*(?:-\s*)?aaron\s*$', '', text).strip()
     text = re.sub(r'(?im)\n*(?:-\s*)?growth\s+partner\s*$', '', text).strip()
 
-    # Clean malformed plural possessives and accidental capital after inline comma splice
+    # Clean malformed plural possessives, inline jargon, and accidental capital after comma splice
+    text = re.sub(r"\bplain[- ]text\s+(?:walk[- ]?through|example|demo)\b", "quick walkthrough", text, flags=re.IGNORECASE)
     text = re.sub(r"([A-Za-z]+s)['’]s\b", r"\1'", text)
     text = re.sub(r",[ \t]+(Our|We|When|Rather|Whenever|Instead)\b", lambda m: ", " + m.group(1).lower(), text)
 

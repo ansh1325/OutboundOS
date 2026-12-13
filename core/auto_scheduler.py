@@ -300,6 +300,7 @@ class AutoScheduler:
                 finally:
                     conn_sh.close()
                 from core.account_pool import account_pool
+                account_pool.check_and_resume_cooldown_accounts()
                 account_pool.invalidate_cache()
             except Exception as e:
                 print(f"[AutoScheduler] Account self-healing notice: {e}")
@@ -490,8 +491,13 @@ class AutoScheduler:
 
     async def _scheduler_loop(self):
         """Main persistent outreach & business-hour retry worker loop."""
-        # 1. Boot-up Catch-Up Check: If laptop was turned off and missed a cycle, run immediately
+        # 1. Resume elapsed cooldowns BEFORE boot catch-up so recovered accounts join immediately
         await asyncio.sleep(5)
+        try:
+            from core.account_pool import account_pool
+            account_pool.check_and_resume_cooldown_accounts()
+        except Exception:
+            pass
         if self.should_run_today():
             print("[AutoScheduler] System boot check: triggering immediate catch-up check...")
             try:
@@ -596,19 +602,16 @@ class AutoScheduler:
                     except Exception as e:
                         print(f"[AutoScheduler] Warmup deliverability sweep notice: {e}")
 
-                # Quota-independent 24/7 maintenance (warmup every 4h, bounce rescue 1.5h, reactivation 2h, buffer fill, SecondBrain 20h)
-                if not self._cycle_lock.locked():
+                # Run outreach cycle when due OR quota-independent maintenance on idle ticks (never race both on the same tick)
+                if self.should_run_today() and not (self._held_retry_until and datetime.now() < self._held_retry_until):
+                    if not getattr(self, "_active_cycle_task", None) or self._active_cycle_task.done():
+                        print("[AutoScheduler] Running due outreach cycle check...")
+                        self._active_cycle_task = loop.create_task(self.trigger_cycle_now(trigger_source="scheduled_24h"))
+                elif not self._cycle_lock.locked() and (not getattr(self, "_active_cycle_task", None) or self._active_cycle_task.done()):
                     if not getattr(self, "_bg_jobs_task", None) or self._bg_jobs_task.done():
                         self._bg_jobs_task = loop.create_task(
                             self._run_autonomous_background_jobs(datetime.now().isoformat(), include_warmup_and_replenish=True)
                         )
-
-                if self.should_run_today():
-                    if self._held_retry_until and datetime.now() < self._held_retry_until:
-                        continue
-                    if not getattr(self, "_active_cycle_task", None) or self._active_cycle_task.done():
-                        print("[AutoScheduler] Running due outreach cycle check...")
-                        self._active_cycle_task = loop.create_task(self.trigger_cycle_now(trigger_source="scheduled_24h"))
 
             except asyncio.CancelledError:
                 break
