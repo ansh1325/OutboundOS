@@ -95,6 +95,9 @@ class SafeMailer:
         attachments: Optional[List[Dict[str, Any]]] = None,
         is_reply: bool = False,
         exclude_account_ids: Optional[Set[int]] = None,
+        allowed_account_ids: Optional[List[int]] = None,
+        account_tag: Optional[str] = None,
+        allow_shared_fallback: bool = True,
     ) -> Dict[str, Any]:
         """
         Dispatches plain-text email respecting assigned account continuity, strict 30/day limits,
@@ -215,13 +218,23 @@ class SafeMailer:
                 }
 
         if not account:
-            account = account_pool.get_next_available_account(exclude_account_ids=exclude_account_ids)
+            account = account_pool.get_next_available_account(
+                exclude_account_ids=exclude_account_ids,
+                allowed_account_ids=allowed_account_ids,
+                account_tag=account_tag,
+                allow_shared_fallback=allow_shared_fallback,
+            )
             if not account:
                 summary = account_pool.get_pool_summary()
                 if summary.get("remaining_capacity", 0) > 0:
                     wait_sec = min(60, max(5, int(getattr(account_pool, "get_min_wait_for_available_account", lambda: 15)())))
                     await asyncio.sleep(wait_sec)
-                    account = account_pool.get_next_available_account(exclude_account_ids=exclude_account_ids)
+                    account = account_pool.get_next_available_account(
+                        exclude_account_ids=exclude_account_ids,
+                        allowed_account_ids=allowed_account_ids,
+                        account_tag=account_tag,
+                        allow_shared_fallback=allow_shared_fallback,
+                    )
                     if not account and account_pool.get_pool_summary().get("remaining_capacity", 0) > 0:
                         return {
                             "success": False,

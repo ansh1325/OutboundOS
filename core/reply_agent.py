@@ -188,7 +188,7 @@ class ReplyAgent:
 
         # Get lead and campaign info
         cursor.execute("""
-        SELECT l.*, c.name as campaign_name, c.offer_description, c.icp_description,
+        SELECT l.*, c.name as campaign_name, c.offer_description, c.icp_description, c.strategy_json,
                d.pricing_recommendation, d.conversation_openers
         FROM leads l
         JOIN campaigns c ON l.campaign_id = c.id
@@ -326,19 +326,32 @@ class ReplyAgent:
         else:
             pricing_stage = "INSISTING_REPEAT_ASK"
 
-        raw_offer = lead.get("offer_description") or "24/7 Revenue Rescue: Missed-Call & Emergency Intake"
+        from core.campaign_profile import resolve_campaign_profile
+        profile = resolve_campaign_profile(
+            lead,
+            campaign_id=lead.get("campaign_id"),
+            icp=lead.get("icp_description") or "",
+            offer=lead.get("offer_description") or "",
+            name=lead.get("campaign_name") or "",
+            strategy_json=lead.get("strategy_json"),
+        )
+        sender_name = profile["sender_name"]
+        is_restoration = profile["is_restoration"]
+        is_job = profile["is_job_search"]
+
+        raw_offer = profile["offer"] or "24/7 Revenue Rescue: Missed-Call & Emergency Intake"
         safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", raw_offer).strip() if pricing_stage != "INSISTING_REPEAT_ASK" else raw_offer
         thread_context = "\n".join(thread_lines[-8:]) if thread_lines else "First inbound reply after cold outreach."
 
         cal_link = settings.CALCOM_LINK
-        stripe_link = getattr(settings, "STRIPE_PAYMENT_LINK", "") or ""
+        stripe_link = (getattr(settings, "STRIPE_PAYMENT_LINK", "") or "") if is_restoration else ""
         stripe_note = f"\nCHECKOUT / ONBOARDING LINK (ONLY include when intent == ASYNC_DEAL_READY and they are ready to pay/activate now): {stripe_link}\n" if stripe_link else ""
         from core.feedback_loop import second_brain
         from core.ae_deal_room import ae_deal_room
-        brain_heuristics = second_brain.get_second_brain_heuristics(for_replies=True)
-        objection_playbook = ae_deal_room.get_objection_playbook(fresh_reply)
+        brain_heuristics = second_brain.get_second_brain_heuristics(for_replies=True) if is_restoration else ""
+        objection_playbook = ae_deal_room.get_objection_playbook(fresh_reply) if is_restoration else ""
 
-        asks_free_or_trial = any(
+        asks_free_or_trial = is_restoration and any(
             tok in fresh_reply.lower()
             for tok in ("for free", "free trial", "free pilot", "free test", "is it free", "any trial", "try it free")
         )
@@ -351,7 +364,21 @@ class ReplyAgent:
             else ""
         )
 
-        if pricing_stage == "FIRST_TIME_ASK":
+        if is_job:
+            pricing_guidance = "CANDIDATE CAREER MODE: Never quote agency pricing, retainers, or dollar figures."
+        elif not is_restoration:
+            if pricing_stage == "FIRST_TIME_ASK":
+                pricing_guidance = (
+                    "PRICING STAGE = FIRST_TIME_ASK:\n"
+                    "- Do NOT invent unverified price tiers; briefly explain scope depends on their setup and invite a quick chat or clarify what they need."
+                )
+            elif pricing_stage == "INSISTING_REPEAT_ASK":
+                pricing_guidance = (
+                    f"PRICING STAGE = INSISTING_REPEAT_ASK:\n- Stay grounded ONLY in exact offer terms: {raw_offer} (never invent numbers)."
+                )
+            else:
+                pricing_guidance = "PRICING STAGE = NOT_ASKED:\n- Do NOT mention pricing unless intent is ASYNC_DEAL_READY."
+        elif pricing_stage == "FIRST_TIME_ASK":
             pricing_guidance = (
                 "PRICING STAGE = FIRST_TIME_ASK (STRICT DO-NOT-QUOTE RULE):\n"
                 "- Do NOT state ANY dollar numbers (NEVER write $497, $99, or exact prices) in your first reply to a price question!\n"
@@ -397,8 +424,9 @@ class ReplyAgent:
             + "- Phone Number: None configured—when MEETING_READY, offer the Calendly link or ask for two open times.\n"
         )
 
-        prompt = f"""
-You are writing as Ansh, responding 1-on-1 to a local business owner or team member.
+        if is_restoration:
+            prompt = f"""
+You are writing as {sender_name}, responding 1-on-1 to a local business owner or team member.
 Think with real commercial sense and genuine human warmth: understand what they actually meant, respect boundaries immediately on declines, NEVER ramble about backend setup or claim to be a "developer"/"software builder", and when someone is curious or open, focus clearly on helping them get the missed-call recovery service live so they capture more emergency jobs.
 
 OUR SERVICE (Offer only when relevant—never push on declines!):
@@ -447,19 +475,57 @@ HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
 STRICT VOICE RULES:
-- Address them by first name ("Hi Maria,") when known; ALWAYS sound like a real founder (Ansh) typing a natural message, NEVER an AI assistant.
+- Address them by first name ("Hi Maria,") when known; ALWAYS sound like a real founder ({sender_name}) typing a natural message, NEVER an AI assistant.
 - BANNED AI CLICHES & AI FORMATTING: Never use unicode em-dashes (—) or en-dashes; use regular hyphens (-) or commas. Never write "I hear you", "solid approach", "solid process", "effective approach", "tiny friction point", "smooth out", "capture flow", "intake log", "current workflow", "helps me understand", "before they dial the next", "15-second SMS", "I'd love to", "delighted", "streamline", "anything else you'd like to discuss", "Growth Partner", placeholders like "[Name]", "$X", or semicolons.
 - Never repeat features already stated in THREAD HISTORY.
-- Sign-off rule: ALWAYS sign replies naturally as Ansh ("Thanks,\nAnsh" or "- Ansh") so the prospect clearly knows a real human wrote it (NEVER "Warm regards", "Best regards", "Sincerely", or "Growth Partner").
+- Sign-off rule: ALWAYS sign replies naturally as {sender_name} ("Thanks,\n{sender_name}" or "- {sender_name}") so the prospect clearly knows a real human wrote it (NEVER "Warm regards", "Best regards", "Sincerely", or "Growth Partner").
 
 Return a JSON object with keys:
 "intent", "is_hot_lead", "chosen_actions", "recommended_response", "reasoning"
 """
+            system_prompt = (
+                f"You are writing as {sender_name}, running a done-for-you B2B missed-call recovery service for local restoration contractors. "
+                "Be respectful, concise, commercially clear, and ready to get things done—never claim to be a developer/software builder, never lecture on technical wiring unasked, and never sound automated or pushy."
+            )
+        else:
+            proof_block = f"- Verified Portfolio / Proof Link (share ONLY if asked for work/examples/demo): {profile['proof_url']}\n" if profile.get("proof_url") else ""
+            persona_desc = (
+                f"{sender_name}, a software engineering / AI builder reaching out personally about internships or engineering roles"
+                if is_job
+                else f"{sender_name}, writing 1-on-1 about: {safe_offer} (for {profile['icp']})"
+            )
+            prompt = f"""
+You are writing 1-on-1 as {persona_desc}.
+NEVER mention water damage restoration, missed-call SMS, homeowners, or damage photos unless the prospect asked or it is explicitly in OUR OFFER below.
 
-        system_prompt = (
-            "You are writing as Ansh, running a done-for-you B2B missed-call recovery service for local restoration contractors. "
-            "Be respectful, concise, commercially clear, and ready to get things done—never claim to be a developer/software builder, never lecture on technical wiring unasked, and never sound automated or pushy."
-        )
+OUR OFFER / BACKGROUND:
+{safe_offer}
+{proof_block}{pricing_guidance}
+{timing_block}
+{sender_contact_block}
+THREAD HISTORY:
+{thread_context}
+
+PROSPECT:
+- Company: {lead.get('company_name')}
+- Replying From: {target_reply_email}
+- Website: {lead.get('website')}
+- Location: {lead.get('location', 'USA')}
+
+INCOMING MESSAGE:
+"{fresh_reply}"
+
+INSTRUCTIONS:
+- chosen_actions MUST ALWAYS be ["NONE"].
+- Classify intent strictly as one of: "UNSUBSCRIBE", "WRONG_PERSON", "POLITE_DECLINE", "ACKNOWLEDGEMENT", "QUESTION", "OBJECTION", "MEETING_READY", "OUT_OF_OFFICE", "NEEDS_HUMAN_REVIEW".
+- On declines / "not hiring right now" / wrong person: respect boundaries politely in 1 sentence or leave empty.
+- On questions / "send portfolio/GitHub/resume/example": reply naturally in 2-4 crisp sentences, sharing ONLY verified info and `{profile.get('proof_url') or '(offer to send on reply)'}` if available, with zero sales hype.
+- On MEETING_READY (interview / chat / call request): share `{inbox_email}` and `{cal_link}` cleanly if valid + invite two open times.
+- Sign cleanly with `- {sender_name}` or `Thanks,\n{sender_name}` using plain ASCII hyphens only (no em-dashes, no placeholders like [Name]).
+
+Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_response", "reasoning"
+"""
+            system_prompt = f"You are writing 1-on-1 as {sender_name} with concise human clarity, zero fake claims, and zero restoration boilerplate."
 
         # Deterministic Pre-LLM Opt-Out / Wrong-Recipient / Polite-Decline / Post-Closing Guards
         fresh_low = fresh_reply.lower()
@@ -594,7 +660,9 @@ Return a JSON object with keys:
             (str(getattr(settings, "DEMO_VIDEO_URL", "") or "").strip().startswith("http"))
             or (BASE_DIR / "demo_video" / "25s_revenue_rescue_demo.webm").exists()
         )
-        if wants_video_demo and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
+        if not is_restoration:
+            valid_actions = []
+        elif wants_video_demo and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
             if has_demo_asset and "ATTACH_DEMO_VIDEO" not in prior_actions_taken:
                 if intent == "NEEDS_HUMAN_REVIEW":
                     intent = "QUESTION"
@@ -749,7 +817,7 @@ Return JSON: {{"recommended_response": string}}
             )
             txt = re.sub(
                 r"\[Your Name\]|\{sender_name\}",
-                "Ansh",
+                sender_name,
                 txt,
                 flags=re.IGNORECASE,
             )
@@ -780,8 +848,8 @@ Return JSON: {{"recommended_response": string}}
                     flags=re.IGNORECASE,
                 )
             txt = re.sub(r"(?im)\n*(?:-\s*)?growth\s+partner\s*$", "", txt).strip()
-            if txt and "ansh" not in txt.splitlines()[-1].lower() and (len(txt.splitlines()) < 2 or "ansh" not in txt.splitlines()[-2].lower()):
-                txt = f"{txt}\n\nThanks,\nAnsh"
+            if txt and sender_name.lower() not in txt.splitlines()[-1].lower() and (len(txt.splitlines()) < 2 or sender_name.lower() not in txt.splitlines()[-2].lower()):
+                txt = f"{txt}\n\nThanks,\n{sender_name}"
             return txt
 
         # Pre-send Human Kindness & Quality Critic Gate (polish both before and after!)
@@ -803,8 +871,8 @@ Return JSON: {{"recommended_response": string}}
                         "4. PRICING STAGE is FIRST_TIME_ASK or NOT_ASKED and our reply writes ANY '$' symbol or price estimate ($X to $Y, $497, $99). Note: on FIRST_TIME_ASK, NOT quoting numbers and offering to discuss exact pricing based on their setup IS intentional and GOOD—do NOT ask to add numbers.\n"
                         f"5. If overlap_followup is true or age_hours >= 24, our reply pretends it's an instant reply without briefly acknowledging the delay.\n"
                         f"6. Note: when DETECTED INTENT is MEETING_READY, sharing direct email AND our calendar link ({cal_link}) is intentional and helpful—do NOT strip it.\n"
-                        "7. Check if our draft unnecessarily calls us a 'developer'/'software builder'/'small tool' or over-explains backend wiring mechanics unasked instead of moving forward cleanly.\n"
-                        'Return ONLY JSON: {"send_ok": true/false, "reason": "short reason", "better_reply": "optional natural warm replacement (NO brackets like [Name], NO $ figures on FIRST_TIME_ASK) or empty"}'
+                        + ("7. Check if our draft unnecessarily calls us a 'developer'/'software builder'/'small tool' or over-explains backend wiring mechanics unasked instead of moving forward cleanly.\n" if is_restoration else f"7. Reject any leaked water-damage/restoration/homeowner boilerplate if unrelated to {profile['offer'][:80]}.\n")
+                        + 'Return ONLY JSON: {"send_ok": true/false, "reason": "short reason", "better_reply": "optional natural warm replacement (NO brackets like [Name], NO $ figures on FIRST_TIME_ASK) or empty"}'
                     )
                     critic = await llm.generate_json(
                         critic_prompt,

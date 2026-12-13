@@ -25,8 +25,8 @@ class AutonomousReactivationAgent:
 
             # Find leads where they replied, AND their MOST RECENT outreach/reply was 2-14 days ago
             cursor.execute("""
-            SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id,
-                   c.name as campaign_name,
+            SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id, l.campaign_id,
+                   c.name as campaign_name, c.offer_description, c.icp_description, c.strategy_json,
                    o.id as last_outreach_id, o.sequence_step, o.subject, o.body, o.sent_at, o.message_id
             FROM leads l
             JOIN campaigns c ON l.campaign_id = c.id
@@ -48,9 +48,11 @@ class AutonomousReactivationAgent:
             candidates = [dict(r) for r in cursor.fetchall()]
 
             cursor.execute("""
-            SELECT l.id, l.company_name, l.email, l.status, l.location, l.phone, l.assigned_account_id,
+            SELECT l.id, l.company_name, l.email, l.status, l.location, l.phone, l.assigned_account_id, l.campaign_id,
+                   c.name as campaign_name, c.offer_description, c.icp_description, c.strategy_json,
                    o.subject, o.message_id, o.action_taken
             FROM leads l
+            JOIN campaigns c ON l.campaign_id = c.id
             JOIN outreach o ON o.id = (
                 SELECT MAX(o2.id) FROM outreach o2
                 WHERE o2.lead_id = l.id AND o2.status IN ('sent', 'replied')
@@ -175,14 +177,27 @@ class AutonomousReactivationAgent:
                 print(f"[Reactivation] Skipping {cand['company_name']}: prior intent was {last_intent_row['detected_intent']}.")
                 continue
 
+            from core.campaign_profile import resolve_campaign_profile
             from core.timezone_helper import is_within_prospect_business_hours
-            in_win_c, _ = is_within_prospect_business_hours(cand.get("location", ""))
+            prof_c = resolve_campaign_profile(
+                campaign_id=cand.get("campaign_id"),
+                icp=cand.get("icp_description") or "",
+                offer=cand.get("offer_description") or "",
+                name=cand.get("campaign_name") or "",
+                location=cand.get("location") or "",
+                strategy_json=cand.get("strategy_json"),
+            )
+            in_win_c, _ = is_within_prospect_business_hours(
+                cand.get("location", ""),
+                allow_sundays=prof_c["allow_sundays"],
+            )
             if not in_win_c:
                 continue
 
             evaluation = await self._evaluate_and_draft_reactivation(
                 company_name=cand["company_name"],
-                thread_history="\n".join(thread_text[-6:])
+                thread_history="\n".join(thread_text[-6:]),
+                profile=prof_c,
             )
 
             if not evaluation.get("should_reactivate"):
@@ -215,7 +230,10 @@ class AutonomousReactivationAgent:
                 subject=subject,
                 body=draft_body,
                 in_reply_to=cand.get("message_id"),
-                preferred_account_id=assigned_acc_id
+                preferred_account_id=assigned_acc_id,
+                allowed_account_ids=prof_c["allowed_account_ids"],
+                account_tag=prof_c["account_tag"],
+                allow_shared_fallback=not bool(prof_c["strategy"].get("strict_inbox_isolation")),
             )
 
             if res.get("success"):
@@ -276,13 +294,23 @@ class AutonomousReactivationAgent:
                     c_u.close()
                 continue
 
+            from core.campaign_profile import resolve_campaign_profile
             from core.timezone_helper import is_within_prospect_business_hours
-            in_win, _ = is_within_prospect_business_hours(sm.get("location", ""))
+            prof_sm = resolve_campaign_profile(
+                campaign_id=sm.get("campaign_id"),
+                icp=sm.get("icp_description") or "",
+                offer=sm.get("offer_description") or "",
+                name=sm.get("campaign_name") or "",
+                location=sm.get("location") or "",
+                strategy_json=sm.get("strategy_json"),
+            )
+            in_win, _ = is_within_prospect_business_hours(sm.get("location", ""), allow_sundays=prof_sm["allow_sundays"])
             if not in_win:
                 continue
 
             from config import settings
             co_name = sm.get("company_name") or "your team"
+            sender_sm = prof_sm["sender_name"]
             subject = (sm.get("subject") or "quick follow up").strip()
             if not subject.lower().startswith("re:"):
                 subject = f"Re: {subject}"
@@ -294,12 +322,20 @@ class AutonomousReactivationAgent:
                 if has_real_cal
                 else ""
             )
-            nudge_body = (
-                f"Hi there,\n\n"
-                f"Just following up briefly on my note below for {co_name} in case things got busy on job sites this week.\n\n"
-                f"{cal_line}"
-                f"Would you like to run a quick test on your own phone this week, or just reply with two times that work?\n\n- Ansh"
-            )
+            if prof_sm["is_restoration"]:
+                nudge_body = (
+                    f"Hi there,\n\n"
+                    f"Just following up briefly on my note below for {co_name} in case things got busy on job sites this week.\n\n"
+                    f"{cal_line}"
+                    f"Would you like to run a quick test on your own phone this week, or just reply with two times that work?\n\n- {sender_sm}"
+                )
+            else:
+                nudge_body = (
+                    f"Hi there,\n\n"
+                    f"Just following up briefly on my note below with {co_name} in case your week got busy.\n\n"
+                    f"{cal_line}"
+                    f"Happy to work around two windows that suit your calendar.\n\n- {sender_sm}"
+                )
 
             res = await safe_mailer.send_plain_email(
                 to_email=sm["email"],
@@ -307,6 +343,9 @@ class AutonomousReactivationAgent:
                 body=nudge_body,
                 in_reply_to=sm.get("message_id"),
                 preferred_account_id=assigned_acc_id,
+                allowed_account_ids=prof_sm["allowed_account_ids"],
+                account_tag=prof_sm["account_tag"],
+                allow_shared_fallback=not bool(prof_sm["strategy"].get("strict_inbox_isolation")),
                 is_reply=True,
             )
             if res.get("success"):
@@ -327,10 +366,28 @@ class AutonomousReactivationAgent:
 
         return {"status": "completed", "reactivated_count": reactivated_count}
 
-    async def _evaluate_and_draft_reactivation(self, company_name: str, thread_history: str) -> Dict[str, Any]:
+    async def _evaluate_and_draft_reactivation(
+        self,
+        company_name: str,
+        thread_history: str,
+        profile: Dict[str, Any] = None,
+    ) -> Dict[str, Any]:
         """Uses AI to inspect conversation context and decide whether to send a polite 1-sentence check-in."""
+        prof = profile or {"mode": "missed_call_restoration", "is_restoration": True, "sender_name": "Ansh", "offer": ""}
+        sender_name = prof.get("sender_name", "Ansh")
+        is_restoration = bool(prof.get("is_restoration", True))
+        ctx_desc = (
+            f"{company_name} (a water damage restoration contractor)"
+            if is_restoration
+            else f"{company_name} regarding: {prof.get('offer') or 'our outreach thread'}"
+        )
+        nudge_ask = (
+            "Ask simply if they'd still like to see the short 1-minute walkthrough video we recorded for a local restoration shop or test how it runs on their phone."
+            if is_restoration
+            else "Write a polite, low-pressure 1-sentence follow-up fitting this exact conversation (NEVER mention water damage restoration, homeowners, or missed-call SMS)."
+        )
         prompt = f"""
-Analyze this B2B email conversation with {company_name} (a water damage restoration contractor).
+Analyze this email conversation with {ctx_desc}.
 
 Thread History:
 {thread_history}
@@ -340,7 +397,7 @@ CRITICAL RULES:
 2. If the prospect explicitly asked not to be contacted or said no, return "should_reactivate": false, "detected_status": "unsubscribed".
 3. If the prospect asked to be contacted at a future date (e.g. "call me next month", "in 2 weeks"), return "should_reactivate": false, "reason": "deferred".
 4. ONLY return "should_reactivate": true if the prospect asked a real question or showed active curiosity, we answered, and then they went completely silent for 48+ hours without scheduling.
-5. If eligible, write a warm, 1-2 sentence zero-pressure check-in in plain text (under 35 words) signed "- Ansh". Never use unicode em-dashes, "visual capture", "visual workflow", "plain-text walkthrough", or "just bumping this". Ask simply if they'd still like to see the short 1-minute walkthrough video we recorded for a local restoration shop or test how it runs on their phone.
+5. If eligible, write a warm, 1-2 sentence zero-pressure check-in in plain text (under 35 words) signed "- {sender_name}". Never use unicode em-dashes, "visual capture", "visual workflow", "plain-text walkthrough", or "just bumping this". {nudge_ask}
 
 Return valid JSON with:
 {{

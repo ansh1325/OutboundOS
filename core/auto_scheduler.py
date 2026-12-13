@@ -262,15 +262,18 @@ class AutoScheduler:
             print(f"[AutoScheduler] 24h warmup report notice: {e}")
         return False
 
-    def _get_primary_active_campaign_id(self) -> Optional[int]:
+    def _get_active_campaign_ids(self) -> List[int]:
         conn = get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT id FROM campaigns WHERE status = 'active' ORDER BY id DESC LIMIT 1")
-            row = cursor.fetchone()
-            return row["id"] if row else None
+            cursor.execute("SELECT id FROM campaigns WHERE status = 'active' ORDER BY id DESC")
+            return [int(r["id"]) for r in cursor.fetchall()]
         finally:
             conn.close()
+
+    def _get_primary_active_campaign_id(self) -> Optional[int]:
+        ids = self._get_active_campaign_ids()
+        return ids[0] if ids else None
 
     async def trigger_cycle_now(self, trigger_source: str = "auto") -> Dict[str, Any]:
         """Executes warmup, lead replenishment (buffer-aware), cold sequence dispatch, and recovery."""
@@ -378,42 +381,50 @@ class AutoScheduler:
             return res
 
     async def _run_replenish_if_due(self, now_str: str) -> int:
-        """Maintains a healthy lead reservoir regardless of whether today's cold quota already finished."""
+        """Maintains a healthy lead reservoir across ALL active campaigns."""
         from core.lead_replenisher import lead_replenisher
         from core.account_pool import account_pool
         try:
             pool_summary = account_pool.get_pool_summary()
             daily_cap = pool_summary.get("total_capacity_today", 30)
             remaining_cap = pool_summary.get("remaining_capacity", 0)
-            camp_id = self._get_primary_active_campaign_id()
-            if camp_id is None:
+            camp_ids = self._get_active_campaign_ids()
+            if not camp_ids:
                 return 0
-            current_buf = lead_replenisher.get_uncontacted_lead_count(camp_id)
-            low_threshold = max(30, min(500, remaining_cap or daily_cap))
-            low_buffer = current_buf < low_threshold
+            per_camp_threshold = max(20, min(500, remaining_cap or daily_cap) // max(1, len(camp_ids)))
+            any_low = any(
+                lead_replenisher.get_uncontacted_lead_count(cid) < per_camp_threshold
+                for cid in camp_ids
+            )
             should_replenish = self._hours_since_state("last_replenish_run", min_hours=20.0) or (
-                low_buffer and self._hours_since_state("last_replenish_run", min_hours=0.25)
+                any_low and self._hours_since_state("last_replenish_run", min_hours=0.25)
             )
             if not should_replenish:
                 return 0
-            deficit = max(15, low_threshold - current_buf)
-            dynamic_batch = min(100, max(20, deficit))
-            replenish_res = await asyncio.wait_for(
-                lead_replenisher.ensure_lead_buffer(
-                    campaign_id=camp_id,
-                    min_buffer=low_threshold,
-                    batch_size=dynamic_batch,
-                ),
-                timeout=120.0,
-            )
+            total_added = 0
+            for cid in camp_ids:
+                current_buf = lead_replenisher.get_uncontacted_lead_count(cid)
+                if current_buf >= per_camp_threshold and not self._hours_since_state("last_replenish_run", min_hours=20.0):
+                    continue
+                deficit = max(15, per_camp_threshold - current_buf)
+                dynamic_batch = min(80, max(15, deficit))
+                replenish_res = await asyncio.wait_for(
+                    lead_replenisher.ensure_lead_buffer(
+                        campaign_id=cid,
+                        min_buffer=per_camp_threshold,
+                        batch_size=dynamic_batch,
+                    ),
+                    timeout=110.0,
+                )
+                added = int(replenish_res.get("added", 0) or 0)
+                if added > 0:
+                    total_added += added
+                    print(f"[AutoScheduler] Lead replenishment (campaign #{cid}): +{added} fresh leads added to reservoir.")
             set_system_state("last_replenish_run", now_str)
-            added = int(replenish_res.get("added", 0) or 0)
-            if added > 0:
-                print(f"[AutoScheduler] Lead replenishment: +{added} fresh leads added to reservoir.")
-            return added
+            return total_added
         except asyncio.TimeoutError:
             set_system_state("last_replenish_run", now_str)
-            print("[AutoScheduler] Lead replenishment wave timeboxed (120s); wrapping cleanly.")
+            print("[AutoScheduler] Lead replenishment wave timeboxed (110s); wrapping cleanly.")
         except Exception as e:
             print(f"[AutoScheduler] Lead replenishment notice: {e}")
         return 0
@@ -645,8 +656,9 @@ class AutoScheduler:
         eff_quota = max(total_cap, sent_today + remaining_cap)
         raw_pct = round((sent_today / eff_quota) * 100.0, 1) if eff_quota > 0 else 100.0
         comp_pct = min(99.9, raw_pct) if remaining_cap > 0 else 100.0
-        camp_id = self._get_primary_active_campaign_id()
-        ready_buf = lead_replenisher.get_uncontacted_lead_count(camp_id) if camp_id is not None else 0
+        camp_ids = self._get_active_campaign_ids()
+        camp_id = camp_ids[0] if camp_ids else None
+        ready_buf = sum(lead_replenisher.get_uncontacted_lead_count(cid) for cid in camp_ids)
         waiting_hours = bool(self._held_retry_until and datetime.now() < self._held_retry_until)
         audience_windows_info: Dict[str, Any] = {}
         if camp_id is not None:

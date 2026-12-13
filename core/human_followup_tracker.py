@@ -28,9 +28,27 @@ def _parse_utc(ts_str: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def _build_suggested_followup(company_name: str, step_num: int, prospect_name_hint: str = "") -> str:
+def _build_suggested_followup(company_name: str, step_num: int, prospect_name_hint: str = "", mode: str = "missed_call_restoration") -> str:
     target = prospect_name_hint.strip() or "there"
     co = company_name or "your team"
+    if mode == "job_search":
+        templates = {
+            1: f"Hey {target}, just following up briefly in case my last note got buried - still excited about what {co} is building.",
+            2: f"Hi {target}, happy to share a quick walkthrough of my recent projects whenever you have a spare few minutes this week.",
+            3: f"Hey {target}, checking in one more time on whether the team at {co} has capacity for an intern or contributor right now.",
+            4: f"Hi {target}, should I keep {co} on my radar for upcoming engineering roles this quarter, or is hiring paused for now?",
+            5: f"Hey {target}, won't keep crowding your inbox - appreciate your time and feel free to reply anytime if a spot opens up at {co}.",
+        }
+        return templates.get(step_num, templates[5])
+    if mode != "missed_call_restoration":
+        templates = {
+            1: f"Hey {target}, just checking in to see if you had a chance to look over my previous note for {co}.",
+            2: f"Hi {target}, keeping this quick - happy to send over a brief concrete example tailored to {co} if useful.",
+            3: f"Hey {target}, open to a short 10-minute chat this week if exploring this makes sense for {co}.",
+            4: f"Hi {target}, should I keep this on the radar for {co}, or is it not a priority right now?",
+            5: f"Hey {target}, won't keep crowding your inbox - feel free to reply anytime if things shift at {co}.",
+        }
+        return templates.get(step_num, templates[5])
     templates = {
         1: f"Hey {target}, just checking in to see if you had a chance to look over that walkthrough for {co}. Curious what you thought.",
         2: f"Hi {target}, keeping this quick - any thoughts on how that missed-call text workflow would fit with what {co} already runs?",
@@ -63,7 +81,8 @@ class HumanFollowupTracker:
             rows = cur.execute(
                 """
                 SELECT l.id, l.company_name, l.email, l.location, l.status,
-                       l.assigned_account_id, l.decision_maker, l.created_at,
+                       l.assigned_account_id, l.campaign_id, l.decision_maker, l.created_at,
+                       c.name AS campaign_name, c.offer_description, c.icp_description, c.strategy_json,
                        COALESCE(l.human_followup_count, 0) AS human_followup_count,
                        l.human_last_outbound_at, l.human_last_nudge_at,
                        ea.email AS inbox_email,
@@ -107,6 +126,7 @@ class HumanFollowupTracker:
                            ORDER BY pm.id DESC LIMIT 1
                        ) AS reply_sender_email
                 FROM leads l
+                LEFT JOIN campaigns c ON l.campaign_id = c.id
                 LEFT JOIN email_accounts ea ON l.assigned_account_id = ea.id
                 WHERE COALESCE(l.human_handoff, 0) = 1
                   AND COALESCE(l.human_followup_count, 0) < ?
@@ -172,7 +192,15 @@ class HumanFollowupTracker:
                 )
                 if sig_m:
                     first_hint = _safe_first_name(sig_m.group(1), company_name=company)
-            suggested = _build_suggested_followup(company, next_step, prospect_name_hint=first_hint)
+            from core.campaign_profile import resolve_campaign_profile
+            prof_hf = resolve_campaign_profile(
+                campaign_id=item.get("campaign_id"),
+                icp=item.get("icp_description") or "",
+                offer=item.get("offer_description") or "",
+                name=item.get("campaign_name") or "",
+                strategy_json=item.get("strategy_json"),
+            )
+            suggested = _build_suggested_followup(company, next_step, prospect_name_hint=first_hint, mode=prof_hf["mode"])
 
             final_note = (
                 "\n\n<i>This is reminder 5/5—after this I won't prompt you to follow up again unless they reply.</i>"

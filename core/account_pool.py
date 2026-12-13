@@ -573,14 +573,15 @@ class AccountPoolManager:
         self,
         min_cooldown_seconds: int = 240,
         exclude_account_ids: Optional[Set[int]] = None,
+        allowed_account_ids: Optional[List[int]] = None,
+        account_tag: Optional[str] = None,
+        allow_shared_fallback: bool = True,
     ) -> Optional[Dict[str, Any]]:
         """
         Independent Per-Account Pacing & Interleaving Round-Robin Selector:
         - Evaluates each inbox independently (Account A and Account B have zero relation).
-        - Enforces a 4-minute (240s) time lag per individual account.
-        - Account A cooling down for 4 mins does NOT block Account B, C, D from sending!
-        - Interleaves smoothly across ready inboxes in round-robin fashion.
-        - Selects the ready account with the lowest sends today and earliest last-send timestamp.
+        - Supports campaign-scoped inbox isolation via allowed_account_ids or account_tag
+          (so personal job/career inboxes never mix with bulk cold-agency domains).
         """
         self.check_and_resume_cooldown_accounts()
         conn = get_connection()
@@ -590,6 +591,25 @@ class AccountPoolManager:
             accounts = [dict(r) for r in cursor.fetchall()]
         finally:
             conn.close()
+
+        if not accounts:
+            return None
+
+        allowed_set = {int(x) for x in allowed_account_ids} if allowed_account_ids else None
+        req_tag = (account_tag or "").strip().lower()
+        if allowed_set is not None:
+            accounts = [a for a in accounts if int(a["id"]) in allowed_set]
+        elif req_tag:
+            tagged = [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() == req_tag]
+            if tagged:
+                accounts = tagged
+            elif req_tag == "career" and not allow_shared_fallback:
+                return None
+            else:
+                accounts = [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() in ("general", "", "agency")]
+        else:
+            # General/agency pools never accidentally pull from isolated personal 'career' accounts
+            accounts = [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() != "career"]
 
         if not accounts:
             return None
@@ -724,6 +744,7 @@ class AccountPoolManager:
                 "warmup_mode": acc.get("is_warmup_enabled", 1),
                 "active_days": days_active,
                 "stage": stage_label,
+                "account_tag": str(acc.get("account_tag") or "general"),
                 "last_error": acc.get("last_error_message"),
                 "status": status
             })

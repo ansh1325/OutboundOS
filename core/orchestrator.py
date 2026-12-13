@@ -122,13 +122,17 @@ class GTMOrchestrator:
                 # 4. Generate 5-Touch High-Converting Sequence (Strict <70 words on Touch 1, <35 words follow-ups)
                 await notify("copywriting", f"Drafting 5-touch high-converting follow-up sequence for {company_name}...")
                 primary_pain = audit_result.get("identified_pain_points", ["friction in mobile client intake"])[0]
+                strat_json_str = json.dumps(strategy) if isinstance(strategy, dict) else "{}"
+                from core.campaign_profile import resolve_campaign_profile
+                camp_prof = resolve_campaign_profile(campaign_id=campaign_id, icp=icp, offer=offer, location=location, strategy_json=strategy)
                 seq = await generate_safe_sequence(
                     company_name=company_name,
                     website=website,
                     offer=offer,
                     detected_pain=primary_pain,
                     decision_maker=lead_info.get("decision_maker", ""),
-                    icp=icp
+                    icp=icp,
+                    strategy_json=strat_json_str,
                 )
 
                 # Save all 5 spaced sequence steps (Touch 1 to Touch 5: Days 1, 3, 7, 11, 15)
@@ -159,7 +163,8 @@ class GTMOrchestrator:
 
                 # 6. Auto-send Step 1 if requested and daily cap allows + prospect is inside business hours + QA clean
                 if auto_send_first_email and lead_info["email"]:
-                    in_window, _tz_desc = safe_mailer.is_within_business_hours(location)
+                    from core.timezone_helper import is_within_prospect_business_hours
+                    in_window, _tz_desc = is_within_prospect_business_hours(location, allow_sundays=camp_prof["allow_sundays"])
                     if in_window and safe_mailer.can_send_today():
                         from core.sales_qa_gate import sales_qa_gate
                         qa_subj, qa_body, qa_rep = await sales_qa_gate.ensure_send_ready(
@@ -174,6 +179,9 @@ class GTMOrchestrator:
                                 to_email=lead_info["email"],
                                 subject=qa_subj,
                                 body=qa_body,
+                                allowed_account_ids=camp_prof["allowed_account_ids"],
+                                account_tag=camp_prof["account_tag"],
+                                allow_shared_fallback=not bool(camp_prof["strategy"].get("strict_inbox_isolation")),
                             )
                             from database import get_connection
                             acc_id = res.get("account_id")

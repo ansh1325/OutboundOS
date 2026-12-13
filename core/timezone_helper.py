@@ -566,7 +566,19 @@ def evaluate_prospect_send_timing(
     """
     from config import settings
     if allow_sundays is None:
-        allow_sundays = getattr(settings, "SEND_ON_SUNDAYS", True)
+        if strategy_json is not None or campaign_id is not None:
+            try:
+                from core.campaign_profile import resolve_campaign_profile
+                prof = resolve_campaign_profile(
+                    campaign_id=campaign_id,
+                    icp=industry or "",
+                    strategy_json=strategy_json,
+                )
+                allow_sundays = bool(prof.get("allow_sundays"))
+            except Exception:
+                allow_sundays = getattr(settings, "SEND_ON_SUNDAYS", True)
+        else:
+            allow_sundays = getattr(settings, "SEND_ON_SUNDAYS", True)
 
     prospect_now, tz_name = get_prospect_local_time(location)
     hour_decimal = prospect_now.hour + (prospect_now.minute / 60.0)

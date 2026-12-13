@@ -755,6 +755,8 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
             _mark_rescue_attempted(lead["id"])
             continue
 
+        from core.campaign_profile import resolve_campaign_profile
+        prof_dr = resolve_campaign_profile(campaign_id=lead.get("campaign_id"))
         chosen = None
         for cand in hunter_res.get("emails") or []:
             c_em = (cand.get("email") or "").strip().lower()
@@ -762,7 +764,12 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
                 continue
             if is_email_suppressed(c_em):
                 continue
-            if not is_clean_lead_email(c_em, website_domain=site_dom):
+            if not is_clean_lead_email(
+                c_em,
+                website_domain=site_dom,
+                allow_career_roles=prof_dr["allow_career_roles"],
+                allow_global_tlds=prof_dr["allow_global_tlds"],
+            ):
                 continue
             c_stat = cand.get("status") or ""
             c_conf = int(cand.get("confidence") or 0)

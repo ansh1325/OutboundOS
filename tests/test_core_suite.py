@@ -923,9 +923,150 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         with patch("core.auto_scheduler.auto_scheduler.start", lambda: None), \
              patch("core.auto_scheduler.auto_scheduler.stop", lambda: None):
             client = TestClient(app_mod.app)
-            for path in ("/", "/chat", "/crm", "/followups", "/demo", "/api/scheduler/status", "/api/pool-stats", "/api/revops/executive-summary", "/api/second-brain/telemetry"):
+            for path in ("/", "/chat", "/crm", "/followups", "/demo", "/api/scheduler/status", "/api/pool-stats", "/api/revops/executive-summary", "/api/second-brain/telemetry", "/api/campaigns"):
                 resp = client.get(path)
                 self.assertEqual(resp.status_code, 200, f"{path} -> {resp.status_code}")
+
+    def test_universal_agency_and_job_search_isolation_zero_bleed(self):
+        """Verify job_search & general_b2b campaigns isolate inboxes, timing, copy, followups, and replies with zero restoration bleed."""
+        from core.campaign_profile import resolve_campaign_profile
+        from core.account_pool import account_pool
+        from core.clean_copywriter import generate_dynamic_touch1
+        from core.sequence_manager import sequence_manager
+        from core.reply_agent import reply_agent
+        from core.timezone_helper import evaluate_prospect_send_timing
+        from fastapi.testclient import TestClient
+        import app as app_mod
+
+        p_rest = resolve_campaign_profile(icp="US Water Damage Restoration", offer="24/7 Missed-Call SMS & Damage Photo")
+        p_b2b = resolve_campaign_profile(icp="Shopify Plus DTC Brands", offer="Checkout speed optimization & CRO sprints")
+        p_job = resolve_campaign_profile(icp="Seed AI engineering teams hiring interns", offer="Built Python & multi-agent systems end-to-end")
+
+        self.assertEqual(p_rest["mode"], "missed_call_restoration")
+        self.assertTrue(p_rest["allow_sundays"])
+        self.assertEqual(p_rest["max_cold_touches"], 5)
+
+        self.assertEqual(p_b2b["mode"], "general_b2b")
+        self.assertFalse(p_b2b["allow_sundays"])
+
+        self.assertEqual(p_job["mode"], "job_search")
+        self.assertEqual(p_job["account_tag"], "career")
+        self.assertEqual(p_job["max_cold_touches"], 3)
+        self.assertTrue(p_job["allow_career_roles"])
+        self.assertFalse(p_job["allow_sundays"])
+
+        # Sunday evaluation: restoration allows Sundays, job_search holds Sundays
+        from datetime import datetime
+        sun_dt = datetime(2026, 12, 13, 10, 0, 0)  # Sunday morning
+        with patch("core.timezone_helper.get_prospect_local_time", return_value=(sun_dt, "America/Los_Angeles")):
+            self.assertFalse(evaluate_prospect_send_timing("San Francisco, CA", strategy_json='{"campaign_mode": "job_search"}')["allowed"])
+            self.assertTrue(evaluate_prospect_send_timing("San Francisco, CA", strategy_json='{"campaign_mode": "missed_call_restoration"}')["allowed"])
+
+        # Isolated account routing: career inbox strictly separated from general pool
+        from database import add_email_account
+        gen_id = add_email_account("gen@agency.com", "gen@agency.com", "pw", name="Ansh", is_warmup=0, account_tag="general")
+        job_id = add_email_account("personal@gmail.com", "personal@gmail.com", "pw", name="Ansh", is_warmup=0, account_tag="career")
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-2 days') WHERE id IN (?, ?)", (gen_id, job_id))
+        conn.commit()
+        conn.close()
+
+        picked_gen = account_pool.get_next_available_account(min_cooldown_seconds=0)
+        picked_job = account_pool.get_next_available_account(min_cooldown_seconds=0, account_tag="career", allow_shared_fallback=False)
+        self.assertEqual(picked_gen["id"], gen_id)
+        self.assertEqual(picked_job["id"], job_id)
+
+        # Fallback Touch 1 + JIT Followup + Reply dry_run must NEVER bleed water damage restoration copy
+        with patch("core.clean_copywriter.llm.generate_json", return_value={}):
+            t1_job = asyncio.run(generate_dynamic_touch1(
+                company_name="Acme AI Labs",
+                city="San Francisco",
+                decision_maker="Maya Chen",
+                offer="Built autonomous Python systems & distributed backend APIs",
+                icp="AI engineering teams hiring interns",
+                campaign_mode="job_search",
+            ))
+            t1_b2b = asyncio.run(generate_dynamic_touch1(
+                company_name="Glow Commerce",
+                city="Austin",
+                decision_maker="Alex Rivera",
+                offer="Checkout conversion optimization for Shopify brands",
+                icp="Shopify DTC Brands",
+                campaign_mode="general_b2b",
+            ))
+        for res in (t1_job, t1_b2b):
+            low_txt = (res["subject"] + "\n" + res["body"]).lower()
+            for leaked in ("water damage", "homeowner", "damage photo", "restoration"):
+                self.assertNotIn(leaked, low_txt)
+
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO campaigns (name, offer_description, icp_description, target_location, status, strategy_json) "
+            "VALUES ('AI Eng Internships', 'Built production Python & AI systems', 'AI Startups', 'San Francisco, CA', 'active', ?)",
+            ('{"campaign_mode":"job_search","proof_url":"https://github.com/ansh","account_tag":"career"}',),
+        )
+        j_cid = cur.lastrowid
+        cur.execute(
+            "INSERT INTO leads (campaign_id, company_name, website, email, location, status, assigned_account_id) "
+            "VALUES (?, 'Acme AI', 'https://acme.ai', 'maya@acme.ai', 'San Francisco, CA', 'replied', ?)",
+            (j_cid, job_id),
+        )
+        j_lid = cur.lastrowid
+        cur.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at, reply_snippet) "
+            "VALUES (?, ?, 'email', 'acme ai team', 'Interested in interning.', 1, 'sent', datetime('now', '-3 days'), 'Can you send your GitHub?')",
+            (j_lid, job_id),
+        )
+        conn.commit()
+        conn.close()
+
+        with patch("core.llm_client.llm.generate_json", return_value={}):
+            fu_row = asyncio.run(sequence_manager.generate_just_in_time_followup(
+                {
+                    "id": j_lid,
+                    "campaign_id": j_cid,
+                    "company_name": "Acme AI",
+                    "location": "San Francisco, CA",
+                    "subject": "acme ai team",
+                    "body": t1_job["body"],
+                    "offer_description": "Built production Python & AI systems",
+                    "icp_description": "AI Startups",
+                    "strategy_json": '{"campaign_mode":"job_search"}',
+                },
+                step=2,
+                cursor=None,
+                conn=None,
+            ))
+        self.assertIsNotNone(fu_row)
+        self.assertNotIn("homeowner", fu_row["body"].lower())
+        self.assertNotIn("restoration", fu_row["body"].lower())
+
+        fake_job_reply = {
+            "intent": "QUESTION",
+            "is_hot_lead": True,
+            "chosen_actions": ["NONE"],
+            "recommended_response": "Happy to share my GitHub here: https://github.com/ansh\n\nThanks,\nAnsh",
+            "reasoning": "Candidate sharing requested GitHub link.",
+        }
+        with patch("core.reply_agent.llm.generate_json", return_value=fake_job_reply):
+            rep_res = asyncio.run(reply_agent.analyze_and_respond(j_lid, "Sure, can you send your GitHub?", dry_run=True))
+        self.assertEqual(rep_res["intent"], "QUESTION")
+        self.assertEqual(rep_res["attachments"], [])
+
+        # Verify campaign & account tag management HTTP routes work cleanly
+        with patch("core.auto_scheduler.auto_scheduler.start", lambda: None), \
+             patch("core.auto_scheduler.auto_scheduler.stop", lambda: None):
+            client = TestClient(app_mod.app)
+            r_list = client.get("/api/campaigns")
+            self.assertEqual(r_list.status_code, 200)
+            self.assertTrue(any(c["campaign_mode"] == "job_search" for c in r_list.json()["campaigns"]))
+            r_tag = client.post(f"/api/accounts/{gen_id}/tag", json={"account_tag": "agency"})
+            self.assertEqual(r_tag.status_code, 200)
+            self.assertEqual(r_tag.json()["account_tag"], "agency")
+            r_stat = client.post(f"/api/campaigns/{j_cid}/status", json={"status": "paused"})
+            self.assertEqual(r_stat.status_code, 200)
+            self.assertEqual(r_stat.json()["status"], "paused")
 
 
 if __name__ == "__main__":

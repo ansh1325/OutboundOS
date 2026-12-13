@@ -262,6 +262,8 @@ def init_db():
         cursor.execute("ALTER TABLE email_accounts ADD COLUMN health_reset_at TIMESTAMP")
     if "cooldown_until" not in existing_acc_cols:
         cursor.execute("ALTER TABLE email_accounts ADD COLUMN cooldown_until TIMESTAMP")
+    if "account_tag" not in existing_acc_cols:
+        cursor.execute("ALTER TABLE email_accounts ADD COLUMN account_tag TEXT DEFAULT 'general'")
 
     cursor.execute("PRAGMA table_info(outreach)")
     existing_outreach_cols = [r["name"] for r in cursor.fetchall()]
@@ -427,16 +429,17 @@ def update_account_warmup_settings(account_id: int, is_warmup: int, is_brand_new
         conn.close()
 
 
-def add_email_account(email: str, smtp_user: str, smtp_pass: str, smtp_host: str = "smtp.gmail.com", smtp_port: int = 587, name: str = "Growth Partner", is_warmup: int = 1, daily_limit: int = 30) -> int:
+def add_email_account(email: str, smtp_user: str, smtp_pass: str, smtp_host: str = "smtp.gmail.com", smtp_port: int = 587, name: str = "Growth Partner", is_warmup: int = 1, daily_limit: int = 30, account_tag: str = "general") -> int:
     conn = get_connection()
     try:
         cursor = conn.cursor()
         clean_email = email.strip().lower()
+        clean_tag = (account_tag or "general").strip().lower() or "general"
         if smtp_host == "smtp.gmail.com" and any(prov in clean_email for prov in ("outlook", "hotmail", "live.com", "msn.com")):
             smtp_host = "smtp-mail.outlook.com"
         cursor.execute("""
-        INSERT INTO email_accounts (email, display_name, smtp_host, smtp_port, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, health_status, last_error_message)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 'healthy', NULL)
+        INSERT INTO email_accounts (email, display_name, smtp_host, smtp_port, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, health_status, last_error_message, account_tag)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 'healthy', NULL, ?)
         ON CONFLICT(email) DO UPDATE SET
             display_name = excluded.display_name,
             smtp_host = excluded.smtp_host,
@@ -450,8 +453,9 @@ def add_email_account(email: str, smtp_user: str, smtp_pass: str, smtp_host: str
             cooldown_until = NULL,
             last_error_at = NULL,
             health_reset_at = CURRENT_TIMESTAMP,
-            last_error_message = NULL
-        """, (clean_email, name, smtp_host, smtp_port, smtp_user.strip(), smtp_pass, daily_limit, is_warmup))
+            last_error_message = NULL,
+            account_tag = excluded.account_tag
+        """, (clean_email, name, smtp_host, smtp_port, smtp_user.strip(), smtp_pass, daily_limit, is_warmup, clean_tag))
         cursor.execute("SELECT id FROM email_accounts WHERE LOWER(email) = ?", (clean_email,))
         row = cursor.fetchone()
         acc_id = row["id"] if row else cursor.lastrowid

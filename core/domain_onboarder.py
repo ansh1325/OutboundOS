@@ -100,6 +100,7 @@ def bulk_import_accounts_from_text(
     warmup_days: int = 28,
     max_daily_limit: int = 35,
     display_name: str = "Growth Team",
+    account_tag: str = "general",
 ) -> Dict[str, Any]:
     """
     Bulk-imports 1 to 100+ email accounts from pasted lines or CSV:
@@ -175,6 +176,7 @@ def bulk_import_accounts_from_text(
             name=item["name"],
             is_warmup=is_warmup,
             daily_limit=daily_limit,
+            account_tag=account_tag,
         )
         added_ids.append(acc_id)
 

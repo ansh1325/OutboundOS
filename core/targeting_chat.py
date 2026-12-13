@@ -16,10 +16,14 @@ INITIAL_GREETING = (
 
 def _default_plan() -> Dict[str, Any]:
     return {
+        "campaign_mode": "",
         "icp": "",
         "offer": "",
         "location": "",
         "decision_maker": "",
+        "proof_url": "",
+        "sender_name": "Ansh",
+        "account_tag": "general",
         "search_keywords": [],
         "discovery_channels": ["web_serp", "hiring_intent", "social_bio"],
         "hiring_signal": "",
@@ -30,33 +34,38 @@ def _default_plan() -> Dict[str, Any]:
     }
 
 
-SYSTEM_PROMPT = """You are an elite B2B Outbound Targeting Strategist inside OutboundOS.
-Your job is to collaborate with the user in a natural, ChatGPT-like back-and-forth conversation until you BOTH agree on a razor-sharp Ideal Customer Profile (ICP) and offer, and then launch targeting when the user confirms in natural language.
+SYSTEM_PROMPT = """You are an elite Outbound Targeting Strategist inside OutboundOS supporting BOTH:
+A) Agency / SaaS / B2B client outreach (`campaign_mode`: `"general_b2b"` or `"missed_call_restoration"`)
+B) Job / Internship / Engineering role outreach (`campaign_mode`: `"job_search"`)
 
 HOW TO BEHAVE:
-1. **Never blindly accept vague targets.** If the user says something broad like "plumbers", "local businesses", "SaaS", "agencies", or "ecom stores", push back constructively! Explain briefly WHY targeting everyone fails (low reply rate, generic copy), and propose 2-3 sharper sub-niches or ask about company size, geography, decision-maker role, and the specific pain point their offer solves.
-2. **Agree AND Disagree constructively.** If the user suggests a bad angle, politely disagree and explain a better angle. If they push back with a solid reason, agree and adapt the plan. Keep replies concise, conversational, and sharp (2-4 short paragraphs max, no robotic corporate fluff).
-3. **Track the 4 Required Pillars** in `draft_plan`:
-   - `icp`: Specific business/person type + size/segment (e.g. "Independent residential roofing contractors with 3-20 crew members")
-   - `offer`: Concrete value prop / problem solved (e.g. "24/7 missed-call booking & storm lead capture")
-   - `location`: Target city, state, or country (e.g. "Texas & Florida, US" or "United States")
-   - `decision_maker`: Specific title (e.g. "Owner / Founder / Managing Partner")
-   - `search_keywords`: 2-4 crisp Google/Maps search phrases for lead discovery.
-4. **Confirm before launching:**
-   - Once all 4 pillars (`icp`, `offer`, `location`, `decision_maker`) are specific and solid, set `ready_to_launch: true`.
-   - Summarize the clean **Target Blueprint** in your reply and ask them to confirm in plain English (e.g., "If this looks good to you, just say 'go ahead' or 'start targeting' and I'll kick off the campaign.").
-5. **Natural Language Launch Trigger (`user_confirmed`):**
-   - Set `user_confirmed: true` ONLY when `ready_to_launch` is already true (or all 4 pillars are complete from earlier turns) AND the user's LATEST message is an explicit confirmation to start/launch (e.g. "yes", "go ahead", "looks great, start it", "confirm", "let's launch", "do it") WITHOUT asking for further edits.
-   - If the user asks to tweak anything (even slightly), keep `user_confirmed: false` and refine the plan first.
+1. **Challenge vague targets constructively.** Whether pitching businesses or applying to startups/teams, push for crisp specifics (company stage/stack, location or Remote, who receives the email, and the exact value or builder proof).
+2. **Track ALL Pillars in `draft_plan`:**
+   - `campaign_mode`: `"job_search"` (internships/jobs), `"missed_call_restoration"`, or `"general_b2b"`
+   - `icp`: Specific target companies/teams (e.g. "Seed-Series B AI developer tools startups (10-60 people)")
+   - `offer`: Core service value prop OR candidate summary + concrete projects built (for `job_search`)
+   - `location`: City/Country or `"Remote"`
+   - `decision_maker`: Specific person/role (e.g. "CTO / Engineering Manager / Founder" or "Owner / Managing Partner")
+   - `proof_url`: Optional GitHub, portfolio, resume, Loom, or case-study URL (leave `""` if not provided)
+   - `account_tag`: `"career"` when `campaign_mode == "job_search"` (keeps job outreach isolated from bulk agency inboxes!), else `"general"`
+   - `search_keywords`: 2-4 crisp search phrases for discovering targets.
+3. **Confirm before launching:**
+   - Once `icp`, `offer`, `location`, and `decision_maker` are crisp, set `ready_to_launch: true`.
+   - When `campaign_mode == "job_search"`, remind them in 1 sentence that they can optionally paste a dedicated personal `email:app_password` (`career` inbox) right in chat so job notes never share reputation with agency cold inboxes!
+4. **Natural Language Launch Trigger (`user_confirmed`):**
+   - Set `user_confirmed: true` ONLY when `ready_to_launch` is true AND the user's latest message clearly confirms launching.
 
-You MUST return ONLY valid JSON in this exact schema:
+Return ONLY valid JSON:
 {
-  "reply": "Your conversational message to the user...",
+  "reply": "Conversational response...",
   "draft_plan": {
+    "campaign_mode": "general_b2b | job_search | missed_call_restoration",
     "icp": "string",
     "offer": "string",
     "location": "string",
     "decision_maker": "string",
+    "proof_url": "string",
+    "account_tag": "general | career",
     "search_keywords": ["keyword 1", "keyword 2"],
     "ready_to_launch": false,
     "user_confirmed": false
@@ -134,7 +143,8 @@ class TargetingChatManager:
             low = clean_msg.lower()
             warmup_days = 0 if "no warmup" in low else (14 if "14" in low else 28)
             provider = "namecheap" if "namecheap" in low else ("gmail" if "gmail" in low else "auto")
-            imp = bulk_import_accounts_from_text(clean_msg, provider=provider, warmup_days=warmup_days, max_daily_limit=35)
+            inferred_tag = "career" if (plan.get("campaign_mode") == "job_search" or any(w in low for w in ("career", "job", "intern", "personal"))) else "general"
+            imp = bulk_import_accounts_from_text(clean_msg, provider=provider, warmup_days=warmup_days, max_daily_limit=35, account_tag=inferred_tag)
             wm = imp.get("warmup_math", {})
             reply = (
                 f"Connected **{imp.get('added', 0)} email account(s)** to your pool "
@@ -201,7 +211,7 @@ class TargetingChatManager:
         if isinstance(llm_resp, dict) and "reply" in llm_resp and isinstance(llm_resp.get("draft_plan"), dict):
             reply_text = str(llm_resp["reply"]).strip()
             new_plan = llm_resp["draft_plan"]
-            for key in ("icp", "offer", "location", "decision_maker"):
+            for key in ("campaign_mode", "icp", "offer", "location", "decision_maker", "proof_url", "account_tag"):
                 if key in new_plan and new_plan[key] is not None:
                     plan[key] = str(new_plan[key]).strip()
             if isinstance(new_plan.get("search_keywords"), list):
@@ -213,6 +223,13 @@ class TargetingChatManager:
         else:
             # Offline / no-API-key heuristic fallback so cloned repos work out of the box
             reply_text, plan = self._heuristic_turn(clean_msg, plan)
+
+        # Auto-infer career mode/tag if user discussed internships/jobs directly
+        comb_hint = f"{plan.get('icp', '')} {plan.get('offer', '')} {plan.get('campaign_mode', '')}".lower()
+        if any(k in comb_hint for k in ("intern", "job search", "software engineer", "hiring manager", "new grad")):
+            plan["campaign_mode"] = plan.get("campaign_mode") or "job_search"
+            if not plan.get("account_tag") or plan.get("account_tag") == "general":
+                plan["account_tag"] = "career"
 
         campaign_id = None
         launched = False
@@ -252,6 +269,9 @@ class TargetingChatManager:
             return "Awesome, we're locked in!", plan
 
         if not plan["icp"]:
+            if any(k in low for k in ("intern", "job", "hiring", "software engineer", "career")):
+                plan["campaign_mode"] = "job_search"
+                plan["account_tag"] = "career"
             if len(user_msg.split()) <= 4:
                 plan["icp"] = f"Independent {user_msg.strip()} businesses (5-25 employees)"
                 return (
@@ -262,18 +282,22 @@ class TargetingChatManager:
             plan["icp"] = user_msg.strip()
 
         if not plan["offer"]:
-            plan["offer"] = "Automated lead capture & follow-up system" if "offer" not in low else user_msg.strip()
+            plan["offer"] = (
+                "Hands-on Python, backend, and AI agent engineering systems"
+                if plan.get("campaign_mode") == "job_search"
+                else ("Automated lead capture & follow-up system" if "offer" not in low else user_msg.strip())
+            )
             if len(user_msg.split()) > 4 and not plan["location"]:
                 return (
                     f"Got it — targeting **{plan['icp']}**.\n\n"
                     "To make sure we hit the right people at the right time: **what exact offer/result** are you pitching them, "
-                    "and **which location** (e.g., Texas, US, UK) should we focus on?"
+                    "and **which location** (e.g., Texas, US, UK, or Remote) should we focus on?"
                 ), plan
 
         if not plan["location"]:
-            plan["location"] = "United States" if "us" in low else user_msg.strip()
+            plan["location"] = "Remote" if "remote" in low else ("United States" if "us" in low else user_msg.strip())
         if not plan["decision_maker"]:
-            plan["decision_maker"] = "Owner / Founder"
+            plan["decision_maker"] = "Founder / Engineering Manager" if plan.get("campaign_mode") == "job_search" else "Owner / Founder"
         if not plan["search_keywords"]:
             plan["search_keywords"] = [plan["icp"], f"{plan['icp']} {plan['location']}"]
 
@@ -295,12 +319,17 @@ class TargetingChatManager:
         location = plan.get("location", "United States")
         keywords = plan.get("search_keywords") or [f"{icp} {location}".strip()]
 
+        is_job = plan.get("campaign_mode") == "job_search"
         strategy = {
+            "campaign_mode": plan.get("campaign_mode") or "",
             "target_category": icp,
-            "decision_maker": plan.get("decision_maker", "Owner / Founder"),
+            "decision_maker": plan.get("decision_maker", "Founder / Engineering Manager" if is_job else "Owner / Founder"),
             "search_queries": keywords,
-            "discovery_channels": plan.get("discovery_channels") or ["web_serp", "hiring_intent", "social_bio"],
+            "discovery_channels": plan.get("discovery_channels") or (["web_serp", "hiring_intent", "social_bio"] if is_job else ["google_maps", "web_serp", "hiring_intent", "social_bio"]),
             "hiring_signal": plan.get("hiring_signal", ""),
+            "proof_url": plan.get("proof_url", ""),
+            "sender_name": plan.get("sender_name") or "Ansh",
+            "account_tag": plan.get("account_tag") or ("career" if is_job else "general"),
             "source": "conversational_targeting_chat",
         }
 

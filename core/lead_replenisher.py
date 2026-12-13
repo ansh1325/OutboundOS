@@ -561,11 +561,13 @@ def is_doorway_slug_str(slug: str) -> bool:
     return (len(s) >= 16 and kw_hits >= 2 and any(k in s for k in ("nearme", "local", "pros", "experts", "repair", "cleanup", "removal"))) or (len(s) >= 18 and kw_hits >= 3)
 
 
-def is_blocked_candidate_url(href: str) -> bool:
+def is_blocked_candidate_url(href: str, allow_global_orgs: bool = False) -> bool:
     href_low = (href or "").lower()
     if not href_low:
         return True
-    if any(b in href_low for b in BLOCKED_DOMAINS) or any(fr in href_low for fr in FRANCHISE_SKIP_TERMS):
+    if any(b in href_low for b in BLOCKED_DOMAINS):
+        return True
+    if not allow_global_orgs and any(fr in href_low for fr in FRANCHISE_SKIP_TERMS):
         return True
     parsed = urlparse(href)
     url_path = (parsed.path or "").lower()
@@ -576,20 +578,31 @@ def is_blocked_candidate_url(href: str) -> bool:
     if "?" in href_low and any(tok in href_low for tok in ("city=", "state=", "zip=", "find=")):
         return True
     dom = href_low.replace("https://", "").replace("http://", "").split("/")[0].removeprefix("www.")
-    if not dom or dom.endswith((".org", ".gov", ".edu", ".mil")):
+    if not dom or dom.endswith((".gov", ".mil")):
         return True
-    return is_doorway_slug_str(dom.split(".", 1)[0])
+    if (not allow_global_orgs) and dom.endswith((".org", ".edu")):
+        return True
+    return False if allow_global_orgs else is_doorway_slug_str(dom.split(".", 1)[0])
 
 
-def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
-    """Rejects placeholder, template, non-US TLD, SaaS vendor, franchise, and off-domain theme developer emails."""
+def is_clean_lead_email(
+    email: str,
+    website_domain: str = "",
+    *,
+    allow_career_roles: bool = False,
+    allow_global_tlds: bool = False,
+) -> bool:
+    """Rejects placeholder, template, spam-trap, and off-domain emails with mode-aware career/global support."""
     el = (email or "").lower().strip().rstrip(".,;:!?")
     if not el or len(el) > 80 or "@" not in el:
         return False
     if any(el.endswith(ext) for ext in ('.png', '.jpg', '.jpeg', '.svg', '.webp', '.gif', '.css', '.js', '.pdf', '.avif', '.woff', '.woff2', '.ttf', '.eot', '.ico', '.json', '.xml', '.php', '.html', '.mjs', '.ts', '.map')):
         return False
     local_part = el.split("@", 1)[0]
-    if local_part in ('po', 'ap', 'ar', 'hr', 'test', 'yourname', 'name', 'email', 'sample', 'demo', 'johndoe', 'john.doe', 'janedoe', 'user', 'placeholder', 'filler'):
+    blocked_locals = ['po', 'ap', 'ar', 'test', 'yourname', 'name', 'email', 'sample', 'demo', 'johndoe', 'john.doe', 'janedoe', 'user', 'placeholder', 'filler']
+    if not allow_career_roles:
+        blocked_locals.append('hr')
+    if local_part in blocked_locals:
         return False
     if el in PLACEHOLDER_EMAILS or any(ph in el for ph in ('user@domain', 'info@example', 'test@test', 'you@email', 'jane@email', 'email@website', 'mymail@mailservice')):
         return False
@@ -599,15 +612,19 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
     tld = email_domain.rsplit(".", 1)[-1]
     if not re.match(r"^[a-z]{2,12}$", tld):
         return False
-    if any(email_domain.endswith(tld_bad) for tld_bad in NON_US_TLDS):
+    if not allow_global_tlds and any(email_domain.endswith(tld_bad) for tld_bad in NON_US_TLDS):
         return False
-    if email_domain.endswith(('.org', '.gov', '.edu', '.mil')):
+    if email_domain.endswith(('.gov', '.mil')):
         return False
-    if any(b in email_domain for b in (
+    if not allow_global_tlds and email_domain.endswith(('.org', '.edu')):
+        return False
+    if not allow_global_tlds and any(b in email_domain for b in (
         '211info', 'conservice', 'calidadent', 'dental', 'dentistry', 'orthodont', 'chiropract', 'veterinar', 'realtor', 'lawfirm',
         'secureserver.net', 'weebly.com', 'jobber.com', 'housecallpro.com', 'servicetitan.com', 'typeform.com', 'jotform.com',
         'hubspot.com', 'mailchimp.com', 'constantcontact.com', 'calendly.com',
-    )) or any(b in email_domain for b in BLOCKED_DOMAINS):
+    )):
+        return False
+    if any(b in email_domain for b in BLOCKED_DOMAINS):
         return False
     if any(bad in email_domain for bad in (
         'domain.com', 'example.com', 'email.com', 'test.com', 'website.com', 'mailservice.com',
@@ -616,29 +633,31 @@ def is_clean_lead_email(email: str, website_domain: str = "") -> bool:
         return False
     if any(email_domain.endswith(bad_tld) for bad_tld in ('.con', '.vom', '.cm', '.ocm')):
         return False
-    if any(b in email_domain for b in ('servpro', 'puroclean', 'pauldavis', 'servicemaster', 'advantaclean', 'mrrooter', 'rooter2', 'restoration1', 'restorationone', 'firstonsite', 'blusky', 'rytech')):
+    if (not allow_career_roles) and any(b in email_domain for b in ('servpro', 'puroclean', 'pauldavis', 'servicemaster', 'advantaclean', 'mrrooter', 'rooter2', 'restoration1', 'restorationone', 'firstonsite', 'blusky', 'rytech')):
         return False
-    if any(j in el for j in (
+    junk_prefixes = [
         'sentry', 'wixpress', 'support@', 'privacy@', 'abuse@', 'noreply', 'no-reply',
         'mailer-daemon', 'donotreply', 'webmaster@', 'hostmaster@', 'admin@', 'helpdesk@',
-        'billing@', 'postmaster@', 'careers@', 'jobs@', 'hr@', 'marketing@', 'press@',
+        'billing@', 'postmaster@', 'marketing@', 'press@',
         'media@', 'feedback@', 'sales@', 'purchaseorder@', 'accounting@', 'invoices@',
         'payroll@', 'legal@', 'dmca@', 'compliance@', 'security@',
         'welcome@', 'help@', 'subscriptions@', 'customersupport@',
         'confirmation@', 'appointments@', 'scheduling@', 'alerts@', 'notifications@',
         'newsletter@', 'orders@', 'warranty@', 'do-not-reply@',
         'adminstration@', 'suport@', 'contac@', 'managment@', 'recption@', 'servcie@',
-    )):
+    ]
+    if not allow_career_roles:
+        junk_prefixes.extend(['careers@', 'jobs@', 'hr@'])
+    if any(j in el for j in junk_prefixes):
         return False
     if email_domain in FREE_EMAIL_DOMAINS:
         if local_part in ('info', 'contact', 'support', 'admin', 'sales', 'office', 'test', 'mail', 'hello', 'user', 'name', 'email', 'inquiry', 'impallari'):
             return False
         if len(local_part) >= 28:
             return False
-    # Exact-match rank-and-rent SEO farm domains frequently bounce on dead generic mailboxes
     dom_slug = email_domain.split(".", 1)[0]
     site_root_slug = _root_domain(website_domain).split(".", 1)[0] if website_domain else ""
-    if is_doorway_slug_str(dom_slug) or is_doorway_slug_str(site_root_slug) or (email_domain in FREE_EMAIL_DOMAINS and is_doorway_slug_str(local_part)):
+    if (not allow_global_tlds) and (is_doorway_slug_str(dom_slug) or is_doorway_slug_str(site_root_slug) or (email_domain in FREE_EMAIL_DOMAINS and is_doorway_slug_str(local_part))):
         if email_domain not in FREE_EMAIL_DOMAINS:
             return False
         if local_part in ("info", "hello", "contact", "quote", "quotes", "estimates", "team", "admin", "office", "service", "sales", "help") or is_doorway_slug_str(site_root_slug) or is_doorway_slug_str(local_part):
@@ -914,10 +933,16 @@ async def _extract_site_intelligence_with_llm(site_text: str, url: str, candidat
     return {}
 
 
-async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[str, Any]:
+async def fetch_site_details(
+    url: str,
+    require_water_icp: bool = True,
+    *,
+    allow_career_roles: bool = False,
+    allow_global_tlds: bool = False,
+) -> Dict[str, Any]:
     """
     Crawls company site (homepage + focused contact/about/team subpages) to extract email, phone, and decision maker.
-    Rejects non-trade sites deterministically before expensive LLM calls.
+    Rejects non-trade sites deterministically when require_water_icp=True.
     """
     details: Dict[str, Any] = {'email': '', 'email_on_site': False, 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': '', 'domain_pattern': '', 'reachable': False, 'rejected_icp': False}
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
@@ -943,7 +968,12 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
         clean_emails = []
         for e in raw_emails:
             el = e.lower().strip().rstrip('.,;:!?')
-            if not is_clean_lead_email(el, website_domain=site_host):
+            if not is_clean_lead_email(
+                el,
+                website_domain=site_host,
+                allow_career_roles=allow_career_roles,
+                allow_global_tlds=allow_global_tlds,
+            ):
                 continue
             if el not in clean_emails:
                 clean_emails.append(el)
@@ -951,8 +981,9 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
                 all_clean_candidates.append(el)
 
         chosen = ""
+        role_prefixes = GENERIC_ROLE_PREFIXES + ("careers@", "jobs@", "hr@", "talent@", "hiring@")
         for e in clean_emails:
-            if not e.startswith(GENERIC_ROLE_PREFIXES):
+            if not e.startswith(role_prefixes):
                 chosen = e
                 break
         if not chosen and clean_emails:
@@ -980,7 +1011,10 @@ async def fetch_site_details(url: str, require_water_icp: bool = True) -> Dict[s
         return chosen, phone, dm
 
     candidate_urls = [url]
-    for path in ("/contact", "/contact-us", "/about-us", "/about", "/team", "/our-team", "/meet-the-team", "/leadership", "/company", "/our-story"):
+    subpaths = ["/contact", "/contact-us", "/about-us", "/about", "/team", "/our-team", "/meet-the-team", "/leadership", "/company", "/our-story"]
+    if allow_career_roles:
+        subpaths.extend(["/careers", "/jobs"])
+    for path in subpaths:
         u = f"{root_url}{path}"
         if u.rstrip('/') != url.rstrip('/') and u not in candidate_urls:
             candidate_urls.append(u)
@@ -1176,9 +1210,12 @@ class LeadReplenisher:
         conn = get_connection()
         try:
             cur = conn.cursor()
-            camp = cur.execute("SELECT icp_description, offer_description FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
-            camp_icp = (camp["icp_description"] or "").strip() if camp else ""
-            camp_offer = (camp["offer_description"] or "").strip() if camp else ""
+            camp = cur.execute("SELECT name, icp_description, offer_description, strategy_json FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+            from core.campaign_profile import resolve_campaign_profile
+            camp_d = dict(camp) if camp else {}
+            prof_o = resolve_campaign_profile(camp_d, campaign_id=campaign_id)
+            camp_icp = prof_o["icp"]
+            camp_offer = prof_o["offer"]
             orphans = cur.execute(
                 """
                 SELECT l.id, l.company_name, l.email, l.location, l.decision_maker, l.site_signal, l.website
@@ -1202,7 +1239,7 @@ class LeadReplenisher:
         for idx, l in enumerate(orphan_list):
             em = (l.get("email") or "").strip().lower()
             dom = _root_domain(l.get("website") or "")
-            if not is_clean_lead_email(em, website_domain=dom) or is_email_suppressed(em):
+            if not is_clean_lead_email(em, website_domain=dom, allow_career_roles=prof_o["allow_career_roles"], allow_global_tlds=prof_o["allow_global_tlds"]) or is_email_suppressed(em):
                 conn_u = get_connection()
                 try:
                     conn_u.execute("UPDATE leads SET status = 'filtered_invalid' WHERE id = ?", (l["id"],))
@@ -1215,11 +1252,13 @@ class LeadReplenisher:
             t1 = await generate_dynamic_touch1(
                 company_name=co or "your team",
                 city=city,
-                decision_maker=l.get("decision_maker") or "Owner",
+                decision_maker=l.get("decision_maker") or ("Founder / Hiring Lead" if prof_o["is_job_search"] else "Owner"),
                 lead_idx=idx,
                 offer=camp_offer or None,
                 icp=camp_icp or None,
                 pitch_angle=l.get("site_signal") or None,
+                campaign_mode=prof_o["mode"],
+                strategy_json=camp_d.get("strategy_json"),
             )
             if save_outreach(l["id"], channel="email", subject=t1["subject"], body=t1["body"], step=1, angle_tag=t1.get("angle_tag")):
                 recovered += 1
@@ -1235,27 +1274,24 @@ class LeadReplenisher:
         import json as _json
         conn_c = get_connection()
         cur_c = conn_c.cursor()
-        cur_c.execute("SELECT icp_description, offer_description, target_location, strategy_json FROM campaigns WHERE id = ?", (campaign_id,))
+        cur_c.execute("SELECT name, icp_description, offer_description, target_location, strategy_json FROM campaigns WHERE id = ?", (campaign_id,))
         camp_row = cur_c.fetchone()
         conn_c.close()
 
-        camp_icp = (camp_row["icp_description"] or "").strip() if camp_row else ""
-        camp_offer = (camp_row["offer_description"] or "").strip() if camp_row else ""
-        camp_loc = (camp_row["target_location"] or "").strip() if camp_row else ""
-        camp_queries = []
-        discovery_channels = ["web_serp"]
-        hiring_signal = ""
-        if camp_row and camp_row["strategy_json"]:
-            try:
-                strat_obj = _json.loads(camp_row["strategy_json"])
-                camp_queries = strat_obj.get("search_queries") or []
-                if isinstance(strat_obj.get("discovery_channels"), list) and strat_obj["discovery_channels"]:
-                    discovery_channels = strat_obj["discovery_channels"]
-                hiring_signal = (strat_obj.get("hiring_signal") or "").strip()
-            except Exception:
-                camp_queries = []
-
-        is_water_damage = (not camp_icp) or any(k in camp_icp.lower() for k in ("water damage", "restoration", "flood", "mitigation"))
+        from core.campaign_profile import resolve_campaign_profile
+        camp_dict = dict(camp_row) if camp_row else {}
+        profile = resolve_campaign_profile(camp_dict, campaign_id=campaign_id)
+        camp_icp = profile["icp"]
+        camp_offer = profile["offer"]
+        camp_loc = (camp_dict.get("target_location") or "").strip()
+        camp_queries = profile["search_queries"]
+        discovery_channels = profile["discovery_channels"]
+        hiring_signal = profile["hiring_signal"]
+        is_water_damage = profile["is_restoration"]
+        is_job_search = profile["is_job_search"]
+        allow_career = profile["allow_career_roles"]
+        allow_global = profile["allow_global_tlds"]
+        camp_strat_raw = camp_dict.get("strategy_json")
 
         existing_domains = self.get_existing_domains()
         existing_emails = self._get_existing_emails()
@@ -1268,10 +1304,9 @@ class LeadReplenisher:
         custom_metro_list = []
         loc_low = camp_loc.lower()
         single_city_mode = False
-        if camp_loc and loc_low not in ("us", "usa", "united states", "nationwide"):
+        if camp_loc and loc_low not in ("us", "usa", "united states", "nationwide", "remote", "global", "worldwide"):
             paren_match = re.search(r"\(([^)]+)\)", camp_loc)
             raw_list_str = paren_match.group(1) if paren_match else camp_loc
-            # Check if comma-separated cities (excluding normal "City, ST" two-token pairs)
             comma_parts = [p.strip() for p in raw_list_str.split(",") if p.strip()]
             is_city_st = (len(comma_parts) == 2 and len(comma_parts[1]) == 2 and comma_parts[1].isalpha())
             if "(" in camp_loc or "metros" in loc_low or "us " in loc_low or (len(comma_parts) >= 2 and not is_city_st):
@@ -1282,6 +1317,8 @@ class LeadReplenisher:
                         custom_metro_list.append((cp_clean, metro_state_map.get(cp_clean.lower(), "")))
             else:
                 single_city_mode = True
+        elif not is_water_damage and (not camp_loc or loc_low in ("remote", "global", "worldwide", "us", "usa", "united states", "nationwide")):
+            single_city_mode = True
 
         seen_custom = {c[0].lower() for c in custom_metro_list}
         combined_metros = custom_metro_list + [m for m in TARGET_METROS if m[0].lower() not in seen_custom]
@@ -1316,6 +1353,11 @@ class LeadReplenisher:
                 set_system_state("lead_replenish_metro_idx", str(metro_idx))
 
             def _build_queries(c_val: str, s_val: str, full_l: str, p_val: int) -> List[str]:
+                if is_job_search:
+                    base_terms = camp_queries[:3] if camp_queries else [camp_icp]
+                    suffix = "careers founders team email" if (p_val % 2 == 0) else "engineering hiring contact"
+                    loc_bit = "" if full_l.lower() in ("remote", "global", "worldwide", "united states", "usa", "us") else full_l
+                    return [f"{term} {loc_bit} {suffix}".strip() for term in base_terms[:2]]
                 if not is_water_damage:
                     base_terms = camp_queries[:2] if camp_queries else [camp_icp]
                     return [f"{term} {full_l} contact".strip() for term in base_terms]
@@ -1413,11 +1455,16 @@ class LeadReplenisher:
                     await asyncio.sleep(0.25)
                     return res_q
 
-            search_batches, maps_candidates = await asyncio.gather(
-                asyncio.gather(*[_throttled_search(q) for _, _, _, q in search_entries], return_exceptions=True),
-                search_google_maps_contractors(maps_queries, existing_domains=existing_domains, max_total=20, timeout_sec=28.0),
-                return_exceptions=True,
-            )
+            use_maps = is_water_damage or (not is_job_search and "google_maps" in discovery_channels and camp_loc.lower() not in ("remote", "global", "worldwide"))
+            if use_maps:
+                search_batches, maps_candidates = await asyncio.gather(
+                    asyncio.gather(*[_throttled_search(q) for _, _, _, q in search_entries], return_exceptions=True),
+                    search_google_maps_contractors(maps_queries, existing_domains=existing_domains, max_total=20, timeout_sec=28.0),
+                    return_exceptions=True,
+                )
+            else:
+                search_batches = await asyncio.gather(*[_throttled_search(q) for _, _, _, q in search_entries], return_exceptions=True)
+                maps_candidates = []
             if not isinstance(search_batches, list):
                 search_batches = []
             if not isinstance(maps_candidates, list):
@@ -1453,7 +1500,7 @@ class LeadReplenisher:
                     href_lower = href.lower()
                     if 'bing.com/aclick' in href_lower or 'googleadservices.com' in href_lower:
                         continue
-                    if _is_poisoned_host(href) or is_blocked_candidate_url(href):
+                    if _is_poisoned_host(href) or is_blocked_candidate_url(href, allow_global_orgs=allow_global):
                         continue
 
                     domain = href.replace('https://', '').replace('http://', '').split('/')[0].lower().removeprefix('www.')
@@ -1469,15 +1516,20 @@ class LeadReplenisher:
                     snippet_emails = [
                         em.lower().strip().rstrip('.,;:!?')
                         for em in EMAIL_REGEX.findall(r.get('body') or '')
-                        if is_clean_lead_email(em.lower().strip().rstrip('.,;:!?'), website_domain=domain)
+                        if is_clean_lead_email(
+                            em.lower().strip().rstrip('.,;:!?'),
+                            website_domain=domain,
+                            allow_career_roles=allow_career,
+                            allow_global_tlds=allow_global,
+                        )
                     ]
 
                     seen_batch_domains.add(domain)
                     candidate_meta[domain] = {"phone": "", "source": "web_serp"}
                     candidate_sites.append((href, domain, clean_name, city, state, full_loc, snippet_emails[0] if snippet_emails else ""))
 
-            # 3. Free BBB API fallback when Maps+SERP yielded sparse sites and time budget allows
-            if len(candidate_sites) < 10 and batch_metros and time.monotonic() < start_mono + 65.0:
+            # 3. Free BBB API fallback ONLY for local trade / US contractor campaigns
+            if (is_water_damage or (not is_job_search and camp_loc.lower() not in ("remote", "global", "worldwide"))) and len(candidate_sites) < 10 and batch_metros and time.monotonic() < start_mono + 65.0:
                 bbb_niche = "water damage restoration" if is_water_damage else ((camp_queries[0] if camp_queries else camp_icp) or "contractor")[:40]
                 bc, bs, bfl, _ = batch_metros[0]
                 bbb_hits = await search_bbb_contractors(
@@ -1504,7 +1556,12 @@ class LeadReplenisher:
                 async with crawl_sem:
                     try:
                         info = await asyncio.wait_for(
-                            fetch_site_details(href, require_water_icp=is_water_damage),
+                            fetch_site_details(
+                                href,
+                                require_water_icp=is_water_damage,
+                                allow_career_roles=allow_career,
+                                allow_global_tlds=allow_global,
+                            ),
                             timeout=11.0,
                         )
                         if not info.get('email') and snip_em and not info.get('rejected_icp') and info.get('reachable'):
@@ -1523,7 +1580,7 @@ class LeadReplenisher:
                 email = (site_info.get('email') or '').strip().lower()
                 if not email or '@' not in email or site_info.get('rejected_icp'):
                     continue
-                if not is_clean_lead_email(email, website_domain=domain):
+                if not is_clean_lead_email(email, website_domain=domain, allow_career_roles=allow_career, allow_global_tlds=allow_global):
                     continue
                 if email in existing_emails or is_email_suppressed(email):
                     continue
@@ -1533,7 +1590,7 @@ class LeadReplenisher:
                 llm_co = (site_info.get('company_name') or "").strip()
                 if llm_co and 3 <= len(llm_co) <= 38 and not _is_generic_brand(llm_co):
                     clean_name = llm_co
-                if _is_generic_brand(clean_name) or any(fr in clean_name.lower() for fr in FRANCHISE_SKIP_TERMS):
+                if _is_generic_brand(clean_name) or (not is_job_search and any(fr in clean_name.lower() for fr in FRANCHISE_SKIP_TERMS)):
                     continue
                 pre_serp.append((href, domain, clean_name, city, state, full_loc, site_info, email, email_domain))
 
@@ -1613,6 +1670,8 @@ class LeadReplenisher:
                             offer=camp_offer or None,
                             icp=camp_icp or None,
                             pitch_angle=c_pa or None,
+                            campaign_mode=profile["mode"],
+                            strategy_json=camp_strat_raw,
                         )
                     return lead_data, t1
 
@@ -1709,7 +1768,7 @@ class LeadReplenisher:
                 dom = site_url.replace("https://", "").replace("http://", "").split("/")[0].lower().removeprefix("www.")
                 if dom and (dom in existing_domains or dom in seen_extra_doms):
                     continue
-                if site_url and (_is_poisoned_host(site_url) or is_blocked_candidate_url(site_url)):
+                if site_url and (_is_poisoned_host(site_url) or is_blocked_candidate_url(site_url, allow_global_orgs=allow_global)):
                     continue
                 if dom:
                     seen_extra_doms.add(dom)
@@ -1723,7 +1782,12 @@ class LeadReplenisher:
                     async with extra_sem:
                         try:
                             info = await asyncio.wait_for(
-                                fetch_site_details(site_url, require_water_icp=is_water_damage),
+                                fetch_site_details(
+                                    site_url,
+                                    require_water_icp=is_water_damage,
+                                    allow_career_roles=allow_career,
+                                    allow_global_tlds=allow_global,
+                                ),
                                 timeout=11.0,
                             )
                             return cand, dom, info
@@ -1742,13 +1806,13 @@ class LeadReplenisher:
                 site_url = (cand.get("website") or "").strip()
                 direct_email = (s_info.get("email") or cand.get("email") or "").strip().lower()
                 email_was_on_site = bool(s_info.get("email_on_site")) and (direct_email == (s_info.get("email") or "").strip().lower())
-                dm_name = s_info.get("decision_maker") or "Owner"
+                dm_name = s_info.get("decision_maker") or ("Founder / Hiring Lead" if is_job_search else "Owner")
                 phone_val = s_info.get("phone") or ""
                 pitch_val = (cand.get("intent_signal") or cand.get("bio_snippet") or s_info.get("pitch_angle") or "")[:280]
 
                 if not direct_email or "@" not in direct_email:
                     continue
-                if not is_clean_lead_email(direct_email, website_domain=dom):
+                if not is_clean_lead_email(direct_email, website_domain=dom, allow_career_roles=allow_career, allow_global_tlds=allow_global):
                     continue
                 if direct_email in existing_emails or is_email_suppressed(direct_email):
                     continue
@@ -1760,7 +1824,7 @@ class LeadReplenisher:
                 if _is_generic_brand(cname):
                     slug = (dom.split(".")[0] if dom else "").replace("-", " ").title()
                     cname = slug if slug and not _is_generic_brand(slug) else ""
-                if len(cname) < 3 or _is_generic_brand(cname) or any(fr in cname.lower() for fr in FRANCHISE_SKIP_TERMS):
+                if len(cname) < 3 or _is_generic_brand(cname) or (not is_job_search and any(fr in cname.lower() for fr in FRANCHISE_SKIP_TERMS)):
                     continue
                 pre_extra.append((cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname, email_was_on_site))
 
@@ -1820,6 +1884,8 @@ class LeadReplenisher:
                     offer=camp_offer or None,
                     icp=camp_icp or None,
                     pitch_angle=pitch_val or None,
+                    campaign_mode=profile["mode"],
+                    strategy_json=camp_strat_raw,
                 )
                 if save_outreach(lid, channel="email", subject=t1["subject"], body=t1["body"], step=1, angle_tag=t1.get("angle_tag")):
                     added_leads.append(lead_rec)

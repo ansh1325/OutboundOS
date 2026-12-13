@@ -75,6 +75,7 @@ class AddAccountRequest(BaseModel):
     display_name: Optional[str] = "Growth Partner"
     is_warmup: Optional[int] = 1
     daily_limit: Optional[int] = 30
+    account_tag: Optional[str] = "general"
 
 class BulkAddAccountsRequest(BaseModel):
     accounts: list[AddAccountRequest]
@@ -95,6 +96,13 @@ class BulkTextImportRequest(BaseModel):
     warmup_days: int = 28
     max_daily_limit: int = 35
     display_name: str = "Growth Team"
+    account_tag: str = "general"
+
+class CampaignStatusRequest(BaseModel):
+    status: str
+
+class AccountTagRequest(BaseModel):
+    account_tag: str = "general"
 
 class MoveStageRequest(BaseModel):
     lead_id: int
@@ -267,6 +275,7 @@ async def bulk_import_accounts_text(req: BulkTextImportRequest):
         warmup_days=req.warmup_days,
         max_daily_limit=req.max_daily_limit,
         display_name=req.display_name,
+        account_tag=req.account_tag,
     )
 
 @app.get("/api/accounts/warmup-math")
@@ -330,7 +339,8 @@ async def add_account(req: AddAccountRequest):
         smtp_port=req.smtp_port or 587,
         name=req.display_name or "Growth Partner",
         is_warmup=req.is_warmup if req.is_warmup is not None else 1,
-        daily_limit=req.daily_limit or 30
+        daily_limit=req.daily_limit or 30,
+        account_tag=req.account_tag or "general",
     )
     account_pool.invalidate_cache()
     from core.auto_scheduler import auto_scheduler
@@ -391,6 +401,62 @@ async def resume_account(account_id: int):
     from core.auto_scheduler import auto_scheduler
     auto_scheduler.request_early_cycle("account_resumed")
     return {"success": True, "account_id": account_id}
+
+@app.post("/api/accounts/{account_id}/tag")
+async def tag_account(account_id: int, req: AccountTagRequest):
+    """Assigns an account_tag (`general` vs `career`) so job/personal inboxes isolate cleanly."""
+    clean_tag = (req.account_tag or "general").strip().lower() or "general"
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE email_accounts SET account_tag = ? WHERE id = ?", (clean_tag, account_id))
+        conn.commit()
+    finally:
+        conn.close()
+    account_pool.invalidate_cache()
+    return {"success": True, "account_id": account_id, "account_tag": clean_tag}
+
+@app.get("/api/campaigns")
+async def list_campaigns():
+    """Lists all campaigns with resolved execution mode (`missed_call_restoration`, `general_b2b`, `job_search`)."""
+    from core.campaign_profile import resolve_campaign_profile
+    conn = get_connection()
+    try:
+        rows = conn.execute("""
+            SELECT c.*,
+                   COUNT(DISTINCT l.id) AS lead_count,
+                   SUM(CASE WHEN l.status IN ('replied','hot_deal_in_progress','meeting_booked','won') THEN 1 ELSE 0 END) AS reply_count
+            FROM campaigns c
+            LEFT JOIN leads l ON l.campaign_id = c.id
+            GROUP BY c.id
+            ORDER BY c.id DESC
+        """).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            prof = resolve_campaign_profile(d)
+            d["campaign_mode"] = prof["mode"]
+            d["account_tag"] = prof["account_tag"]
+            d["allow_sundays"] = prof["allow_sundays"]
+            out.append(d)
+        return {"success": True, "campaigns": out}
+    finally:
+        conn.close()
+
+@app.post("/api/campaigns/{campaign_id}/status")
+async def update_campaign_status(campaign_id: int, req: CampaignStatusRequest):
+    new_status = (req.status or "").strip().lower()
+    if new_status not in ("active", "paused", "archived"):
+        raise HTTPException(status_code=400, detail="Status must be active, paused, or archived")
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE campaigns SET status = ? WHERE id = ?", (new_status, campaign_id))
+        conn.commit()
+    finally:
+        conn.close()
+    from core.auto_scheduler import auto_scheduler
+    if new_status == "active":
+        auto_scheduler.request_early_cycle("campaign_activated")
+    return {"success": True, "campaign_id": campaign_id, "status": new_status}
 
 @app.post("/api/send-email")
 async def send_email(req: SendEmailRequest):

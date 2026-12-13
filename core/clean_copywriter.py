@@ -343,21 +343,81 @@ async def generate_safe_sequence(
     decision_maker: Optional[str] = None,
     icp: Optional[str] = None,
     angle: str = "friction",
-    extra_context: Optional[Dict[str, Any]] = None
+    extra_context: Optional[Dict[str, Any]] = None,
+    strategy_json: Any = None,
 ) -> Dict[str, Any]:
     """
-    Generates the Gold-Standard 5-Touch High-Converting Sequence:
-    - Dynamically adapts to ANY industry via LLM intelligence (zero hardcoded dictionaries).
-    - Subject: strictly 20-38 characters, casual, lowercase.
-    - Touch 1 (Day 1): 30 to 42 words max. Pattern interrupt + observation + zero-friction permission CTA. Zero links.
-    - Touch 2 (Day 3 / +2 days): The Specific Detail angle (15-25 words).
-    - Touch 3 (Day 7 / +4 days): The Peer Benchmark & Social Proof angle (20-30 words).
-    - Touch 4 (Day 11 / +4 days): The Micro-Asset / Screenshot Offer (15-25 words).
-    - Touch 5 (Day 15 / +4 days): The Clean Polite Breakup (15-25 words).
+    Generates a tailored 5-touch plain-text email sequence (`missed_call_restoration`, `general_b2b`, or `job_search`).
     """
+    from core.campaign_profile import resolve_campaign_profile
+    profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", strategy_json=strategy_json)
+    sender_name = profile["sender_name"]
     clean_domain = website.replace("https://", "").replace("http://", "").replace("www.", "").split("/")[0]
-    
-    # 0. Dynamic LLM Industry Intelligence (Zero hardcoding, works for all 10,000+ industries)
+
+    first_name = _safe_first_name(decision_maker, company_name=company_name)
+    salutation = _safe_company_greeting(company_name, first_name)
+
+    if profile["is_job_search"] or profile["is_general_b2b"]:
+        role_desc = (
+            "engineering candidate / builder reaching out about internships or full-time roles"
+            if profile["is_job_search"]
+            else f"outbound B2B specialist offering: {profile['offer']}"
+        )
+        mode_rules = (
+            "Write sincere, concise candidate outreach from a real developer/builder (zero agency pricing, zero missed-call pitches). Highlight real product/stack fit and concrete work."
+            if profile["is_job_search"]
+            else f"Focus strictly on this exact B2B offer: {profile['offer']} for ICP: {profile['icp']}. NEVER mention missed calls, homeowners, damage photos, or restoration workflows unless the offer explicitly says so."
+        )
+        prompt = f"""
+Write a crisp, high-reply 5-touch plain-text email sequence for:
+- Target Company: {company_name} (Domain: {clean_domain})
+- Target Audience / ICP: {profile['icp']}
+- Salutation to start Touch 1 with: "{salutation}"
+- Verified Detail / Context: {detected_pain or "Relevant growth/engineering focus"}
+- Sender Identity: {sender_name} ({role_desc})
+- Core Pitch / Background: {profile['offer']}
+
+RULES:
+- {mode_rules}
+- Touch 1: 45 to 85 words, 0 external links, casual 1-question ending, signed "- {sender_name}".
+- Touches 2-5: threaded 25 to 60 words each, zero hype or pushy cliches ("just bumping this", "synergy", "guaranteed"), signed "- {sender_name}".
+- Subject: 2-5 lowercase words, no punctuation.
+Return ONLY valid JSON with keys: "subject", "step_1", "step_2", "step_3", "step_4", "step_5".
+"""
+        result = await llm.generate_json(prompt, f"You write natural, concise, personalized {profile['mode']} emails signed by {sender_name}.")
+        if not isinstance(result, dict):
+            result = {}
+        raw_subj = str(result.get("subject") or f"{company_name[:18].lower()} quick note")
+        subject = sanitize_subject(raw_subj, company_name)
+        offer_short = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", profile["offer"]).strip()[:130]
+        if profile["is_job_search"]:
+            fallbacks = {
+                1: f"{salutation}\n\nI've been following what {company_name} is building and wanted to reach out directly. {offer_short}.\n\nAre you open to a quick look at my work or an internship/engineering chat?\n\n- {sender_name}",
+                2: f"{salutation}\n\nWanted to follow up briefly in case this got buried - happy to send over a short GitHub/project link showing relevant systems I've built.\n\nWorth sending that over?\n\n- {sender_name}",
+                3: f"{salutation}\n\nRespect how busy the team is at {company_name}, so I won't crowd your inbox further. Feel free to reply anytime if there's an opening or project I can contribute to.\n\n- {sender_name}",
+                4: f"{salutation}\n\nJust a quick closing note from {sender_name} - wishing {company_name} a great quarter ahead.\n\n- {sender_name}",
+                5: f"Closing the loop here - feel free to reach back out anytime if hiring opens up at {company_name}.\n\n- {sender_name}",
+            }
+        else:
+            fallbacks = {
+                1: f"{salutation}\n\nI noticed {company_name} fits what we work on with {profile['icp']}. {offer_short}.\n\nOpen to seeing a brief example of how we handle this, or is this already covered cleanly right now?\n\n- {sender_name}",
+                2: f"{salutation}\n\nQuick follow-up - happy to share a concise breakdown showing how teams like {company_name} put this in place with minimal lift from your staff.\n\nWant me to send that over?\n\n- {sender_name}",
+                3: f"{salutation}\n\nShould we keep exploring how {offer_short.lower()} could help {company_name}, or is this not a priority this quarter?\n\n- {sender_name}",
+                4: f"{salutation}\n\nHappy to share two quick bullet points over email with zero commitment or call push if helpful.\n\n- {sender_name}",
+                5: f"Won't keep crowding your inbox at {company_name} - feel free to reply anytime if this moves up your list later.\n\n- {sender_name}",
+            }
+        steps = {"subject": subject}
+        for s in range(1, 6):
+            key = f"step_{s}"
+            raw_content = str(result.get(key) or result.get(f"day_{s}") or "").strip()
+            if not raw_content or len(raw_content.split()) < 8 or "water damage" in raw_content.lower() or "homeowner" in raw_content.lower():
+                raw_content = fallbacks[s]
+            clean_text = sanitize_body(raw_content, max_words=100)
+            steps[key] = clean_text
+            steps[f"day_{s}"] = clean_text
+        return steps
+
+    # Dynamic LLM Industry Intelligence for local/restoration B2B
     ind_profile = await resolve_industry_intelligence(icp, company_name, offer)
     ind_key = ind_profile.get("industry_name", "local business")
     client_noun = ind_profile.get("client_term", "visitors")
@@ -496,36 +556,46 @@ async def generate_dynamic_touch1(
     offer: Optional[str] = None,
     icp: Optional[str] = None,
     pitch_angle: Optional[str] = None,
+    campaign_mode: Optional[str] = None,
+    strategy_json: Any = None,
 ) -> Dict[str, str]:
     """
-    Adaptive Touch 1 generator used by lead replenishment:
-    Reads live SecondBrainOS learnings so subject styles and opening angles
-    evolve continuously instead of repeating one hardcoded template forever.
+    Adaptive Touch 1 generator used by lead replenishment & reroutes:
+    Routes cleanly across `missed_call_restoration`, `general_b2b`, and `job_search`
+    with zero cross-campaign copy bleed.
     """
-    from config import settings
     from core.feedback_loop import second_brain
+    from core.campaign_profile import resolve_campaign_profile
 
     clean_company = company_name.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "").strip() or "your team"
     safe_first = _safe_first_name(decision_maker, company_name=clean_company)
     greeting = _safe_company_greeting(clean_company, safe_first)
     has_real_brand = _safe_company_greeting(clean_company, "") != "Hi there,"
     prompt_company = clean_company if has_real_brand else "your team"
-    is_water = (not icp) or any(k in (icp or "").lower() for k in ("water", "restoration", "flood", "mitigation"))
+
+    eff_strat = strategy_json
+    if campaign_mode and not eff_strat:
+        eff_strat = {"campaign_mode": campaign_mode}
+    profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", location=city or "", strategy_json=eff_strat)
+    is_water = profile["is_restoration"]
+    is_job = profile["is_job_search"]
+    sender_name = profile["sender_name"]
     heuristics = second_brain.get_second_brain_heuristics() if is_water else ""
 
     # Load distilled principles from knowledge_base/ playbooks
     kb_principles = ""
-    try:
-        from pathlib import Path as _Path
-        kb_dir = _Path(__file__).resolve().parent.parent / "knowledge_base"
-        parts_kb = []
-        for fname in ("yc_startup_school_first_customers.md", "aaron_shepherd_demand_mining_playbook.md"):
-            fp = kb_dir / fname
-            if fp.exists():
-                parts_kb.append(fp.read_text(encoding="utf-8", errors="ignore")[:650])
-        kb_principles = "\n".join(parts_kb)
-    except Exception:
-        pass
+    if not is_job:
+        try:
+            from pathlib import Path as _Path
+            kb_dir = _Path(__file__).resolve().parent.parent / "knowledge_base"
+            parts_kb = []
+            for fname in ("yc_startup_school_first_customers.md", "aaron_shepherd_demand_mining_playbook.md"):
+                fp = kb_dir / fname
+                if fp.exists():
+                    parts_kb.append(fp.read_text(encoding="utf-8", errors="ignore")[:650])
+            kb_principles = "\n".join(parts_kb)
+        except Exception:
+            pass
 
     if is_water:
         named_hypotheses = [
@@ -535,19 +605,25 @@ async def generate_dynamic_touch1(
             ("concurrent_emergency", f"brief overflow-call note to {prompt_company} in {city}: share 1 clear sentence on catching simultaneous emergency calls with an automatic 15-second address + photo text so zero jobs slip to voicemail, and ask whether overflow calls go to voicemail or a live dispatcher right now"),
             ("done_for_you_overflow", f"straightforward 2-sentence note to {prompt_company}: state clearly what you built (missed calls on their main number trigger an instant homeowner address + photo SMS to their cell, no apps for crew), and ask calmly if they want a quick look at how it works on a local restoration shop"),
         ]
+    elif is_job:
+        named_hypotheses = [
+            ("builder_proof", f"sincere 2-3 sentence engineering/internship note to {prompt_company}: tie directly to their product/team signal if present, explain concisely in 1 grounded sentence what {sender_name} builds ({offer or profile['offer']}), and ask respectfully if the team has room for an intern/contributor or is open to a quick look at my work"),
+            ("team_fit_question", f"concise peer note to {prompt_company}: mention why {prompt_company} caught your attention, share core hands-on background ({offer or profile['offer']}) cleanly with zero agency hype, and ask who handles engineering/role chats or if you can share your portfolio"),
+        ]
     else:
         named_hypotheses = [
-            ("generic_overflow_check", f"clear 2-sentence note to {prompt_company} in {city}: explain briefly how unanswered calls automatically trigger a fast SMS follow-up on their existing line to capture job details before the caller moves on, then ask if they'd like a quick look"),
-            ("generic_booking_helper", f"concise service-operator note to {prompt_company} in {city}: mention your missed-call SMS backup keeps after-hours callers engaged without new crew apps, and ask simply how late/busy-hour inquiries are caught today"),
+            ("offer_mechanism", f"clear 2-sentence B2B note to {prompt_company} in {city}: explain concisely how {offer or profile['offer']} helps teams like {profile['icp']}, using site context if relevant, and close with one calm binary question"),
+            ("pain_question", f"concise peer observation to {prompt_company} in {city} regarding {offer or profile['offer']}: highlight the concrete outcome without buzzwords or hype, and ask how their team currently handles that workflow"),
         ]
 
-    # Multi-Armed Bandit Exploitation (75%) / Exploration (25%) when a winning angle emerges
+    # Multi-Armed Bandit Exploitation (75%) / Exploration (25%) when a winning angle emerges on restoration
     winner_tag = None
-    try:
-        from core.revops_intel import revops_intel
-        winner_tag = revops_intel.get_winning_angle(min_replies=3)
-    except Exception:
-        winner_tag = None
+    if is_water:
+        try:
+            from core.revops_intel import revops_intel
+            winner_tag = revops_intel.get_winning_angle(min_replies=3)
+        except Exception:
+            winner_tag = None
 
     selected = None
     if winner_tag and (lead_idx % 4 != 0):
@@ -568,42 +644,66 @@ async def generate_dynamic_touch1(
         co_short = " ".join(co_words[:2]) if len(" ".join(co_words[:2])) <= 22 else (co_words[0] if co_words else city_short)
     else:
         co_short = city_short
-    subj_hints = [
-        f"{co_short} dispatch",
-        f"quick q - {co_short}",
-        f"{city_short} after hours",
-        f"question for {co_short}",
-    ]
+
+    if is_water:
+        subj_hints = [
+            f"{co_short} dispatch",
+            f"quick q - {co_short}",
+            f"{city_short} after hours",
+            f"question for {co_short}",
+        ]
+    elif is_job:
+        subj_hints = [
+            f"{co_short} engineering team",
+            f"quick note - {co_short}",
+            f"work at {co_short}",
+        ]
+    else:
+        subj_hints = [
+            f"quick q - {co_short}",
+            f"question for {co_short}",
+            f"{co_short} quick note",
+        ]
     default_subj_hint = sanitize_subject(subj_hints[lead_idx % len(subj_hints)], prompt_company)
 
-    target_role = icp or "US water damage restoration business owner"
-    safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer).strip() if offer else ""
-    offer_hint = f"- Offer Context (keep concise & zero hype): {safe_offer}\n" if safe_offer else ""
+    target_role = icp or ("US water damage restoration business owner" if is_water else profile["icp"])
+    safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer or profile["offer"]).strip()
+    offer_hint = f"- Offer / Pitch Context (keep concise & zero hype): {safe_offer}\n" if safe_offer else ""
     signal_hint = f"- Real Site Detail (use naturally if helpful): {pitch_angle}\n" if pitch_angle else ""
     kb_hint = f"\nOUTBOUND PLAYBOOK NOTES:\n{kb_principles[:420]}\n" if kb_principles else ""
+
+    if is_water:
+        clarity_rule = "1. CLARITY + ONE EASY QUESTION: Mention their trade/location briefly, explain in ONE concrete plain-English sentence what the missed-call photo + address SMS backup actually does behind their existing line (no crew apps, no call push), and close with ONE simple low-friction binary question."
+        identity_rule = f'2. NEVER repeat an adjective like "curious" twice, NEVER misspell the city name ({city_clean or ""}), and NEVER say "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", or "within 60 seconds".'
+    elif is_job:
+        clarity_rule = f"1. AUTHENTIC CANDIDATE VOICE: Write first-person as {sender_name} reaching out directly to {prompt_company}. Tie naturally to their product/work, summarize {safe_offer} concisely with zero salesy fluff, and ask ONE simple low-friction question (e.g. open to seeing my work or a brief chat)."
+        identity_rule = f'2. NEVER write agency sales talk ("money-back guarantee", "missed-call SMS", "homeowner", "damage photo", "dispatch"), NEVER misspell {city_clean or "their city"}, and keep it humble, sharp, and genuine.'
+    else:
+        clarity_rule = f"1. CLARITY + ONE EASY QUESTION: Reference {prompt_company}'s space cleanly, explain {safe_offer} in ONE grounded plain-English sentence without buzzwords, and close with ONE low-friction binary question. NEVER invent missed-call SMS / water damage pitches unless explicitly part of the offer."
+        identity_rule = f'2. NEVER repeat an adjective twice, NEVER say "plain-text walkthrough", "money-back guarantee", "missed-call recovery" (unless in offer), "intake log", or "capture flow".'
+
     prompt = f"""
-Write a crisp, high-reply human first-touch email (38 to 65 words max, including greeting and "- Ansh" signature) from Ansh to a {target_role}.
+Write a crisp, high-reply human first-touch email (38 to 75 words max, including greeting and "- {sender_name}" signature) from {sender_name} to a {target_role}.
 
 PROSPECT:
 - Exact greeting line to start with: "{greeting}"
 {f"- Brand: {prompt_company}" if has_real_brand else "- Address 'your team' naturally without inventing a company name."}
-- City: {city_clean or 'Local metro'}
+- City: {city_clean or 'Remote / Local'}
 {offer_hint}{signal_hint}- Angle: {focus_angle}
-- Subject style example (exact city spelling if city included, 2-4 lowercase words, no punctuation): "{default_subj_hint}"
+- Subject style example (exact spelling, 2-5 lowercase words, no punctuation): "{default_subj_hint}"
 {kb_hint}{f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
 HIGH-REPLY RULES (CRITICAL):
-1. CLARITY + ONE EASY QUESTION: Mention their trade/location briefly, explain in ONE concrete plain-English sentence what the missed-call photo + address SMS backup actually does behind their existing line (no crew apps, no call push), and close with ONE simple low-friction binary question.
-2. NEVER repeat an adjective like "curious" twice, NEVER misspell the city name ({city_clean or ''}), and NEVER say "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", or "within 60 seconds".
-3. Sound like a real operator (Ansh) typing quickly in Gmail - plain ASCII hyphens '-' only (zero unicode em-dashes), zero flattery ("trusted partner", "top-notch"), and zero fabricated storms/floods/cleanups.
-4. Zero URLs/links, zero dollar numbers, max 1 question mark '?', and ALWAYS put "- Ansh" or "Thanks,\nAnsh" on its own signature line at the bottom.
+{clarity_rule}
+{identity_rule}
+3. Sound like a real person ({sender_name}) typing quickly in Gmail - plain ASCII hyphens '-' only (zero unicode em-dashes), zero flattery ("trusted partner", "top-notch"), and zero fabricated events.
+4. Zero URLs/links, zero dollar numbers, max 1 question mark '?', and ALWAYS put "- {sender_name}" or "Thanks,\n{sender_name}" on its own signature line at the bottom.
 5. Return ONLY JSON with keys: "subject", "body".
 """
     try:
         from core.sales_qa_gate import FAKE_EVENT_REGEX
-        res = await llm.generate_json(prompt, "You write clear, natural human B2B cold emails (up to 100 words max) with concrete value and zero fabricated events.")
+        res = await llm.generate_json(prompt, f"You write clear, natural human outreach emails (up to 100 words max) with concrete clarity and zero fabricated events.")
         subj = sanitize_subject(res.get("subject", "") or default_subj_hint, clean_company)
-        # Guard against typoed city token in subject (e.g., "tula" for "Tulsa")
         if city_short and len(city_short) >= 4 and city_short not in subj and any(
             abs(len(w) - len(city_short)) <= 1 and w[:2] == city_short[:2] and w != city_short
             for w in subj.split()
@@ -625,51 +725,65 @@ HIGH-REPLY RULES (CRITICAL):
         body = sanitize_body(raw_body, max_words=100)
         b_low = body.lower()
         has_dup_curious = b_low.count("curious") > 1
-        has_bad = (
-            body.count("?") > 1
-            or has_dup_curious
-            or any(tok in b_low for tok in (
-                "riverside st", "maple st", "main st", "you posted", "posted last week", "instagram post",
-                "aurora award", "$497", "$99/mo", "i've helped companies", "i’ve helped companies",
-                "walking out the door", "walking right out", "no strings attached", "pain right now",
-                "i'm the founder at", "i’m the founder at", "i am the founder at", "aaron shepherd",
-                "tied up on a job", "dial the next shop", "dialing the next shop", "smooth process for this",
-                "automatic check-in text", "recent flood", "flood response", "river road", "storm that flooded",
-                "since 18", "your 24/7 missed", "slips through the cracks", "slip through the cracks",
-                "while a crew is already on site",
-                "on my phone", "to my phone", "my cell",
-                "currently live for", "live for a few", "helping crews in",
-                "software builder", "i am a developer", "i'm a developer", "early test spots", "small tool", "tiny tool",
-                "custom demo", "demo video", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
-                "ask one", "short conversational question", "your team's phone /", "crisp business-to-business note",
-                "strict zero-lie", "for high reply rate", "straight to our team's dispatch",
-                "plain-text walkthrough", "plain text walkthrough", "plain-text walk-through",
-                "plain-text example", "plain text example", "plain-text demo",
-                "handle 24/7 missed-call", "handle missed-call recovery", "cover missed-call recovery",
-            ))
+        common_bad_tokens = (
+            "riverside st", "maple st", "main st", "you posted", "posted last week", "instagram post",
+            "aurora award", "$497", "$99/mo", "i've helped companies", "i’ve helped companies",
+            "walking out the door", "walking right out", "no strings attached", "pain right now",
+            "i'm the founder at", "i’m the founder at", "i am the founder at", "aaron shepherd",
+            "tied up on a job", "dial the next shop", "dialing the next shop", "smooth process for this",
+            "automatic check-in text", "recent flood", "flood response", "river road", "storm that flooded",
+            "since 18", "your 24/7 missed", "slips through the cracks", "slip through the cracks",
+            "while a crew is already on site",
+            "on my phone", "to my phone", "my cell",
+            "currently live for", "live for a few", "helping crews in",
+            "early test spots", "small tool", "tiny tool",
+            "custom demo", "demo video", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
+            "ask one", "short conversational question", "your team's phone /", "crisp business-to-business note",
+            "strict zero-lie", "for high reply rate", "straight to our team's dispatch",
+            "plain-text walkthrough", "plain text walkthrough", "plain-text walk-through",
+            "plain-text example", "plain text example", "plain-text demo",
+            "handle 24/7 missed-call", "handle missed-call recovery", "cover missed-call recovery",
         )
+        mode_bad = False
+        if is_water:
+            mode_bad = any(t in b_low for t in ("software builder", "i am a developer", "i'm a developer"))
+        else:
+            mode_bad = any(t in b_low for t in ("homeowner", "damage photo", "water damage", "restoration crew", "dispatch phone"))
+        has_bad = body.count("?") > 1 or has_dup_curious or mode_bad or any(tok in b_low for tok in common_bad_tokens)
         has_fake_event = bool(FAKE_EVENT_REGEX.search(body))
         has_jargon = any(j in b_low for j in JARGON_PHRASES)
-        if subj and body and len(body.split()) >= 18 and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
+        if subj and body and len(body.split()) >= 16 and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
             return {"subject": subj, "body": body, "angle_tag": angle_tag}
     except Exception:
         pass
 
-    is_water_fb = (not icp) or any(k in (icp or "").lower() for k in ("water", "restoration", "flood", "mitigation"))
     sig_clean = re.sub(r"^(?:we\s+)?(?:provide|provides|offer|offers|specialize\s+in|specializes\s+in)\s+", "", (pitch_angle or "").strip().rstrip("."), flags=re.IGNORECASE).strip()
     sig_ok = bool(sig_clean and len(sig_clean) <= 95 and has_real_brand and not any(b in sig_clean.lower() for b in ("since 18", "since 19", "flood", "riverside")))
     city_phrase = f" in {city_clean}" if city_clean else ""
     sig_hook = (
         f"{{Saw {prompt_company} handles {sig_clean.lower()}{city_phrase}|Noticed {prompt_company} offers {sig_clean.lower()}{city_phrase}}}. "
-        if sig_ok
-        else ""
+        if sig_ok and is_water
+        else (f"Saw what {prompt_company} is building around {sig_clean.lower()}. " if sig_ok else "")
     )
     calls_at = f"at {prompt_company} " if has_real_brand else ""
-    if not is_water_fb and offer:
+    if is_job:
+        offer_bit = safe_offer[:130] if safe_offer else "shipping production Python, web automation, and AI agent systems end-to-end"
         fallbacks = [
             (
                 default_subj_hint,
-                f"{greeting}\n\n{sig_hook}{{We set up|Our team builds}} a quiet missed-call SMS backup off your existing phone line so late callers automatically reply with job details instead of moving on.\n\n{{Worth a quick 1-minute clip showing how it runs|How are missed after-hours calls handled today at}} {prompt_company}?\n\n- Ansh"
+                f"{greeting}\n\n{sig_hook}I have been building {offer_bit} and wanted to reach out to {prompt_company} directly.\n\nOpen to a quick look at my work or sharing who leads engineering/internship hiring?\n\n- {sender_name}"
+            ),
+            (
+                f"quick note - {co_short}",
+                f"{greeting}\n\n{sig_hook}Reaching out because I focus on {offer_bit} and like how {prompt_company} approaches its product.\n\nWorth sending over a short link to my projects?\n\n- {sender_name}"
+            ),
+        ]
+    elif not is_water:
+        offer_bit = safe_offer[:130] if safe_offer else "a streamlined outbound and client conversion workflow"
+        fallbacks = [
+            (
+                default_subj_hint,
+                f"{greeting}\n\n{sig_hook}We help {profile['icp']} with {offer_bit} without adding extra overhead to your team.\n\nOpen to a brief example of how it works for {prompt_company}?\n\n- {sender_name}"
             ),
         ]
     else:

@@ -215,13 +215,28 @@ class SequenceManager:
         scored_interleaved = []
         has_peak_fu_peers = False
         for lead_id, latest in interleaved_leads:
+            from core.campaign_profile import resolve_campaign_profile
+            prof_pre = resolve_campaign_profile(
+                campaign_id=latest.get("campaign_id"),
+                icp=latest.get("icp_description") or "",
+                offer=latest.get("offer_description") or "",
+                name=latest.get("campaign_name") or "",
+                location=latest.get("location") or "",
+                strategy_json=latest.get("strategy_json"),
+            )
             em_low_pre = (latest.get("email") or "").strip().lower()
             em_dom_pre = em_low_pre.split("@", 1)[1] if "@" in em_low_pre else ""
-            if (em_dom_pre in bounced_domains) or (not is_clean_lead_email(em_low_pre)):
+            if (em_dom_pre in bounced_domains) or (
+                not is_clean_lead_email(
+                    em_low_pre,
+                    allow_career_roles=prof_pre["allow_career_roles"],
+                    allow_global_tlds=prof_pre["allow_global_tlds"],
+                )
+            ):
                 continue
             last_step_pre = latest["sequence_step"]
             is_due_today = False
-            if last_step_pre < 5:
+            if last_step_pre < prof_pre["max_cold_touches"]:
                 try:
                     ls_dt = datetime.fromisoformat(latest["sent_at"].replace("Z", "+00:00"))
                     if ls_dt.tzinfo is not None:
@@ -236,13 +251,14 @@ class SequenceManager:
             ind_hint = f"{latest.get('icp_description') or ''} {latest.get('campaign_name') or ''} {latest.get('company_name') or ''}"
             timing = evaluate_prospect_send_timing(
                 latest.get("location", ""),
+                allow_sundays=prof_pre["allow_sundays"],
                 industry=ind_hint,
                 campaign_id=latest.get("campaign_id"),
                 strategy_json=latest.get("strategy_json"),
             )
             if is_due_today and timing.get("tier", 0) >= 2:
                 has_peak_fu_peers = True
-            scored_interleaved.append((lead_id, latest, timing))
+            scored_interleaved.append((lead_id, latest, timing, prof_pre))
         # Preserve per-account round-robin order within peak (tier>=2) first, then off-peak leads
         scored_interleaved = [
             item for item in scored_interleaved if item[2].get("tier", 0) >= 2
@@ -250,10 +266,16 @@ class SequenceManager:
             item for item in scored_interleaved if item[2].get("tier", 0) < 2
         ]
 
-        for lead_id, latest, timing in scored_interleaved:
+        for lead_id, latest, timing, prof_cad in scored_interleaved:
             em_low = (latest.get("email") or "").strip().lower()
             em_dom = em_low.split("@", 1)[1] if "@" in em_low else ""
-            if (em_dom in bounced_domains) or (not is_clean_lead_email(em_low)):
+            if (em_dom in bounced_domains) or (
+                not is_clean_lead_email(
+                    em_low,
+                    allow_career_roles=prof_cad["allow_career_roles"],
+                    allow_global_tlds=prof_cad["allow_global_tlds"],
+                )
+            ):
                 new_status = "bounced" if (em_dom in bounced_domains) else "skipped_low_quality"
                 _exec_write([
                     ("UPDATE leads SET status = ? WHERE id = ?", (new_status, lead_id)),
@@ -261,6 +283,8 @@ class SequenceManager:
                 ])
                 continue
             assigned_acc_id = latest.get("assigned_account_id")
+            if prof_cad.get("allowed_account_ids") and assigned_acc_id not in prof_cad["allowed_account_ids"]:
+                assigned_acc_id = None
             if not safe_mailer.can_send_today(account_id=assigned_acc_id):
                 continue
             if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=eff_cooldown):
@@ -280,9 +304,9 @@ class SequenceManager:
             days_passed = (now_utc.date() - last_sent.date()).days
             hours_elapsed = (now_utc - last_sent).total_seconds() / 3600.0
 
-            # If all 5 touches completed, archive lead
-            if last_step >= 5:
-                print(f"[Cadence] 5-touch sequence completed for {latest['company_name']}. Archiving lead.")
+            # Archive once this campaign's touch limit completed cleanly (3 for job_search, 5 for B2B)
+            if last_step >= prof_cad["max_cold_touches"]:
+                print(f"[Cadence] {prof_cad['max_cold_touches']}-touch sequence completed for {latest['company_name']}. Archiving lead.")
                 _exec_write([
                     ("UPDATE leads SET status = 'completed_no_reply' WHERE id = ?", (lead_id,)),
                     ("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,)),
@@ -374,6 +398,9 @@ class SequenceManager:
                         in_reply_to=in_reply_to_id,
                         preferred_account_id=use_pref_acc,
                         exclude_account_ids=excluded_acc_ids,
+                        allowed_account_ids=prof_cad["allowed_account_ids"],
+                        account_tag=prof_cad["account_tag"],
+                        allow_shared_fallback=not bool(prof_cad["strategy"].get("strict_inbox_isolation")),
                     )
                     if res.get("success"):
                         used_acc_id = res.get("account_id") or use_pref_acc
@@ -467,26 +494,46 @@ class SequenceManager:
         scored_new_leads = []
         has_peak_new_peers = False
         for lead in pending_new_leads:
+            from core.campaign_profile import resolve_campaign_profile
+            prof_new = resolve_campaign_profile(
+                campaign_id=lead.get("campaign_id"),
+                icp=lead.get("icp_description") or "",
+                offer=lead.get("offer_description") or "",
+                name=lead.get("campaign_name") or "",
+                location=lead.get("location") or "",
+                strategy_json=lead.get("strategy_json"),
+            )
             em_low_p = (lead.get("email") or "").strip().lower()
             em_dom_p = em_low_p.split("@", 1)[1] if "@" in em_low_p else ""
-            is_sendable_new = (em_dom_p not in bounced_domains) and is_clean_lead_email(em_low_p)
+            is_sendable_new = (em_dom_p not in bounced_domains) and is_clean_lead_email(
+                em_low_p,
+                allow_career_roles=prof_new["allow_career_roles"],
+                allow_global_tlds=prof_new["allow_global_tlds"],
+            )
             ind_hint = f"{lead.get('icp_description') or ''} {lead.get('campaign_name') or ''} {lead.get('company_name') or ''}"
             timing = evaluate_prospect_send_timing(
                 lead.get("location", ""),
+                allow_sundays=prof_new["allow_sundays"],
                 industry=ind_hint,
                 campaign_id=lead.get("campaign_id"),
                 strategy_json=lead.get("strategy_json"),
             )
             if is_sendable_new and timing.get("tier", 0) >= 2:
                 has_peak_new_peers = True
-            scored_new_leads.append((lead, timing))
+            scored_new_leads.append((lead, timing, prof_new))
         scored_new_leads.sort(key=lambda item: (item[1].get("tier", 0), int(item[0].get("lead_score") or 0)), reverse=True)
 
-        for lead, timing in scored_new_leads:
+        for lead, timing, prof_new in scored_new_leads:
             # Skip already-bounced domains or newly blocked doorway/junk emails cleanly before sending
             em_low = (lead.get("email") or "").strip().lower()
             em_dom = em_low.split("@", 1)[1] if "@" in em_low else ""
-            if (em_dom in bounced_domains) or (not is_clean_lead_email(em_low)):
+            if (em_dom in bounced_domains) or (
+                not is_clean_lead_email(
+                    em_low,
+                    allow_career_roles=prof_new["allow_career_roles"],
+                    allow_global_tlds=prof_new["allow_global_tlds"],
+                )
+            ):
                 _exec_new_write([
                     ("UPDATE leads SET status = 'skipped_low_quality' WHERE id = ?", (lead["id"],)),
                     ("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead["id"],)),
@@ -512,8 +559,14 @@ class SequenceManager:
             from core.delivery_recovery import get_blocked_account_ids_for_lead
             excluded_accs = get_blocked_account_ids_for_lead(lead["id"], sequence_step=1)
 
-            # Ensure a healthy account is available and cooled down (never let Touch 1 sleep & steal waiting follow-ups!)
-            account = account_pool.get_next_available_account(min_cooldown_seconds=eff_cooldown, exclude_account_ids=excluded_accs)
+            allow_shared = not bool(prof_new["strategy"].get("strict_inbox_isolation"))
+            account = account_pool.get_next_available_account(
+                min_cooldown_seconds=eff_cooldown,
+                exclude_account_ids=excluded_accs,
+                allowed_account_ids=prof_new["allowed_account_ids"],
+                account_tag=prof_new["account_tag"],
+                allow_shared_fallback=allow_shared,
+            )
             if not account:
                 wait_sec = account_pool.get_min_wait_for_available_account(min_cooldown_seconds=eff_cooldown)
                 if wait_sec is None:
@@ -525,7 +578,13 @@ class SequenceManager:
                 sleep_sec = max(wait_sec + 1.5, 5.0)
                 print(f"[DailyCycle] Waiting {int(sleep_sec)}s for next account cooldown before dispatching {lead['company_name']}...")
                 await asyncio.sleep(sleep_sec)
-                account = account_pool.get_next_available_account(min_cooldown_seconds=eff_cooldown, exclude_account_ids=excluded_accs)
+                account = account_pool.get_next_available_account(
+                    min_cooldown_seconds=eff_cooldown,
+                    exclude_account_ids=excluded_accs,
+                    allowed_account_ids=prof_new["allowed_account_ids"],
+                    account_tag=prof_new["account_tag"],
+                    allow_shared_fallback=allow_shared,
+                )
                 if not account:
                     held_cooldown += 1
                     break
@@ -542,6 +601,8 @@ class SequenceManager:
                         offer=lead.get("offer_description"),
                         icp=lead.get("icp_description"),
                         pitch_angle=lead.get("site_signal") or None,
+                        campaign_mode=prof_new["mode"],
+                        strategy_json=lead.get("strategy_json"),
                     )
                     if fresh and fresh.get("body"):
                         lead["subject"] = fresh.get("subject") or lead["subject"]
@@ -575,6 +636,8 @@ class SequenceManager:
                             offer=lead.get("offer_description"),
                             icp=lead.get("icp_description"),
                             pitch_angle=lead.get("site_signal") or None,
+                            campaign_mode=prof_new["mode"],
+                            strategy_json=lead.get("strategy_json"),
                         )
                         _exec_new_write([(
                             "UPDATE outreach SET subject = ?, body = ?, action_taken = 'QA_RETRY_1' WHERE id = ?",
@@ -655,30 +718,62 @@ class SequenceManager:
         from core.feedback_loop import second_brain
         from core.llm_client import llm
         from core.clean_copywriter import sanitize_body, _safe_company_greeting, _safe_first_name, JARGON_PHRASES
-        heuristics = second_brain.get_second_brain_heuristics()
+        from core.campaign_profile import resolve_campaign_profile
+        profile = resolve_campaign_profile(
+            campaign_id=lead.get("campaign_id"),
+            icp=lead.get("icp_description") or "",
+            offer=lead.get("offer_description") or "",
+            name=lead.get("campaign_name") or "",
+            location=lead.get("location") or "",
+            strategy_json=lead.get("strategy_json"),
+        )
+        sender_name = profile["sender_name"]
+        is_water = profile["is_restoration"]
+        is_job = profile["is_job_search"]
+        heuristics = second_brain.get_second_brain_heuristics() if is_water else ""
         first_name = _safe_first_name(lead.get("decision_maker"), company_name=company)
         greeting = _safe_company_greeting(company, first_name)
         has_real_co = _safe_company_greeting(company, "") != "Hi there,"
         safe_company = company if has_real_co else "your team"
         site_signal = (lead.get("site_signal") or "").strip()
 
-        step_goals = {
-            2: f"Touch 2 (Day 3): Concise 30-50 word human follow-up with ZERO call push - mention Ansh recorded a quick 1-minute workflow video for a local restoration business showing what arrives on your dispatch phone when an unanswered call triggers a homeowner address + damage photo text, and ask if they'd like the clip.",
-            3: f"Touch 3 (Day 7): Practical 30-50 word value note (do NOT repeat Touch 1's voicemail question!) - explain clearly that the backup sits quietly behind {safe_company}'s existing phone number with zero new apps for techs and sets up in under a day, then ask if they'd be open to running a quick test right to their phone.",
-            4: f"Touch 4 (Day 11): Ultra-short 22-35 word low-pressure note reminding them it's zero commitment to preview for {safe_company}, asking if they want two quick bullets on how it connects behind their line or if they're covered right now.",
-            5: f"Touch 5 (Day 15): Brief 18-28 word polite human closing note (NEVER write 'closing this file') letting {safe_company} know Ansh won't keep crowding their inbox and they can reply anytime if missed after-hours calls come up later."
-        }
-        goal = step_goals.get(step, step_goals[5])
+        if is_water:
+            step_goals = {
+                2: f"Touch 2 (Day 3): Concise 30-50 word human follow-up with ZERO call push - mention {sender_name} recorded a quick 1-minute workflow video for a local restoration business showing what arrives on your dispatch phone when an unanswered call triggers a homeowner address + damage photo text, and ask if they'd like the clip.",
+                3: f"Touch 3 (Day 7): Practical 30-50 word value note (do NOT repeat Touch 1's voicemail question!) - explain clearly that the backup sits quietly behind {safe_company}'s existing phone number with zero new apps for techs and sets up in under a day, then ask if they'd be open to running a quick test right to their phone.",
+                4: f"Touch 4 (Day 11): Ultra-short 22-35 word low-pressure note reminding them it's zero commitment to preview for {safe_company}, asking if they want two quick bullets on how it connects behind their line or if they're covered right now.",
+                5: f"Touch 5 (Day 15): Brief 18-28 word polite human closing note (NEVER write 'closing this file') letting {safe_company} know {sender_name} won't keep crowding their inbox and they can reply anytime if missed after-hours calls come up later."
+            }
+        elif is_job:
+            step_goals = {
+                2: f"Touch 2: Brief 25-45 word follow-up from candidate {sender_name} to {safe_company}: concisely mention one relevant technical focus ({profile['offer'][:110]}) and ask politely if they're open to taking a quick look at my work or sharing who handles engineering/internship roles.",
+                3: f"Touch 3: Respectful 20-35 word final candidate note thanking {safe_company} for their time and letting them know they can reply anytime if an engineering/internship spot opens up later.",
+            }
+        else:
+            offer_clean = profile["offer"][:130]
+            step_goals = {
+                2: f"Touch 2: Concise 28-50 word B2B follow-up to {safe_company} on {offer_clean} - zero call push, offer one concrete example/detail relevant to {profile['icp']} and ask if helpful to share.",
+                3: f"Touch 3: Practical 25-45 word note explaining low-lift implementation of {offer_clean} for {safe_company}, asking if it's worth exploring or already covered cleanly.",
+                4: f"Touch 4: Brief 20-35 word low-pressure check asking if {offer_clean} stays on their radar or if priorities lie elsewhere this quarter.",
+                5: f"Touch 5: Brief 18-28 word polite closing note letting {safe_company} know {sender_name} won't crowd their inbox further."
+            }
+        goal = step_goals.get(step, list(step_goals.values())[-1])
 
         body = ""
         try:
+            extra_ban = (
+                ""
+                if is_water
+                else 'NEVER mention missed-call SMS, homeowners, water damage, damage photos, or restoration workflows unless explicitly part of the offer. '
+            )
             prompt = f"""
-Write a concise, genuine, human follow-up email (25 to 60 words max, including greeting and "- Ansh" signature) in the same thread to {safe_company} in {city}.
+Write a concise, genuine, human follow-up email (25 to 60 words max, including greeting and "- {sender_name}" signature) in the same thread to {safe_company} in {city}.
 
 START WITH GREETING: "{greeting}"
+{f"OUR EXACT CAMPAIGN CONTEXT: {profile['offer']}" if not is_water else ""}
 
 WHAT WE PREVIOUSLY SENT ON TOUCH 1:
-{orig_body or "(Initial note about catching missed emergency calls from their existing phone number)"}
+{orig_body or "(Initial outreach note)"}
 {f"\nVERIFIED WEBSITE DETAIL: {site_signal}\n" if site_signal else ""}
 STEP GOAL:
 {goal}
@@ -686,10 +781,10 @@ STEP GOAL:
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY WINNERS, AVOID PRUNED):\n{heuristics}" if heuristics else ""}
 
 HUMAN VOICE & UTILITY RULES:
-- Sound unmistakably like a real person (Ansh) typing a brief email on Gmail - plain punctuation (zero unicode em-dashes like '—', normal hyphens '-' or commas only), zero corporate sales jargon, and zero uninvited 10-minute call/Calendly pushes!
+- {extra_ban}Sound unmistakably like a real person ({sender_name}) typing a brief email on Gmail - plain punctuation (zero unicode em-dashes like '—', normal hyphens '-' or commas only), zero corporate sales jargon, and zero uninvited 10-minute call/Calendly pushes!
 - STRICT ZERO-LIE RULE: NEVER invent recent storms, floods, cleanups, dates, or fake stats ("within 60 seconds before they bounce").
 - FORBIDDEN CLICHES: NEVER write "closing this file", "dispatcher is the bottleneck", "Just a quick thought from my end", "since we last spoke", "dial the next shop", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "$4,000-$8,000", "intake log", "capture flow", or "photo text-back".
-- Keep to ONE casual question at the end (zero URLs in cold touches) and ALWAYS sign naturally as "- Ansh" or "Thanks,\nAnsh".
+- Keep to ONE casual question at the end (zero URLs in cold touches) and ALWAYS sign naturally as "- {sender_name}" or "Thanks,\n{sender_name}".
 - Return ONLY JSON with key "body".
 """
             from core.sales_qa_gate import FAKE_EVENT_REGEX, PLACEHOLDER_PATTERN
@@ -718,22 +813,26 @@ HUMAN VOICE & UTILITY RULES:
                 raw_body = f"{sal_line}\n\n{rem_txt}"
             has_fake_event = bool(FAKE_EVENT_REGEX.search(raw_body))
             has_jargon = any(j in b_low for j in JARGON_PHRASES)
-            if raw_body and len(raw_body.split()) >= 14 and "calendly" not in b_low and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
+            has_mode_leak = (not is_water) and any(t in b_low for t in ("homeowner", "damage photo", "water damage", "restoration crew"))
+            if raw_body and len(raw_body.split()) >= 14 and "calendly" not in b_low and "http" not in b_low and not has_bad and not has_mode_leak and not has_fake_event and not has_jargon:
                 body = sanitize_body(raw_body, max_words=80)
         except Exception:
             body = ""
 
         if not body:
-            icp_txt = (lead.get("icp_description") or "").lower()
-            offer_txt = (lead.get("offer_description") or "").strip()
-            is_water_fu = (not icp_txt) or any(k in icp_txt for k in ("water", "restoration", "flood", "mitigation"))
-            if not is_water_fu and offer_txt:
-                if step in (2, 3):
-                    body = sanitize_body(f"{greeting}\n\nQuick check-in - do busy-hour or late calls at {safe_company} ever roll to voicemail, or does staff answer every ring live?", max_words=80)
-                elif step == 4:
-                    body = sanitize_body(f"{greeting}\n\nShould missed-call recovery stay on our radar for {safe_company}, or are you already covered cleanly?", max_words=80)
+            if is_job:
+                if step == 2:
+                    body = sanitize_body(f"{greeting}\n\nWanted to follow up briefly in case this slipped down your inbox - happy to share a quick link to relevant systems and projects I've built if helpful.\n\nWorth sending that over?\n\n- {sender_name}", max_words=80)
                 else:
-                    body = sanitize_body(f"Won't keep crowding your inbox for {safe_company} - if missed call coverage ever comes up later this year, feel free to reply anytime.\n\nThanks,\nAnsh", max_words=80)
+                    body = sanitize_body(f"{greeting}\n\nRespect your team's time at {safe_company}, so I won't keep nudging here. Feel free to reach back out anytime if an engineering or internship spot opens up.\n\nThanks,\n{sender_name}", max_words=80)
+            elif not is_water:
+                offer_bit = (profile["offer"] or "our previous note").strip()[:120]
+                if step == 2:
+                    body = sanitize_body(f"{greeting}\n\nQuick follow-up regarding {offer_bit} - happy to share a short breakdown showing how teams like {safe_company} put it in place with minimal lift.\n\nWant me to send that over?\n\n- {sender_name}", max_words=80)
+                elif step in (3, 4):
+                    body = sanitize_body(f"{greeting}\n\nShould {offer_bit} stay on the radar for {safe_company}, or are you covered cleanly right now?\n\n- {sender_name}", max_words=80)
+                else:
+                    body = sanitize_body(f"Won't keep crowding your inbox at {safe_company} - if this comes back up later, feel free to reply anytime.\n\nThanks,\n{sender_name}", max_words=80)
             elif step == 2:
                 body = sanitize_body(
                     f"{greeting}\n\n"
