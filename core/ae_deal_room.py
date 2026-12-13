@@ -5,30 +5,29 @@ from database import get_connection
 
 OBJECTION_PLAYBOOKS = {
     "answering_service": (
-        "CONTEXT: Prospect mentions an answering service, live receptionist, or in-house phone coverage.\n"
-        "HUMAN GUIDANCE: Validate genuinely without arguing or claiming their team misses calls. Never invent stats or percentages. "
-        "Only if they seem open/curious, briefly note our tool sits quietly behind their line as a simple safety net ONLY if a call goes unanswered after hours—"
+        "CONTEXT: Prospect mentions an answering service, live receptionist, or in-house coverage.\n"
+        "HUMAN GUIDANCE: Validate genuinely without arguing or claiming their team fails. Never invent stats or percentages. "
+        "Only if they seem open/curious, briefly note how our workflow complements what they run without disrupting their process—"
         "and NEVER challenge them if they seem happy with their setup."
     ),
     "too_busy": (
-        "CONTEXT: Prospect says they are swamped / busy on job sites.\n"
-        "HUMAN GUIDANCE: Empathize sincerely—being stretched thin in the field is completely understandable. "
-        "Keep the note super short, zero pressure, mention nothing requires new apps from their crew (~48h setup on our end), and ask if circling back later makes more sense."
+        "CONTEXT: Prospect says they are swamped / busy right now.\n"
+        "HUMAN GUIDANCE: Empathize sincerely—being stretched thin is completely understandable. "
+        "Keep the note super short, zero pressure, mention nothing adds work for their staff, and ask if circling back later makes more sense."
     ),
     "send_info": (
         "CONTEXT: Prospect asked to 'just send info' / 'email me details'.\n"
         "HUMAN GUIDANCE: Respect their request cleanly without pushing a call. Give a concise 2-sentence plain-text overview, "
-        "attach the 1-pager or custom preview if not already sent, and leave the door open nicely."
+        "attach a brief overview/preview if helpful and not already sent, and leave the door open nicely."
     ),
     "skeptical_ai": (
-        "CONTEXT: Prospect prefers human phone contact or dislikes robotic automation.\n"
-        "HUMAN GUIDANCE: Agree wholeheartedly—robotic bots hurt trust during an emergency. "
+        "CONTEXT: Prospect prefers human contact or dislikes robotic automation.\n"
+        "HUMAN GUIDANCE: Agree wholeheartedly—robotic bots hurt trust. "
         "Never pitch or argue if they made it clear they dislike automation; respect their boundary warmly."
     ),
     "free_trial": (
-        "CONTEXT: Prospect asks for a free account, unpaid trial, or free pilot.\n"
-        "HUMAN GUIDANCE: Do NOT offer unpaid free live setups—if a business doesn't pay, they rarely wire forwarding or validate value. "
-        "Offer a free sample preview beforehand to inspect the caller flow, then launch paid with a 30-day full-refund satisfaction guarantee and month-to-month opt-out (no annual lock-in)."
+        "CONTEXT: Prospect asks for an unpaid trial or free pilot.\n"
+        "HUMAN GUIDANCE: Instead of giving away unvalidated live implementation for free, offer a concise sample preview or walkthrough upfront plus low-risk onboarding terms."
     ),
 }
 
@@ -36,14 +35,16 @@ OBJECTION_PLAYBOOKS = {
 class AEDealRoom:
     """
     Autonomous Account Executive (AE) Playbook & Pre-Call Deal Room:
-    - Detects common B2B sales objections and injects respectful, zero-hype guidance.
-    - Generates/updates a structured 15-Minute Pre-Call Deal Brief in `dossiers` when a prospect is MEETING_READY or ASYNC_DEAL_READY.
+    - Detects common objections and injects respectful, zero-hype guidance.
+    - Generates/updates a campaign-aware Pre-Call Deal / Opportunity Brief in `dossiers`.
     """
 
-    def get_objection_playbook(self, reply_text: str) -> str:
+    def get_objection_playbook(self, reply_text: str, profile: Dict[str, Any] = None) -> str:
         low = (reply_text or "").lower()
         # Do not attach sales counter-playbooks to clear boundaries or polite closes
         if any(tok in low for tok in ("24/7", "answer every call", "all set", "no thanks", "not interested", "stop", "unsubscribe", "automated ai")):
+            return ""
+        if profile and profile.get("is_job_search"):
             return ""
         matched: List[str] = []
         if any(k in low for k in ("answering service", "call center", "receptionist")):
@@ -54,7 +55,7 @@ class AEDealRoom:
             matched.append(OBJECTION_PLAYBOOKS["send_info"])
         if any(k in low for k in ("robot", "bot", "automated", "personal touch")):
             matched.append(OBJECTION_PLAYBOOKS["skeptical_ai"])
-        if any(k in low for k in ("for free", "free trial", "free pilot", "free test", "is it free")):
+        if (not profile or profile.get("is_restoration", True)) and any(k in low for k in ("for free", "free trial", "free pilot", "free test", "is it free")):
             matched.append(OBJECTION_PLAYBOOKS["free_trial"])
         return "\n\n".join(matched)
 
@@ -65,38 +66,69 @@ class AEDealRoom:
         reply_text: str,
         thread_context: str = "",
         actions_taken: List[str] = None,
+        profile: Dict[str, Any] = None,
     ) -> None:
-        """Creates or updates a structured AE Pre-Call Cheat Sheet in `dossiers` for hot/booked leads."""
+        """Creates or updates a structured campaign-aware Deal / Opportunity Brief in `dossiers`."""
         lead_id = lead.get("id")
         if not lead_id:
             return
-        company = lead.get("company_name") or "Prospective Client"
-        location = lead.get("location") or "USA"
+        from core.campaign_profile import resolve_profile_for_lead
+        prof = profile or resolve_profile_for_lead(lead)
+        company = lead.get("company_name") or "Prospective Contact"
+        location = lead.get("location") or "Global"
         website = lead.get("website") or "N/A"
         actions_str = ", ".join(actions_taken or []) or "None"
+        offer = prof.get("offer") or "Custom B2B solution"
 
         summary = (
             f"{company} ({location}) | Website: {website} | Stage: {intent}. "
-            f"Latest prospect message: {(reply_text or '').strip()[:240]}"
+            f"Latest message: {(reply_text or '').strip()[:240]}"
         )
-        openers = json.dumps([
-            f"Qualify first: how often do late or busy-hour calls hit voicemail at {company} right now, and who decides on going live?",
-            "Walk me through what happens when a homeowner calls while your on-call team is already tied up—is fixing that an active priority this month?",
-        ])
-        pain_points = json.dumps([
-            "After-hours & busy-line missed emergency calls",
-            "Slow manual address & damage photo intake",
-        ])
-        objection_handlers = json.dumps({
-            "Answering Service": "Backup strictly on missed/overflow calls; captures address + photo promptly.",
-            "Pricing": "Anchor to 1 rescued water-loss job. Flexible baseline: $497 setup + $99/mo per line.",
-            "Free Trial Ask": "No unpaid live accounts—offer free preview sample + 30-day money-back guarantee & month-to-month opt-out.",
-            "Post-Close Onboarding": "Verify live call forwarding test on Day 1 immediately after close to ensure active usage.",
-        })
-        pricing_rec = "Baseline: $497 setup + $99/mo per line (full 30-day money-back guarantee + month-to-month opt-out, zero annual contract)."
-        budget_tier = "Growth ($1k-$5k LTV)"
         from urllib.parse import urlencode
-        demo_cue_url = f"http://127.0.0.1:8000/demo?{urlencode({'company': company, 'city': location})}"
+        if prof.get("is_job_search"):
+            openers = json.dumps([
+                f"Reference concrete systems built for {company}'s stack and ask what technical bottleneck the team needs help with this quarter.",
+                f"Share relevant portfolio/GitHub walkthrough concisely and align on internship/role scope.",
+            ])
+            pain_points = json.dumps(["Engineering bandwidth & high-ownership execution", f"Role/stack alignment ({prof.get('icp', 'Engineering')})"])
+            objection_handlers = json.dumps({
+                "Timing": "Flexible start window and fast ramp-up via concrete pilot contribution.",
+                "Proof": "Share live repository links and architecture walkthroughs upfront.",
+            })
+            pricing_rec = "Career / Internship Opportunity (Personal Interview Follow-Up)"
+            budget_tier = "Candidate Opportunity"
+            demo_cue_url = prof.get("proof_url") or website
+        elif not prof.get("is_restoration", True):
+            openers = json.dumps([
+                f"Walk me through how {company} handles this today and what would make {offer} immediately valuable.",
+                f"Confirm primary decision-maker and ideal timeline for a brief walkthrough.",
+            ])
+            pain_points = json.dumps([f"Bottleneck targeted by: {offer}", f"ICP focus: {prof.get('icp', 'B2B team')}"])
+            objection_handlers = json.dumps({
+                "Too Busy": "Zero heavy setup lift on client staff; concise scope validation first.",
+                "Already In-House": "Complement existing team capacity without disrupting working tools.",
+            })
+            pricing_rec = f"Aligned to campaign scope ({offer})"
+            budget_tier = "Custom B2B Scope"
+            demo_cue_url = prof.get("proof_url") or website
+        else:
+            openers = json.dumps([
+                f"Qualify first: how often do late or busy-hour calls hit voicemail at {company} right now, and who decides on going live?",
+                "Walk me through what happens when a homeowner calls while your on-call team is already tied up—is fixing that an active priority this month?",
+            ])
+            pain_points = json.dumps([
+                "After-hours & busy-line missed emergency calls",
+                "Slow manual address & damage photo intake",
+            ])
+            objection_handlers = json.dumps({
+                "Answering Service": "Backup strictly on missed/overflow calls; captures address + photo promptly.",
+                "Pricing": "Anchor to 1 rescued water-loss job. Flexible baseline: $497 setup + $99/mo per line.",
+                "Free Trial Ask": "No unpaid live accounts—offer free preview sample + 30-day money-back guarantee & month-to-month opt-out.",
+                "Post-Close Onboarding": "Verify live call forwarding test on Day 1 immediately after close to ensure active usage.",
+            })
+            pricing_rec = "Baseline: $497 setup + $99/mo per line (full 30-day money-back guarantee + month-to-month opt-out, zero annual contract)."
+            budget_tier = "Growth ($1k-$5k LTV)"
+            demo_cue_url = f"http://127.0.0.1:8000/demo?{urlencode({'company': company, 'city': location})}"
 
         conn = get_connection()
         cursor = conn.cursor()

@@ -193,3 +193,40 @@ def resolve_campaign_profile(
         "allow_shared_pool": bool(strat.get("allow_shared_pool", False)),
         "strategy": strat,
     }
+
+
+def resolve_profile_for_lead(
+    lead: Optional[Dict[str, Any]] = None,
+    campaign_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Loads a lead's campaign row if needed and resolves its execution profile cleanly."""
+    ld = lead or {}
+    cid = campaign_id or ld.get("campaign_id")
+    icp = ld.get("icp_description") or ld.get("icp") or ""
+    offer = ld.get("offer_description") or ld.get("offer") or ""
+    strat = ld.get("strategy_json")
+    loc = ld.get("target_location") or ld.get("location") or ""
+    cname = ld.get("campaign_name") or ""
+    if cid and (not icp or not offer or not strat or not cname):
+        try:
+            from database import get_connection
+            conn = get_connection()
+            row = conn.execute("SELECT * FROM campaigns WHERE id = ? LIMIT 1", (int(cid),)).fetchone()
+            conn.close()
+            if row:
+                crow = dict(row)
+                icp = icp or crow.get("icp_description") or ""
+                offer = offer or crow.get("offer_description") or crow.get("offer") or ""
+                strat = strat or crow.get("strategy_json")
+                loc = loc or crow.get("target_location") or ""
+                cname = cname or crow.get("name") or ""
+        except Exception:
+            pass
+    return resolve_campaign_profile(
+        campaign_id=cid,
+        icp=icp,
+        offer=offer,
+        name=cname,
+        location=loc,
+        strategy_json=strat,
+    )

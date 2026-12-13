@@ -16,61 +16,92 @@ async def hunt_buying_signal_leads(
     niche: str,
     location: str = "",
     limit: int = 8,
+    mode: str = "auto",
 ) -> List[Dict[str, Any]]:
     """
-    Hunts local businesses showing public missed-call / slow-callback friction
-    or active emergency service demand (higher conversion signal than cold directories).
+    Hunts target organizations showing mode-relevant public buying/growth/hiring signals:
+    - Restoration / home-service mode: missed-call / after-hours emergency demand
+    - Job search mode: engineering teams / hiring / product launches
+    - General B2B mode: pricing / book-demo / scaling / service signals
     """
-    clean_niche = (niche or "water damage restoration").strip()
+    clean_niche = (niche or "").strip()
+    if not clean_niche:
+        return []
     clean_loc = (location or "").strip()
+    eff_mode = (mode or "auto").strip().lower()
+    is_restoration = (
+        eff_mode == "missed_call_restoration"
+        or (eff_mode == "auto" and any(k in clean_niche.lower() for k in ("water damage", "restoration", "flood", "mold", "plumb", "hvac", "roof")))
+    )
 
-    queries = [
-        f'{clean_niche} {clean_loc} "24/7" OR "after hours" "contact"'.strip(),
-        f'"{clean_loc}" {clean_niche} "went to voicemail" OR "never called back"'.strip() if clean_loc else f'{clean_niche} "never called back" OR "went to voicemail"',
-    ]
+    if is_restoration:
+        queries = [
+            f'{clean_niche} {clean_loc} "24/7" OR "after hours" "contact"'.strip(),
+            f'"{clean_loc}" {clean_niche} "went to voicemail" OR "never called back"'.strip() if clean_loc else f'{clean_niche} "never called back" OR "went to voicemail"',
+        ]
+    elif eff_mode == "job_search":
+        queries = [
+            f'"{clean_niche}" {clean_loc} "engineering" OR "careers" OR "join our team"'.strip(),
+            f'"{clean_niche}" {clean_loc} "hiring" ("founding engineer" OR "intern" OR "backend")'.strip(),
+        ]
+    else:
+        queries = [
+            f'{clean_niche} {clean_loc} "pricing" OR "book a demo" OR "contact us"'.strip(),
+            f'{clean_niche} {clean_loc} "case study" OR "clients" OR "about us"'.strip(),
+        ]
 
     loop = asyncio.get_running_loop()
     discovered: List[Dict[str, Any]] = []
     seen_hosts = set()
 
-    for q in queries:
-        if len(discovered) >= limit:
-            break
+    async def _run_query(q: str) -> List[Dict[str, Any]]:
         try:
-            rows = await asyncio.wait_for(
-                loop.run_in_executor(None, ddg_search_clean, q, ("yahoo", "bing"), 15, 5),
+            return await asyncio.wait_for(
+                loop.run_in_executor(None, ddg_search_clean, q, ("yahoo", "bing"), max(15, limit * 2), 6),
                 timeout=14.0,
             )
-            for item in rows:
-                href = (item.get("href") or "").strip()
-                title = (item.get("title") or "").strip()
-                snippet = (item.get("body") or "").strip()
-                if not href or not title or is_poisoned_url(href):
-                    continue
-                parsed = urlparse(href)
-                host = (parsed.netloc or "").lower().removeprefix("www.")
-                if not host or any(ex in host for ex in EXCLUDED_HOSTS):
-                    continue
-                if host in seen_hosts:
-                    continue
-                seen_hosts.add(host)
-
-                company_hint = re.split(r"\s*(?:\||—|–|-|:)\s*", title)[0].strip()[:42]
-                if len(company_hint) < 3:
-                    continue
-
-                sig_type = "Missed-call review friction" if any(k in snippet.lower() for k in ("voicemail", "called back", "no answer")) else "Active 24/7 emergency demand"
-                discovered.append({
-                    "company_name": company_hint,
-                    "website": f"{parsed.scheme or 'https'}://{parsed.netloc}",
-                    "title": title,
-                    "intent_signal": f"{sig_type}: {snippet[:140]}",
-                    "source": "buying_signal",
-                })
-                if len(discovered) >= limit:
-                    break
         except Exception as e:
             print(f"[BuyingSignalHunter] Notice ({q[:50]}): {e}")
-        await asyncio.sleep(0.5)
+            return []
+
+    batches = await asyncio.gather(*[_run_query(q) for q in queries])
+    for rows in batches:
+        if len(discovered) >= limit:
+            break
+        for item in rows:
+            href = (item.get("href") or "").strip()
+            title = (item.get("title") or "").strip()
+            snippet = (item.get("body") or "").strip()
+            if not href or not title or is_poisoned_url(href):
+                continue
+            parsed = urlparse(href)
+            host = (parsed.netloc or "").lower().removeprefix("www.")
+            if not host or any(ex in host for ex in EXCLUDED_HOSTS):
+                continue
+            if host in seen_hosts:
+                continue
+            seen_hosts.add(host)
+
+            company_hint = re.split(r"\s*(?:\||—|–|-|:)\s*", title)[0].strip()[:42]
+            if len(company_hint) < 3:
+                continue
+
+            sn_low = snippet.lower()
+            if is_restoration:
+                sig_type = "Missed-call review friction" if any(k in sn_low for k in ("voicemail", "called back", "no answer")) else "Active 24/7 emergency demand"
+            elif eff_mode == "job_search":
+                sig_type = "Active engineering/team growth" if any(k in sn_low for k in ("hiring", "engineer", "careers", "intern")) else "Active product team"
+            else:
+                sig_type = "Active growth / demo funnel" if any(k in sn_low for k in ("demo", "pricing", "clients", "book")) else f"Active ICP signal ({clean_niche[:24]})"
+
+            discovered.append({
+                "company_name": company_hint,
+                "website": f"{parsed.scheme or 'https'}://{parsed.netloc}",
+                "title": title,
+                "intent_signal": f"{sig_type}: {snippet[:140]}",
+                "source": "buying_signal",
+            })
+            if len(discovered) >= limit:
+                break
 
     return discovered

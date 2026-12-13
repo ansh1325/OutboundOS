@@ -59,31 +59,64 @@ Return a JSON object with:
     if not isinstance(audit_result, dict):
         audit_result = {}
 
+    from core.campaign_profile import resolve_campaign_profile
+    profile = resolve_campaign_profile(icp=icp, offer=offer)
+
     # Ensure structure and bounds
     score = audit_result.get("lead_score", 85)
     if not isinstance(score, int):
         score = 85
 
-    pain_points = audit_result.get("identified_pain_points", [
-        f"Measured response delay of {load_time}s on initial load" if load_time is not None else "Manual intake relies on callbacks instead of instant SMS capture",
-        "No instant missed-call SMS workflow detected on public site",
-    ])
+    if profile["is_restoration"]:
+        default_pain = [
+            f"Measured response delay of {load_time}s on initial load" if load_time is not None else "Manual intake relies on callbacks instead of instant SMS capture",
+            "No instant missed-call SMS workflow detected on public site",
+        ]
+        default_signals = [
+            f"Active commercial service footprint on {website}" if website else "Active local service operations",
+        ]
+        default_angle = "Keep urgent callers engaged by automating after-hours address and photo intake directly behind the main phone line."
+        default_breakdown = [
+            "Strong customer review base proves healthy existing cash flow",
+            "Measurable digital friction on mobile experience",
+            "High lifetime customer value makes ROI immediate",
+        ]
+    elif profile["is_job_search"]:
+        default_pain = [
+            f"Public site load measured at {load_time}s" if load_time is not None else f"Relevant product/engineering surface on {company_name}",
+            f"Opportunity for high-ownership engineering contribution aligned with {offer or 'product automation'}",
+        ]
+        default_signals = [
+            f"Active product/engineering presence on {website}" if website else f"Active team at {company_name}",
+        ]
+        default_angle = f"Highlight concrete shipped systems directly aligned with {company_name}'s product and engineering stack."
+        default_breakdown = [
+            "Clear technical alignment with target product surface",
+            "High leverage for direct founder/engineering team outreach",
+            "Low-friction project proof opportunity",
+        ]
+    else:
+        default_pain = [
+            f"Measured response delay of {load_time}s on initial load" if load_time is not None else f"Manual workflow friction relevant to {offer}",
+            f"Opportunity to streamline customer workflow with {offer}",
+        ]
+        default_signals = [
+            f"Active commercial footprint on {website}" if website else f"Active ICP match ({icp})",
+        ]
+        default_angle = f"Connect {offer} directly to reducing manual overhead for {company_name}."
+        default_breakdown = [
+            "Clear operational fit with campaign ICP",
+            "Measurable conversion/workflow optimization upside",
+            "Straightforward pilot deployment",
+        ]
 
-    buying_signals = audit_result.get("buying_signals", [
-        f"Active commercial service footprint on {website}" if website else "Active local service operations",
-    ])
-
-    recommended_angle = audit_result.get("recommended_angle",
-        "Keep urgent callers engaged by automating after-hours address and photo intake directly behind the main phone line."
-    )
+    pain_points = audit_result.get("identified_pain_points") or default_pain
+    buying_signals = audit_result.get("buying_signals") or default_signals
+    recommended_angle = audit_result.get("recommended_angle") or default_angle
 
     return {
         "lead_score": score,
-        "score_breakdown": audit_result.get("score_breakdown", [
-            "Strong customer review base proves healthy existing cash flow",
-            "Measurable digital friction on mobile experience",
-            "High lifetime customer value makes ROI immediate"
-        ]),
+        "score_breakdown": audit_result.get("score_breakdown") or default_breakdown,
         "identified_pain_points": pain_points,
         "buying_signals": buying_signals,
         "recommended_angle": recommended_angle,

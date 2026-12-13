@@ -72,7 +72,7 @@ class AddAccountRequest(BaseModel):
     smtp_password: str
     smtp_host: Optional[str] = "smtp.gmail.com"
     smtp_port: Optional[int] = 587
-    display_name: Optional[str] = "Growth Partner"
+    display_name: Optional[str] = ""
     is_warmup: Optional[int] = 1
     daily_limit: Optional[int] = 30
     account_tag: Optional[str] = "general"
@@ -337,7 +337,7 @@ async def add_account(req: AddAccountRequest):
         smtp_pass=req.smtp_password,
         smtp_host=req.smtp_host or "smtp.gmail.com",
         smtp_port=req.smtp_port or 587,
-        name=req.display_name or "Growth Partner",
+        name=(req.display_name or "").strip(),
         is_warmup=req.is_warmup if req.is_warmup is not None else 1,
         daily_limit=req.daily_limit or 30,
         account_tag=req.account_tag or "general",
@@ -358,9 +358,10 @@ async def bulk_add_accounts(req: BulkAddAccountsRequest):
             smtp_pass=acc.smtp_password,
             smtp_host=acc.smtp_host or "smtp.gmail.com",
             smtp_port=acc.smtp_port or 587,
-            name=acc.display_name or "Growth Partner",
+            name=(acc.display_name or "").strip(),
             is_warmup=acc.is_warmup if acc.is_warmup is not None else 1,
-            daily_limit=acc.daily_limit or 30
+            daily_limit=acc.daily_limit or 30,
+            account_tag=acc.account_tag or "general",
         )
         added_ids.append(acc_id)
     account_pool.invalidate_cache()
@@ -460,11 +461,14 @@ async def update_campaign_status(campaign_id: int, req: CampaignStatusRequest):
 
 @app.post("/api/send-email")
 async def send_email(req: SendEmailRequest):
+    from core.campaign_profile import resolve_profile_for_lead
+    from core.timezone_helper import is_within_prospect_business_hours
     conn = get_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
-        SELECT l.email, l.company_name, l.location, l.assigned_account_id, o.subject, o.body, o.id as outreach_id, o.status as draft_status
+        SELECT l.email, l.company_name, l.location, l.assigned_account_id, l.campaign_id,
+               o.subject, o.body, o.id as outreach_id, o.status as draft_status
         FROM leads l
         JOIN outreach o ON l.id = o.lead_id
         WHERE l.id = ? AND o.sequence_step = ?
@@ -478,15 +482,25 @@ async def send_email(req: SendEmailRequest):
         if row.get("draft_status") == "sent":
             return {"success": False, "held": True, "error": f"Step {req.step} was already sent to this lead."}
 
-        in_window, tz_desc = safe_mailer.is_within_business_hours(row.get("location") or "")
+        prof = resolve_profile_for_lead({"campaign_id": row.get("campaign_id"), "location": row.get("location")}, campaign_id=row.get("campaign_id"))
+        in_window, tz_desc = is_within_prospect_business_hours(
+            row.get("location") or "",
+            allow_sundays=prof["allow_sundays"],
+            campaign_id=row.get("campaign_id"),
+            strategy_json=prof.get("strategy"),
+        )
         if not in_window:
-            return {"success": False, "held": True, "prospect_time_info": tz_desc, "error": f"Held safely outside US business hours ({tz_desc})."}
+            return {"success": False, "held": True, "prospect_time_info": tz_desc, "error": f"Held safely outside prospect business hours ({tz_desc})."}
 
+        allow_shared = not bool(prof["strategy"].get("strict_inbox_isolation"))
         res = await safe_mailer.send_plain_email(
             to_email=row["email"],
             subject=row["subject"],
             body=row["body"],
             preferred_account_id=row.get("assigned_account_id"),
+            allowed_account_ids=prof["allowed_account_ids"],
+            account_tag=prof["account_tag"],
+            allow_shared_fallback=allow_shared,
         )
         res["prospect_time_info"] = tz_desc
         if res.get("success"):
@@ -705,16 +719,33 @@ async def get_lead_sequence(lead_id: int):
     finally:
         conn.close()
 
+    from core.campaign_profile import resolve_profile_for_lead
+    prof_seq = resolve_profile_for_lead(lead)
     company = lead.get("company_name") or "your team"
     city = (lead.get("location") or "your area").split(",")[0].strip()
 
-    step_meta = [
-        {"step": 1, "name": "The Peer Question (Hook)", "offset_days": 0},
-        {"step": 2, "name": "Specific Leak & Custom Demo", "offset_days": 2},
-        {"step": 3, "name": "Done-For-You & 30-Day Guarantee", "offset_days": 6},
-        {"step": 4, "name": "Tailored Demo Video Invite", "offset_days": 10},
-        {"step": 5, "name": "Clean Breakup & Close", "offset_days": 14},
-    ]
+    if prof_seq["is_job_search"]:
+        step_meta = [
+            {"step": 1, "name": "Direct Engineering / Builder Note", "offset_days": 0},
+            {"step": 2, "name": "Concise Work / Project Follow-Up", "offset_days": 2},
+            {"step": 3, "name": "Respectful Final Career Loop", "offset_days": 6},
+        ]
+    elif not prof_seq["is_restoration"]:
+        step_meta = [
+            {"step": 1, "name": "Tailored B2B Peer Question", "offset_days": 0},
+            {"step": 2, "name": "Workflow Breakdown Offer", "offset_days": 2},
+            {"step": 3, "name": "Low-Lift Implementation Note", "offset_days": 6},
+            {"step": 4, "name": "Concise Timing Check-In", "offset_days": 10},
+            {"step": 5, "name": "Clean Breakup & Close", "offset_days": 14},
+        ]
+    else:
+        step_meta = [
+            {"step": 1, "name": "The Peer Question (Hook)", "offset_days": 0},
+            {"step": 2, "name": "Specific Leak & Custom Demo", "offset_days": 2},
+            {"step": 3, "name": "Done-For-You & 30-Day Guarantee", "offset_days": 6},
+            {"step": 4, "name": "Tailored Demo Video Invite", "offset_days": 10},
+            {"step": 5, "name": "Clean Breakup & Close", "offset_days": 14},
+        ]
 
     touch1_dt = None
     t1_raw = (existing_outreach.get(1) or {}).get("sent_at")
@@ -750,14 +781,27 @@ async def get_lead_sequence(lead_id: int):
             marked_next = True
             t1_subj = (existing_outreach.get(1) or {}).get("subject") or f"quick question {company.lower()[:18]}"
             subj = f"Re: {t1_subj}" if not t1_subj.lower().startswith("re:") else t1_subj
-            if step_num == 2:
-                bdy = f"Hey {company} team,\n\nMost emergency callers hang up rather than waiting on hold or voicemail. When a ring isn't answered, an automatic text off your existing line captures the address and a damage photo before they dial another crew.\n\nHow do you catch missed after-hours calls today?"
+            if prof_seq["is_job_search"]:
+                if step_num == 2:
+                    bdy = f"Hi {company} team,\n\nWanted to follow up briefly in case this slipped down your inbox - happy to share relevant systems I've built.\n\nWorth sending over?\n\n- {prof_seq['sender_name']}"
+                else:
+                    bdy = f"Hi {company} team,\n\nRespect your team's time so I won't keep nudging here. Feel free to reach back out anytime if hiring opens up.\n\nThanks,\n{prof_seq['sender_name']}"
+            elif not prof_seq["is_restoration"]:
+                offer_s = (prof_seq["offer"] or "our workflow")[:110]
+                if step_num == 2:
+                    bdy = f"Hi {company} team,\n\nQuick follow-up on {offer_s} - happy to share a concise example tailored for {company}.\n\nWant me to send that over?\n\n- {prof_seq['sender_name']}"
+                elif step_num in (3, 4):
+                    bdy = f"Hi {company} team,\n\nShould {offer_s} stay on your radar at {company}, or covered cleanly right now?\n\n- {prof_seq['sender_name']}"
+                else:
+                    bdy = f"Closing my notes here for {company} so I don't crowd your inbox - feel free to reply anytime.\n\nThanks,\n{prof_seq['sender_name']}"
+            elif step_num == 2:
+                bdy = f"Hey {company} team,\n\nMost emergency callers hang up rather than waiting on hold or voicemail. When a ring isn't answered, an automatic text off your existing line captures the address and a damage photo before they dial another crew.\n\nHow do you catch missed after-hours calls today?\n\n- {prof_seq['sender_name']}"
             elif step_num == 3:
-                bdy = f"Hey {company} team,\n\nEverything wraps around your existing office line with zero new phone numbers or field apps. Instead of guessing, we can jump on a quick 10-minute call and send a live test text straight to your cell.\n\nOpen to a quick look later this week?"
+                bdy = f"Hey {company} team,\n\nEverything wraps around your existing office line with zero new phone numbers or field apps. Happy to run a quick test to your cell so you can see how it feels.\n\nOpen to a quick look later this week?\n\n- {prof_seq['sender_name']}"
             elif step_num == 4:
-                bdy = f"Hey {company} team,\n\nShould I keep missed-call coverage on my radar for {company}, or is every after-hours call already answered live right now?"
+                bdy = f"Hey {company} team,\n\nShould I keep missed-call coverage on my radar for {company}, or is every after-hours call already answered live right now?\n\n- {prof_seq['sender_name']}"
             else:
-                bdy = f"Closing my notes here for {company} so I don't crowd your inbox. If catching missed emergency calls after hours ever moves up your list later, feel free to reply anytime."
+                bdy = f"Closing my notes here for {company} so I don't crowd your inbox. If catching missed emergency calls after hours ever moves up your list later, feel free to reply anytime.\n\nThanks,\n{prof_seq['sender_name']}"
 
             steps.append({
                 "step": step_num,
@@ -804,14 +848,21 @@ async def get_lead(lead_id: int):
     lead = get_lead_details(lead_id)
     if not lead:
         raise HTTPException(status_code=404, detail="Lead not found")
+    from core.campaign_profile import resolve_profile_for_lead
+    prof = resolve_profile_for_lead(lead)
+    lead["campaign_mode"] = prof["mode"]
+    lead["campaign_offer"] = prof["offer"]
+    lead["sender_name"] = prof["sender_name"]
     return {"lead": lead}
 
 @app.get("/api/second-brain/telemetry")
 async def get_second_brain_telemetry(campaign_id: Optional[int] = None):
     """Returns mathematical funnel economics (Emails per reply, Emails per booking, etc.)."""
     from core.feedback_loop import second_brain
+    from core.campaign_profile import resolve_profile_for_lead
+    mode = resolve_profile_for_lead({"campaign_id": campaign_id}, campaign_id=campaign_id)["mode"] if campaign_id else None
     metrics = second_brain.calculate_funnel_metrics(campaign_id)
-    heuristics = second_brain.get_second_brain_heuristics()
+    heuristics = second_brain.get_second_brain_heuristics(campaign_id=campaign_id, mode=mode)
     return {"success": True, "metrics": metrics, "heuristics": heuristics}
 
 @app.get("/api/revops/executive-summary")
@@ -923,7 +974,7 @@ async def stripe_auto_onboard(request: Request):
 
 @app.post("/api/webhooks/calendly")
 async def calendly_webhook(request: Request):
-    """Receives Calendly v2 booking events, promotes lead to meeting_booked, locks handoff, and alerts Ansh."""
+    """Receives Calendly v2 booking events, promotes lead to meeting_booked, locks handoff, and alerts user."""
     import hashlib, hmac, html as _html
     raw_body = await request.body()
     try:
@@ -1226,10 +1277,12 @@ async def import_leads_csv(
     """
     import csv
     from database import save_lead, save_outreach, is_email_suppressed, get_connection, resolve_campaign_id
-    from core.lead_replenisher import verify_mx
+    from core.campaign_profile import resolve_profile_for_lead
+    from core.lead_replenisher import is_clean_lead_email, verify_mx
     from core.clean_copywriter import generate_dynamic_touch1
 
     cid = resolve_campaign_id(campaign_id)
+    camp_prof = resolve_profile_for_lead({"campaign_id": cid}, campaign_id=cid)
     content = ""
     if file:
         file_bytes = await file.read()
@@ -1269,22 +1322,25 @@ async def import_leads_csv(
     finally:
         conn.close()
 
-    loop = asyncio.get_running_loop()
+    parsed_rows = []
     for row in reader:
         email = get_field(row, "email", "work email", "contact email", "e-mail", "email address").lower()
-        if not email or "@" not in email:
+        if not email or "@" not in email or not is_clean_lead_email(
+            email,
+            allow_career_roles=camp_prof["allow_career_roles"],
+            allow_global_tlds=camp_prof["allow_global_tlds"],
+        ):
             skipped_invalid += 1
             continue
-
         if email in existing_emails:
             skipped_duplicates += 1
             continue
-
         if is_email_suppressed(email):
             skipped_bounces += 1
             continue
+        existing_emails.add(email)
 
-        company = get_field(row, "company", "company name", "organization", "account name", "business name") or "Local Restoration Partner"
+        company = get_field(row, "company", "company name", "organization", "account name", "business name") or "Your Team"
         first_name = get_field(row, "first name", "firstname", "first")
         last_name = get_field(row, "last name", "lastname", "last")
         full_dm = get_field(row, "decision maker", "contact name", "full name", "name", "owner", "title")
@@ -1293,19 +1349,74 @@ async def import_leads_csv(
         elif full_dm:
             dm = full_dm
         else:
-            dm = "Owner"
+            dm = "Hiring Team" if camp_prof["is_job_search"] else "Owner"
 
         website = get_field(row, "website", "url", "domain", "company website")
-        city = get_field(row, "city", "locality") or "your area"
+        city = get_field(row, "city", "locality") or ("Global" if camp_prof["allow_global_tlds"] else "your area")
         state = get_field(row, "state", "region")
-        loc = f"{city}, {state}" if state else city
+        loc = f"{city}, {state}".strip(", ") if state else city
         phone = get_field(row, "phone", "phone number", "mobile", "direct phone", "company phone")
+        parsed_rows.append((email, company, dm, website, city, state, loc, phone))
 
-        # Live DNS MX check in worker thread (never block FastAPI event loop)
-        if not await loop.run_in_executor(None, verify_mx, email):
+    loop = asyncio.get_running_loop()
+    mx_sem = asyncio.Semaphore(25)
+    mx_domain_cache: Dict[str, bool] = {}
+
+    async def _check_domain_mx(dom: str, sample_email: str) -> bool:
+        if dom in mx_domain_cache:
+            return mx_domain_cache[dom]
+        async with mx_sem:
+            if dom in mx_domain_cache:
+                return mx_domain_cache[dom]
+            ok = await loop.run_in_executor(None, verify_mx, sample_email)
+            mx_domain_cache[dom] = bool(ok)
+            return bool(ok)
+
+    unique_doms = {}
+    for row_item in parsed_rows:
+        em = row_item[0]
+        dom = em.split("@", 1)[1]
+        if dom not in unique_doms:
+            unique_doms[dom] = em
+    await asyncio.gather(*[_check_domain_mx(d, e) for d, e in unique_doms.items()], return_exceptions=True)
+
+    mx_valid_rows = []
+    for row_item in parsed_rows:
+        dom = row_item[0].split("@", 1)[1]
+        if not mx_domain_cache.get(dom, False):
             skipped_invalid += 1
             continue
+        mx_valid_rows.append(row_item)
 
+    draft_sem = asyncio.Semaphore(10)
+
+    async def _draft_csv_row(idx: int, row_item):
+        email, company, dm, website, city, state, loc, phone = row_item
+        clean_company = company.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "")
+        async with draft_sem:
+            t1 = await generate_dynamic_touch1(
+                company_name=clean_company,
+                city=city,
+                decision_maker=dm,
+                lead_idx=idx,
+                offer=camp_prof["offer"],
+                icp=camp_prof["icp"],
+                campaign_mode=camp_prof["mode"],
+                strategy_json=camp_prof.get("strategy"),
+            )
+        return row_item, t1
+
+    drafted_pairs = await asyncio.gather(
+        *[_draft_csv_row(i, r) for i, r in enumerate(mx_valid_rows)],
+        return_exceptions=True,
+    )
+
+    for pair in drafted_pairs:
+        if isinstance(pair, Exception):
+            skipped_invalid += 1
+            continue
+        row_item, t1 = pair
+        email, company, dm, website, city, state, loc, phone = row_item
         lead_data = {
             "company_name": company,
             "location": loc,
@@ -1317,18 +1428,7 @@ async def import_leads_csv(
             "decision_maker": dm,
             "lead_score": 90.0,
         }
-
         lead_id = save_lead(cid, lead_data)
-        existing_emails.add(email)
-
-        # Generate Touch 1
-        clean_company = company.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "")
-        t1 = await generate_dynamic_touch1(
-            company_name=clean_company,
-            city=city,
-            decision_maker=dm,
-            lead_idx=imported,
-        )
         outreach_id = save_outreach(lead_id, channel="email", subject=t1["subject"], body=t1["body"], step=1, angle_tag=t1.get("angle_tag"))
         if outreach_id:
             imported += 1

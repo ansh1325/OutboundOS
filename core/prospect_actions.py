@@ -135,10 +135,30 @@ class ProspectActionEngine:
                 pass
 
     async def prepare_demo_video(self, lead: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Shares the recorded Loom walkthrough URL and/or attaches the demo video file without using localhost links."""
+        """Shares the campaign's walkthrough/proof URL and/or attaches video assets without fabricating restoration claims."""
+        from core.campaign_profile import resolve_profile_for_lead
+        prof = resolve_profile_for_lead(lead)
         company = ((lead or {}).get("company_name") or "").strip()
-        ext_url = (settings.DEMO_VIDEO_URL or "").strip()
+        proof_url = (prof.get("proof_url") or "").strip()
+        ext_url = (
+            proof_url
+            if _is_public_url(proof_url)
+            else ((settings.DEMO_VIDEO_URL or "").strip() if prof["is_restoration"] else "")
+        )
         has_public_loom = _is_public_url(ext_url)
+
+        if not prof["is_restoration"]:
+            if has_public_loom:
+                return {
+                    "action": "ATTACH_DEMO_VIDEO",
+                    "success": True,
+                    "note": (
+                        f"Share this relevant walkthrough / proof link naturally: {ext_url} "
+                        f"for {company or 'their team'}. Keep tone brief, grounded in {prof['offer']}, and zero-pressure."
+                    ),
+                    "attachment": None,
+                }
+            return {"action": "ATTACH_DEMO_VIDEO", "success": False, "note": "", "attachment": None}
 
         video_path = BASE_DIR / "demo_video" / "25s_revenue_rescue_demo.webm"
         attachment = None
@@ -189,17 +209,52 @@ class ProspectActionEngine:
         return {"action": "ATTACH_DEMO_VIDEO", "success": False, "note": "", "attachment": None}
 
     def build_custom_intake_mockup(self, lead: Dict[str, Any]) -> Dict[str, Any]:
-        """Generates a self-contained HTML mobile preview branded for the prospect's company."""
-        company = (lead.get("company_name") or "Your Restoration Team").strip()
-        city = (lead.get("location") or "Your Service Area").strip()
-        phone = (lead.get("phone") or "").strip() or "(On-Call Dispatch Line)"
+        """Generates a self-contained campaign-aware HTML preview branded for the prospect's company."""
+        from core.campaign_profile import resolve_profile_for_lead
+        prof = resolve_profile_for_lead(lead)
+        company = (lead.get("company_name") or ("Your Team" if not prof["is_restoration"] else "Your Restoration Team")).strip()
+        city = (lead.get("location") or "Your Area").strip()
+        phone = (lead.get("phone") or "").strip() or "(Primary Contact Line)"
         slug = _safe_slug(company, f"lead-{lead.get('id', 'preview')}")
-
-        self._register_live_intake_client(slug, company, city, phone)
-
         esc_co = html.escape(company)
         esc_city = html.escape(city)
         esc_phone = html.escape(phone)
+
+        if not prof["is_restoration"]:
+            esc_offer = html.escape(prof["offer"])
+            esc_icp = html.escape(prof["icp"])
+            esc_sender = html.escape(prof["sender_name"])
+            if prof["is_job_search"]:
+                title_lbl = f"{esc_co} &mdash; Technical Portfolio &amp; Fit Snapshot ({esc_sender})"
+                h1_lbl = f"Relevant Systems &amp; Fit for {esc_co}"
+                sub_lbl = f"Prepared by {esc_sender} &middot; {esc_offer}"
+                left_card = f"<h2>Focus Area</h2><p class='muted'>{esc_icp}</p><div class='sms'><strong>Core Background:</strong><br>{esc_offer}</div>"
+                right_card = f"<h2>Suggested Trial / Discussion Scope</h2><p class='muted'>Zero recruiting friction: happy to share repository links or tackle a scoped starter ticket for {esc_co}.</p>"
+                note = f"Prepared a tailored HTML fit snapshot ({slug}_workflow_preview.html) for {company} summarizing relevant engineering work."
+            else:
+                title_lbl = f"{esc_co} &mdash; Tailored Workflow Preview"
+                h1_lbl = f"Custom Workflow Preview: {esc_co}"
+                sub_lbl = f"{esc_city} &middot; ICP Focus: {esc_icp}"
+                left_card = f"<h2>Scope &amp; Offer</h2><div class='sms'><strong>Tailored Focus:</strong><br>{esc_offer}</div>"
+                right_card = f"<h2>Expected Outcome</h2><p class='muted'>Designed for {esc_co} with minimal staff overhead and clear measurable handoff.</p>"
+                note = f"Prepared a custom branded workflow preview ({slug}_workflow_preview.html) tailored to {company} around {prof['offer']}."
+            generic_html = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{title_lbl}</title>
+<style>body{{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#0b1120;color:#e2e8f0;padding:24px 16px;line-height:1.5}}.wrap{{max-width:780px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:20px}}.card{{background:#111827;border:1px solid #1e293b;border-radius:18px;padding:22px}}h1{{font-size:20px;margin:10px 0 4px;color:#fff}}h2{{font-size:16px;margin:0 0 10px;color:#fff}}.muted{{color:#94a3b8;font-size:13px}}.sms{{background:#0f172a;border:1px solid #1e3a8a;border-radius:12px;padding:14px;font-size:13px;color:#dbeafe}}.footer{{max-width:780px;margin:18px auto 0;text-align:center;color:#64748b;font-size:12px}}</style>
+</head><body>
+<div class="wrap"><div class="card"><h1>{h1_lbl}</h1><p class="muted">{sub_lbl}</p>{left_card}</div><div class="card">{right_card}</div></div>
+<div class="footer">Prepared specifically for {esc_co} by {esc_sender}.</div></body></html>"""
+            out_path = self._get_assets_dir() / f"{slug}_workflow_preview.html"
+            out_path.write_text(generic_html, encoding="utf-8")
+            return {
+                "action": "BUILD_CUSTOM_INTAKE_MOCKUP",
+                "success": True,
+                "note": note,
+                "attachment": {"path": str(out_path), "filename": f"{slug}_workflow_preview.html", "mime_type": "text/html"},
+            }
+
+        self._register_live_intake_client(slug, company, city, phone)
 
         html_doc = f"""<!DOCTYPE html>
 <html lang="en">
@@ -294,7 +349,9 @@ class ProspectActionEngine:
         }
 
     async def run_site_intake_audit(self, lead: Dict[str, Any]) -> Dict[str, Any]:
-        """Inspects the prospect's real website for observable after-hours / mobile intake signals."""
+        """Inspects the prospect's real website for observable conversion, mobile, or intake signals."""
+        from core.campaign_profile import resolve_profile_for_lead
+        prof = resolve_profile_for_lead(lead)
         company = (lead.get("company_name") or "Your Team").strip()
         website = (lead.get("website") or "").strip()
         slug = _safe_slug(company, f"lead-{lead.get('id', 'audit')}")
@@ -349,12 +406,21 @@ class ProspectActionEngine:
                 "attachment": None,
             }
 
-        findings = [
-            f"Site {website} responded in {observed['load_seconds']}s ({'HTTPS' if website.startswith('https://') else 'HTTP'}).",
-            f"Mobile viewport meta tag: {'Present' if observed['has_viewport'] else 'Missing'}; clickable click-to-call (tel:) links found: {observed['tel_links']}.",
-            f"Standard HTML forms found: {observed['form_count']}; interactive emergency photo-upload step on missed calls: {'Present' if observed['has_photo_upload_flow'] else 'Not detected'}.",
-            f"24/7 emergency messaging visible on homepage: {'Yes' if observed['has_after_hours_copy'] else 'Not clearly visible'}.",
-        ]
+        if prof["is_restoration"]:
+            findings = [
+                f"Site {website} responded in {observed['load_seconds']}s ({'HTTPS' if website.startswith('https://') else 'HTTP'}).",
+                f"Mobile viewport meta tag: {'Present' if observed['has_viewport'] else 'Missing'}; clickable click-to-call (tel:) links found: {observed['tel_links']}.",
+                f"Standard HTML forms found: {observed['form_count']}; interactive emergency photo-upload step on missed calls: {'Present' if observed['has_photo_upload_flow'] else 'Not detected'}.",
+                f"24/7 emergency messaging visible on homepage: {'Yes' if observed['has_after_hours_copy'] else 'Not clearly visible'}.",
+            ]
+            takeaway_html = "Without touching your existing site or main phone number, missed/overflow callers automatically receive a ~15-second SMS with a 1-tap photo &amp; address capture link so your on-call tech receives complete job context immediately instead of losing unreturned form/voicemail leads."
+        else:
+            findings = [
+                f"Site {website} responded in {observed['load_seconds']}s ({'HTTPS' if website.startswith('https://') else 'HTTP'}).",
+                f"Mobile viewport meta tag: {'Present' if observed['has_viewport'] else 'Missing'}; contact/call links found: {observed['tel_links']}.",
+                f"Interactive web forms detected: {observed['form_count']}.",
+            ]
+            takeaway_html = f"Observed public site footprint for {html.escape(company)} aligned with campaign focus: {html.escape(prof['offer'])}."
 
         esc_co = html.escape(company)
         esc_url = html.escape(website)
@@ -364,7 +430,7 @@ class ProspectActionEngine:
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Live Intake Check — {esc_co}</title>
+<title>Live Site Check — {esc_co}</title>
 <style>
   body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; padding: 28px 16px; line-height: 1.6; }}
   .box {{ max-width: 680px; margin: 0 auto; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 26px; }}
@@ -377,11 +443,11 @@ class ProspectActionEngine:
 </head>
 <body>
   <div class="box">
-    <h1>Live Intake & After-Hours Check: {esc_co}</h1>
+    <h1>Live Site Check: {esc_co}</h1>
     <div class="sub">Checked directly on {esc_url}</div>
     <ul>{list_items}</ul>
     <div class="rec">
-      <strong>Practical Takeaway:</strong> Without touching your existing site or main phone number, missed/overflow callers automatically receive a ~15-second SMS with a 1-tap photo &amp; address capture link so your on-call tech receives complete job context immediately instead of losing unreturned form/voicemail leads.
+      <strong>Practical Takeaway:</strong> {takeaway_html}
     </div>
   </div>
 </body>
@@ -405,12 +471,38 @@ class ProspectActionEngine:
         }
 
     def create_onepager_brief(self, lead: Dict[str, Any], include_pricing: bool = False) -> Dict[str, Any]:
-        """Creates a partner-ready printable HTML summary tailored to the prospect."""
+        """Creates a campaign-aware printable HTML summary tailored to the prospect."""
+        from core.campaign_profile import resolve_profile_for_lead
+        prof = resolve_profile_for_lead(lead)
         company = (lead.get("company_name") or "Your Team").strip()
-        city = (lead.get("location") or "Your Service Area").strip()
+        city = (lead.get("location") or "Global").strip()
         slug = _safe_slug(company, f"lead-{lead.get('id', 'brief')}")
         esc_co = html.escape(company)
         esc_city = html.escape(city)
+
+        if not prof["is_restoration"]:
+            esc_offer = html.escape(prof["offer"])
+            esc_icp = html.escape(prof["icp"])
+            esc_sender = html.escape(prof["sender_name"])
+            brief_title = f"Profile &amp; Work Overview — {esc_co}" if prof["is_job_search"] else f"Brief Workflow Overview — {esc_co}"
+            brief_html = f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{brief_title}</title>
+<style>body{{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#f8fafc;color:#0f172a;padding:28px 16px;line-height:1.6}}.sheet{{max-width:700px;margin:0 auto;background:#fff;border:1px solid #cbd5e1;border-radius:14px;padding:28px}}h1{{margin:0 0 6px;font-size:22px}}h2{{margin:0 0 6px;font-size:15px;color:#1e40af;text-transform:uppercase;letter-spacing:0.03em}}.sub{{color:#475569;font-size:13px;margin-bottom:20px;border-bottom:1px solid #e2e8f0;padding-bottom:12px}}.section{{margin-bottom:16px}}</style>
+</head><body><div class="sheet">
+<h1>{brief_title}</h1>
+<div class="sub">Prepared for {esc_co} ({esc_city}) &middot; By {esc_sender}</div>
+<div class="section"><h2>Focus</h2><p>{esc_offer}</p></div>
+<div class="section"><h2>Target Fit</h2><p>{esc_icp}</p></div>
+</div></body></html>"""
+            out_path = self._get_assets_dir() / f"{slug}_overview.html"
+            out_path.write_text(brief_html, encoding="utf-8")
+            return {
+                "action": "CREATE_ONEPAGER_WORKFLOW_BRIEF",
+                "success": True,
+                "note": f"Attached a concise 1-page overview ({out_path.name}) tailored for {company}.",
+                "attachment": {"path": str(out_path), "filename": f"{slug}_overview.html", "mime_type": "text/html"},
+            }
 
         pricing_block = ""
         if include_pricing:

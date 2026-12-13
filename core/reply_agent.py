@@ -348,8 +348,12 @@ class ReplyAgent:
         stripe_note = f"\nCHECKOUT / ONBOARDING LINK (ONLY include when intent == ASYNC_DEAL_READY and they are ready to pay/activate now): {stripe_link}\n" if stripe_link else ""
         from core.feedback_loop import second_brain
         from core.ae_deal_room import ae_deal_room
-        brain_heuristics = second_brain.get_second_brain_heuristics(for_replies=True) if is_restoration else ""
-        objection_playbook = ae_deal_room.get_objection_playbook(fresh_reply) if is_restoration else ""
+        brain_heuristics = second_brain.get_second_brain_heuristics(
+            for_replies=True,
+            campaign_id=lead.get("campaign_id"),
+            mode=profile["mode"],
+        )
+        objection_playbook = ae_deal_room.get_objection_playbook(fresh_reply, profile=profile) if (not is_job) else ""
 
         asks_free_or_trial = is_restoration and any(
             tok in fresh_reply.lower()
@@ -418,7 +422,7 @@ class ReplyAgent:
         )
         sender_contact_block = (
             f"VERIFIED SENDER CONTACT INFO (Use ONLY when intent == MEETING_READY or prospect explicitly asked to talk/connect; NEVER shove {cal_link} uninvited into QUESTION/OBJECTION/ACKNOWLEDGEMENT replies, and NEVER invent a phone number!):\n"
-            f"- Name: Ansh\n"
+            f"- Name: {sender_name}\n"
             f"- Direct Email: {inbox_email or 'this Gmail address'}\n"
             + (f"- Primary Scheduling Link (Use ONLY for MEETING_READY / explicit request to connect): {cal_link}\n" if asks_contact_or_call else "- Scheduling Link: Do NOT drop a raw Calendly URL uninvited unless they asked to talk/schedule; earn the conversation naturally first.\n")
             + "- Phone Number: None configured—when MEETING_READY, offer the Calendly link or ask for two open times.\n"
@@ -466,11 +470,11 @@ Choose up to 2 from this exact list ONLY when genuinely helpful and welcome (NEV
 
 HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 1. "UNSUBSCRIBE": They asked to stop, remove them, said "no thanks" / "not interested", sounded irritated, called it spam/automated AI, or already told us no before -> chosen_actions=["NONE"], recommended_response="". Never argue or send a last word.
-2. "WRONG_PERSON": They said wrong company, wrong number, "didn't do a job on Riverside St", or we don't do that work -> chosen_actions=["NONE"]. If polite, leave recommended_response="So sorry about the mix-up on our end - appreciate you letting me know, and I won't bother you again.\n\n- Ansh" (or "" if annoyed).
-3. "POLITE_DECLINE": They clearly let us know they already have live coverage, said the file is closed, said "we'll keep that in mind if anything comes up", acknowledged receiving our final/closing note without asking a question, or declined politely -> chosen_actions=["NONE"]. Respect them completely! NEVER challenge their process, NEVER ask a sales question, and NEVER push for a call. Leave recommended_response="" when replying after Touch 5 or after a prior closing reply, or at most 1 brief kind line ("Appreciate the update - wishing your team a great week ahead.\n\n- Ansh").
+2. "WRONG_PERSON": They said wrong company, wrong number, "didn't do a job on Riverside St", or we don't do that work -> chosen_actions=["NONE"]. If polite, leave recommended_response="So sorry about the mix-up on our end - appreciate you letting me know, and I won't bother you again.\n\n- {sender_name}" (or "" if annoyed).
+3. "POLITE_DECLINE": They clearly let us know they already have live coverage, said the file is closed, said "we'll keep that in mind if anything comes up", acknowledged receiving our final/closing note without asking a question, or declined politely -> chosen_actions=["NONE"]. Respect them completely! NEVER challenge their process, NEVER ask a sales question, and NEVER push for a call. Leave recommended_response="" when replying after Touch 5 or after a prior closing reply, or at most 1 brief kind line ("Appreciate the update - wishing your team a great week ahead.\n\n- {sender_name}").
 4. "ACKNOWLEDGEMENT": They actually engaged by explaining how their crew handles calls/photos today WITHOUT closing the door or saying "noted/keep in mind" -> Reply warmly like a real person (greet them by first name if known), appreciate what they shared without parroting it, give one practical point on after-hours voicemails, and gently ask if they'd like to see the quick 1-minute walkthrough we made for a local restoration shop (ZERO call push, ZERO Calendly links, ZERO localhost URLs!).
-5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, or "show me / how does it work / send a demo" reply -> If they asked for a demo/video/walkthrough, include "ATTACH_DEMO_VIDEO" and explain naturally we put that walkthrough together for a local restoration business to show the workflow (zero call pressure!). Otherwise answer directly like Ansh (do NOT volunteer unasked pricing numbers on FIRST_TIME_ASK), share NO Calendly URL unless intent == MEETING_READY, and close naturally.
-6. "MEETING_READY": Asked for contact details, asked to talk/meet, said "send times/link", or confirmed interest in talking -> Reply warmly and decisively as Ansh. Only clarify our service briefly if an intake rep mistook Touch 1 for a homeowner inquiry. Share {inbox_email} and {cal_link} cleanly alongside inviting two times that work for them. Never promise unscheduled cold calls and never invent a phone number!
+5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, or "show me / how does it work / send a demo" reply -> If they asked for a demo/video/walkthrough, include "ATTACH_DEMO_VIDEO" and explain naturally we put that walkthrough together for a local restoration business to show the workflow (zero call pressure!). Otherwise answer directly like {sender_name} (do NOT volunteer unasked pricing numbers on FIRST_TIME_ASK), share NO Calendly URL unless intent == MEETING_READY, and close naturally.
+6. "MEETING_READY": Asked for contact details, asked to talk/meet, said "send times/link", or confirmed interest in talking -> Reply warmly and decisively as {sender_name}. Only clarify our service briefly if an intake rep mistook Touch 1 for a homeowner inquiry. Share {inbox_email} and {cal_link} cleanly alongside inviting two times that work for them. Never promise unscheduled cold calls and never invent a phone number!
 7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, thorough setup details + baseline pricing/checkout link.
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
@@ -555,7 +559,7 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                 "is_hot_lead": False,
                 "chosen_actions": ["NONE"],
                 "recommended_response": (
-                    "So sorry about the mix-up on our end - appreciate you letting me know, and I won't bother you again.\n\n- Ansh"
+                    f"So sorry about the mix-up on our end - appreciate you letting me know, and I won't bother you again.\n\n- {sender_name}"
                 ) if (prior_lead_status not in ("unsubscribed", "not_interested") and prior_agent_replies == 0) else "",
                 "reasoning": "Prospect noted wrong company/recipient; closing graciously with zero pitch.",
             }
@@ -566,7 +570,7 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                 "is_hot_lead": False,
                 "chosen_actions": ["NONE"],
                 "recommended_response": "" if stay_silent else (
-                    "Appreciate you letting me know - wishing your team a great week ahead.\n\n- Ansh"
+                    f"Appreciate you letting me know - wishing your team a great week ahead.\n\n- {sender_name}"
                 ),
                 "reasoning": "Prospect closed the thread or declined politely; respecting boundary without pushing.",
             }
@@ -732,12 +736,12 @@ VERIFIED COMPLETED RESOURCES (Quote ONLY facts/links/attachments below—NEVER i
 {sender_contact_block}
 
 RULES:
-- Write like a real person (Ansh) replying 1-on-1 - warm, direct, grounded, NEVER introduce yourself as a "developer" or "software builder", never dump technical setup mechanics unasked.
+- Write like a real person ({sender_name}) replying 1-on-1 - warm, direct, grounded, NEVER introduce yourself as a "developer" or "software builder" unless this is a career campaign, never dump technical setup mechanics unasked.
 - Normalize punctuation naturally (regular hyphens '-', commas, periods - zero unicode em-dashes).
 - NEVER invent stats, client names, or phone numbers.
-- If ATTACH_DEMO_VIDEO ran, state clearly that this walkthrough was recorded for a local restoration business to show how the workflow runs, include the exact Loom link cleanly alongside mentioning the attached video, and DO NOT push for a call or drop Calendly.
+- If ATTACH_DEMO_VIDEO ran on a restoration campaign, state clearly that this walkthrough was recorded for a local restoration business to show how the workflow runs, include the exact Loom link cleanly alongside mentioning the attached video, and DO NOT push for a call or drop Calendly; on other campaigns share only the verified resource facts above.
 - Enforce PRICING STAGE strictly (write ZERO dollar figures on FIRST_TIME_ASK or NOT_ASKED unless ASYNC_DEAL_READY).
-- ALWAYS sign casually as Ansh ("Thanks,\nAnsh" or "- Ansh"; never "Warm regards" / "Growth Partner").
+- ALWAYS sign casually as {sender_name} ("Thanks,\n{sender_name}" or "- {sender_name}"; never "Warm regards" / "Growth Partner").
 
 Return JSON: {{"recommended_response": string}}
 """
@@ -953,7 +957,7 @@ Return JSON: {{"recommended_response": string}}
         if response_draft and intent == "MEETING_READY" and (not confirmed_booking) and cal_link.startswith("http") and "your-agency" not in cal_link.lower():
             if cal_link.lower() not in response_draft.lower():
                 cal_sentence = f"If it's easiest to grab a 15-minute slot directly, feel free to pick a time here: {cal_link} (or just reply with a day and time that works for you)."
-                signoff_match = re.search(r"(\r?\n\s*(?:(?:Thanks|Talk\s+soon|Cheers),?\s*\r?\n\s*)?(?:-\s*)?Ansh\s*)$", response_draft, re.IGNORECASE)
+                signoff_match = re.search(rf"(\r?\n\s*(?:(?:Thanks|Talk\s+soon|Cheers),?\s*\r?\n\s*)?(?:-\s*)?(?:{re.escape(sender_name)}|Ansh)\s*)$", response_draft, re.IGNORECASE)
                 if signoff_match:
                     prefix = response_draft[:signoff_match.start()].rstrip()
                     response_draft = f"{prefix}\n\n{cal_sentence}{signoff_match.group(1)}"
@@ -1038,6 +1042,7 @@ Return JSON: {{"recommended_response": string}}
                     reply_text=fresh_reply,
                     thread_context=thread_context,
                     actions_taken=executed_actions,
+                    profile=profile,
                 )
             except Exception as deal_err:
                 print(f"[ReplyAgent] AE Deal Brief notice: {deal_err}")

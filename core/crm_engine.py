@@ -14,7 +14,7 @@ STAGE_DEFINITIONS: List[Dict[str, Any]] = [
     {"id": "demo_sent", "label": "Custom Demo Sent", "probability": 50, "default_status": "replied"},
     {"id": "demo_booked", "label": "Demo Booked", "probability": 60, "default_status": "meeting_booked"},
     {"id": "proposal", "label": "Closing / Proposal", "probability": 80, "default_status": "hot_deal_in_progress"},
-    {"id": "won", "label": "Won ($596+/mo)", "probability": 100, "default_status": "won"},
+    {"id": "won", "label": "Won", "probability": 100, "default_status": "won"},
     {"id": "lost", "label": "Lost / Parked", "probability": 0, "default_status": "not_interested"},
 ]
 
@@ -48,30 +48,61 @@ def _resolve_stage(lead_status: str, dossier_stage: str, has_custom_demo_sent: b
     return "ready_queue"
 
 
-def _ensure_dossier_row(cursor, lead_id: int, company_name: str, location: str = "", website: str = ""):
+def _ensure_dossier_row(
+    cursor,
+    lead_id: int,
+    company_name: str,
+    location: str = "",
+    website: str = "",
+    campaign_id: Optional[int] = None,
+):
     row = cursor.execute("SELECT * FROM dossiers WHERE lead_id = ? LIMIT 1", (lead_id,)).fetchone()
     if row:
         return dict(row)
+    from core.campaign_profile import resolve_profile_for_lead
+    prof = resolve_profile_for_lead({"id": lead_id, "campaign_id": campaign_id, "location": location})
+    if prof["is_job_search"]:
+        pain_pts = json.dumps(["Engineering bandwidth & high-ownership execution", f"Role alignment ({prof['icp']})"])
+        openers = json.dumps([f"Share tailored repository/project walkthrough relevant to {company_name}'s product and stack."])
+        budget_tier = "Candidate Opportunity"
+        pricing_rec = "Career / Internship Opportunity (Personal Interview Handoff)"
+        obj_handlers = json.dumps({"Timing": "Fast ramp-up and concrete project ownership."})
+        default_dv = 0.0
+    elif not prof["is_restoration"]:
+        pain_pts = json.dumps([f"Operational workflow targeted by: {prof['offer']}", f"ICP: {prof['icp']}"])
+        openers = json.dumps([f"Share concise overview tailored to {company_name} around {prof['offer']}."])
+        budget_tier = "Custom B2B Scope"
+        pricing_rec = f"Aligned to campaign scope ({prof['offer']})"
+        obj_handlers = json.dumps({"Already Handled": "Low-friction pilot complementing existing internal processes."})
+        default_dv = 0.0
+    else:
+        pain_pts = json.dumps(["After-hours missed emergency calls", "Slow manual address & photo intake"])
+        openers = json.dumps([f"Offer a custom demo tailored specifically for {company_name} backed by a 30-day money-back guarantee."])
+        budget_tier = "Growth ($596 M1 / $99 mo)"
+        pricing_rec = "$497 one-time setup + $99/mo per line (30-day money-back guarantee + month-to-month)."
+        obj_handlers = json.dumps({
+            "Free Trial Ask": "Offer custom tailored demo first + 30-day money-back guarantee.",
+            "Answering Service": "Backup strictly on unanswered/overflow calls with instant photo SMS.",
+        })
+        default_dv = 596.0
     cursor.execute(
         """
         INSERT INTO dossiers (
             lead_id, company_summary, key_pain_points, conversation_openers,
             budget_tier, pricing_recommendation, objection_handlers,
             meeting_notes, deal_outcome, deal_value, activity_log, pipeline_stage, probability
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 596, '[]', '', 25)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, '[]', '', 25)
         """,
         (
             lead_id,
-            f"{company_name} ({location or 'USA'}) | Website: {website or 'N/A'}",
-            json.dumps(["After-hours missed emergency calls", "Slow manual address & photo intake"]),
-            json.dumps([f"Offer a custom demo tailored specifically for {company_name} backed by a 30-day money-back guarantee."]),
-            "Growth ($596 M1 / $99 mo)",
-            "$497 one-time setup + $99/mo per line (30-day money-back guarantee + month-to-month).",
-            json.dumps({
-                "Free Trial Ask": "Offer custom tailored demo first + 30-day money-back guarantee.",
-                "Answering Service": "Backup strictly on unanswered/overflow calls with instant photo SMS.",
-            }),
+            f"{company_name} ({location or 'Global'}) | Website: {website or 'N/A'}",
+            pain_pts,
+            openers,
+            budget_tier,
+            pricing_rec,
+            obj_handlers,
             "",
+            default_dv,
         ),
     )
     return dict(cursor.execute("SELECT * FROM dossiers WHERE lead_id = ? LIMIT 1", (lead_id,)).fetchone())
@@ -304,6 +335,31 @@ class UnifiedCRMEngine:
         except Exception:
             activity_log = []
 
+        from core.campaign_profile import resolve_profile_for_lead
+        prof = resolve_profile_for_lead(lead)
+        if prof["is_job_search"]:
+            v_script = (
+                f"Hey {lead.get('decision_maker') or lead.get('company_name') or 'team'}, wanted to follow up briefly on "
+                f"{prof['offer']} and share relevant work examples built around what {lead.get('company_name') or 'your team'} does."
+            )
+            demo_screen = prof.get("proof_url") or ""
+        elif not prof["is_restoration"]:
+            v_script = (
+                f"Hey {lead.get('decision_maker') or lead.get('company_name') or 'team'}, put together a short overview for "
+                f"{lead.get('company_name') or 'your team'} showing how {prof['offer']} fits into your workflow."
+            )
+            demo_screen = prof.get("proof_url") or ""
+        else:
+            v_script = (
+                f"Hey {lead.get('decision_maker') or lead.get('company_name') or 'team'}, made this quick custom demo specifically for "
+                f"{lead.get('company_name') or 'your shop'}. Whenever an after-hours call goes unanswered, callers get an instant text for their address & damage photo straight to your cell—month-to-month with a full 30-day money-back guarantee."
+            )
+            demo_screen = "/demo?" + urlencode({
+                "company": lead.get("company_name") or "Your Team",
+                "city": lead.get("location") or "US",
+                "slug": slug,
+            })
+
         return {
             "lead": lead,
             "stage_id": stage_id,
@@ -311,16 +367,11 @@ class UnifiedCRMEngine:
             "dossier": dossier,
             "activity_log": activity_log,
             "timeline": outreach_rows,
-            "custom_demo_screen_url": "/demo?" + urlencode({
-                "company": lead.get("company_name") or "Your Team",
-                "city": lead.get("location") or "US",
-                "slug": slug,
-            }),
-            "custom_demo_video_url": custom_vid_url,
-            "video_script": (
-                f"Hey {lead.get('decision_maker') or lead.get('company_name') or 'team'}, made this quick custom demo specifically for "
-                f"{lead.get('company_name') or 'your shop'}. Whenever an after-hours call goes unanswered, callers get an instant text for their address & damage photo straight to your cell—month-to-month with a full 30-day money-back guarantee."
-            ),
+            "campaign_mode": prof["mode"],
+            "campaign_offer": prof["offer"],
+            "custom_demo_screen_url": demo_screen,
+            "custom_demo_video_url": custom_vid_url if prof["is_restoration"] else (prof.get("proof_url") or ""),
+            "video_script": v_script,
         }
 
     def move_deal_stage(self, lead_id: int, stage_id: str, deal_value: Optional[float] = None, note: str = "") -> Dict[str, Any]:
@@ -344,7 +395,10 @@ class UnifiedCRMEngine:
             if new_lead_status in ("won", "not_interested", "unsubscribed", "meeting_booked"):
                 cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
 
-            dossier = _ensure_dossier_row(cursor, lead_id, lead.get("company_name") or "", lead.get("location") or "", lead.get("website") or "")
+            dossier = _ensure_dossier_row(
+                cursor, lead_id, lead.get("company_name") or "", lead.get("location") or "",
+                lead.get("website") or "", campaign_id=lead.get("campaign_id"),
+            )
             logs = []
             try:
                 logs = json.loads(dossier.get("activity_log") or "[]")
@@ -409,7 +463,10 @@ class UnifiedCRMEngine:
                     (next_action, next_action_at, lead_id),
                 )
 
-            dossier = _ensure_dossier_row(cursor, lead_id, lead.get("company_name") or "", lead.get("location") or "", lead.get("website") or "")
+            dossier = _ensure_dossier_row(
+                cursor, lead_id, lead.get("company_name") or "", lead.get("location") or "",
+                lead.get("website") or "", campaign_id=lead.get("campaign_id"),
+            )
             logs = []
             try:
                 logs = json.loads(dossier.get("activity_log") or "[]")
@@ -545,12 +602,17 @@ class UnifiedCRMEngine:
         }
         lead_id = save_lead(cid, lead_data)
 
+        from core.campaign_profile import resolve_profile_for_lead
         from core.clean_copywriter import generate_dynamic_touch1
+        prof = resolve_profile_for_lead({"campaign_id": cid}, campaign_id=cid)
         city = lead_data["location"].split(",")[0].strip()
         t1 = await generate_dynamic_touch1(
             company_name=lead_data["company_name"],
             city=city,
             decision_maker=lead_data["decision_maker"],
+            offer=prof["offer"],
+            icp=prof["icp"],
+            strategy_json=prof.get("strategy"),
             lead_idx=lead_id,
         )
         save_outreach(

@@ -68,40 +68,40 @@
                         <span>🎯</span> Deploy Multi-Account Outreach
                     </h2>
                     <p class="text-xs sm:text-sm text-slate-400 mt-1">
-                        Discovers verified decision-maker emails, inspects real missed-call friction, and generates 5-touch plain-text sequences spaced across 15 days (0 links on Day 1).
+                        Discovers verified decision-maker &amp; engineering emails, inspects live signals, and generates tailored plain-text sequences with isolated inbox pools.
                     </p>
                 </div>
 
                 <form id="launchForm" class="space-y-4">
                     <div>
                         <label class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
-                            Your Agency Service / Offer
+                            Your Offer / Campaign Focus
                         </label>
                         <input type="text" id="offerInput" required
                             class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
-                            placeholder="e.g. AI Inbound Voice Bot & Speed-to-Lead Automation"
-                            value="AI Inbound Voice Agent & Speed-to-Lead Automation">
+                            placeholder="e.g. AI workflow automation, SaaS onboarding, or full-stack engineering internship"
+                            value="B2B AI Workflow Automation">
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                             <label class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
-                                Target ICP / Niche
+                                Target ICP / Companies
                             </label>
                             <input type="text" id="icpInput" required
                                 class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
-                                placeholder="e.g. Cosmetic Dentists, Emergency Plumbers, Med-Spas"
-                                value="Cosmetic Dentists">
+                                placeholder="e.g. Seed B2B SaaS Founders, Digital Agencies, AI Startups"
+                                value="B2B SaaS Companies">
                         </div>
 
                         <div>
                             <label class="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
-                                Target City / Location
+                                Target City / Region
                             </label>
                             <input type="text" id="locationInput"
                                 class="w-full bg-slate-900 border border-slate-700/80 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 transition"
-                                placeholder="e.g. Dallas, TX or London, UK"
-                                value="Dallas, TX">
+                                placeholder="e.g. Dallas, TX, London, UK, or Remote"
+                                value="United States">
                         </div>
                     </div>
 
@@ -168,6 +168,9 @@
                     <button onclick="pollInboxesForReplies()" class="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 font-bold text-xs text-white shadow-lg shadow-purple-600/20 transition flex items-center gap-1.5">
                         <span>📥</span> Check Inboxes for Replies
                     </button>
+                    <button onclick="toggleBulkAccountsModal()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 font-bold text-xs text-slate-200 transition">
+                        ⚡ Bulk Import Inboxes
+                    </button>
                     <button onclick="toggleAddAccountModal()" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-xs text-white shadow-lg shadow-emerald-600/20 transition">
                         + Add Email Account
                     </button>
@@ -201,6 +204,7 @@
                         <tr class="border-b border-slate-800 text-slate-400 uppercase text-[10px] tracking-wider font-bold">
                             <th class="py-2.5 px-3">Sender Email</th>
                             <th class="py-2.5 px-3">Display Name</th>
+                            <th class="py-2.5 px-3">Pool Tag</th>
                             <th class="py-2.5 px-3">Warmup Stage</th>
                             <th class="py-2.5 px-3">Today's Cap</th>
                             <th class="py-2.5 px-3">Sent Today</th>
@@ -209,7 +213,7 @@
                     </thead>
                     <tbody id="accountsTableBody" class="divide-y divide-slate-800/40">
                         <tr>
-                            <td colspan="6" class="py-6 text-center text-slate-500">
+                            <td colspan="7" class="py-6 text-center text-slate-500">
                                 No accounts added yet. Click "+ Add Email Account" to connect your first Gmail or Outlook inbox!
                             </td>
                         </tr>
@@ -218,15 +222,38 @@
             </div>
         </div>
 
+        <!-- Active Multi-Campaign Fleet Controller -->
+        <div class="glass rounded-3xl p-6 sm:p-8 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                    <h3 class="text-lg font-bold text-white flex items-center gap-2">
+                        <span>🛰️</span> Active Campaigns &amp; Mode Isolation
+                    </h3>
+                    <p class="text-xs text-slate-400 mt-0.5">
+                        Run independent B2B, Restoration, or Career campaigns in parallel with separate inbox tags and tailored copy.
+                    </p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <select id="campaignFilterSelect" onchange="selectCampaignFilter(this.value)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white">
+                        <option value="">All Active Campaigns</option>
+                    </select>
+                    <a href="/chat" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white">+ New AI Campaign</a>
+                </div>
+            </div>
+            <div id="campaignsCardsGrid" class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <div class="text-slate-500">Loading campaigns...</div>
+            </div>
+        </div>
+
         <!-- CRM Leads Table with 5-Touch Sequence & Reply Simulator -->
         <div class="glass rounded-3xl p-6 sm:p-8 space-y-6">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                     <h3 class="text-xl font-bold text-white flex items-center gap-2">
-                        <span>👥</span> Leads & Outreach Queue
+                        <span>👥</span> Leads &amp; Outreach Queue
                     </h3>
                     <p class="text-xs text-slate-400 mt-0.5">
-                        Verified human emails, 5-touch strategic cadence (Days 1, 3, 7, 11, 15), 30/day cap per inbox, and instant stop-on-reply.
+                        Verified emails, adaptive multi-touch cadence scaled to total active inboxes, and instant stop-on-reply.
                     </p>
                 </div>
                 <div class="flex items-center space-x-2">
@@ -234,7 +261,7 @@
                         📥 Import CSV (Apollo / Clay)
                     </button>
                     <button onclick="triggerCadence()" class="px-3 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-950/40 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/50 transition flex items-center gap-1.5">
-                        ⚡ Run Daily 30-Email Cycle
+                        ⚡ Run Daily Outreach Wave
                     </button>
                     <button onclick="loadLeads()" class="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs text-slate-300 hover:bg-slate-800 transition">
                         ↻ Refresh
@@ -314,13 +341,22 @@
                     <span class="text-[10px] text-slate-500 block mt-1">For Gmail: Use your 16-letter App Password from myaccount.google.com/apppasswords</span>
                 </div>
 
-                <div>
-                    <label class="block font-bold uppercase text-slate-300 mb-1">Account Age & Warmup Mode</label>
-                    <select id="accWarmupMode" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
-                        <option value="1">Brand New Inbox (28-Day Safe Warmup: 0 → 12 → 22 → 35/day)</option>
-                        <option value="2">Old / Aged Inbox — Never Cold-Mailed (14-Day Fast Ramp: 10 → 20 → 26 → 35/day)</option>
-                        <option value="0">Old &amp; Already Actively Cold-Mailed (Full Speed: 35/day)</option>
-                    </select>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block font-bold uppercase text-slate-300 mb-1">Account Age &amp; Warmup Mode</label>
+                        <select id="accWarmupMode" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                            <option value="1">Brand New Inbox (28-Day Safe Warmup)</option>
+                            <option value="2">Old / Aged Inbox (14-Day Fast Ramp)</option>
+                            <option value="0">Aged &amp; Warmed (Full Speed: 35/day)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block font-bold uppercase text-slate-300 mb-1">Inbox Pool Tag</label>
+                        <select id="accTag" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                            <option value="general" selected>general (B2B / Agency)</option>
+                            <option value="career">career (Jobs / Internships Isolated)</option>
+                        </select>
+                    </div>
                 </div>
 
                 <div class="pt-3 border-t border-slate-800 flex justify-end space-x-2">
@@ -436,13 +472,14 @@
 
                 const tbody = document.getElementById("accountsTableBody");
                 if (!data.accounts || !data.accounts.length) {
-                    tbody.innerHTML = `<tr><td colspan="6" class="py-6 text-center text-slate-500">No accounts in pool yet. Add your Gmail/Outlook accounts to enable multi-inbox rotation!</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="7" class="py-6 text-center text-slate-500">No accounts in pool yet. Add your Gmail/Outlook accounts to enable multi-inbox rotation!</td></tr>`;
                     return;
                 }
 
                 tbody.innerHTML = data.accounts.map(acc => {
                     const isPaused = acc.status === 'paused' || acc.status === 'auth_required';
                     const stage = acc.stage || (acc.is_warmup ? 'Warmup Ramp' : 'Aged / Full');
+                    const tagVal = (acc.account_tag || 'general').toLowerCase();
                     const badgeCls = isPaused
                         ? 'bg-rose-500/15 text-rose-400 border-rose-500/30'
                         : 'bg-blue-500/10 text-blue-400 border-blue-500/20';
@@ -452,7 +489,13 @@
                     return `
                     <tr class="hover:bg-slate-900/40 transition">
                         <td class="py-3 px-3 font-bold text-white font-mono">${escapeHtml(acc.email)}</td>
-                        <td class="py-3 px-3 text-slate-400">${escapeHtml(acc.display_name)}</td>
+                        <td class="py-3 px-3 text-slate-400">${escapeHtml(acc.display_name || '-')}</td>
+                        <td class="py-3 px-3">
+                            <select onchange="updateAccountTag(${Number(acc.id)}, this.value)" class="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-[10px] font-mono text-slate-200">
+                                <option value="general" ${tagVal === 'general' ? 'selected' : ''}>general</option>
+                                <option value="career" ${tagVal === 'career' ? 'selected' : ''}>career</option>
+                            </select>
+                        </td>
                         <td class="py-3 px-3"><span title="${escapeHtml(acc.last_error || '')}" class="px-2 py-0.5 rounded text-[10px] font-semibold border ${badgeCls}">${escapeHtml(stage)}</span></td>
                         <td class="py-3 px-3 font-mono font-bold text-emerald-400">${Number(acc.effective_limit || 0)} / day</td>
                         <td class="py-3 px-3 font-mono text-slate-300">${Number(acc.sent_today || 0)} sent</td>
@@ -464,6 +507,117 @@
             } catch (e) {}
         }
 
+        async function updateAccountTag(accId, newTag) {
+            try {
+                const res = await fetch(`/api/accounts/${accId}/tag`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ account_tag: newTag })
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                updatePoolStats();
+                addLog("account", `Updated inbox #${accId} pool tag -> ${newTag}`);
+            } catch (err) {
+                addLog("error", "Failed updating tag: " + err.message);
+            }
+        }
+
+        async function loadCampaigns() {
+            try {
+                const res = await fetch("/api/campaigns");
+                const data = await res.json();
+                const list = data.campaigns || [];
+                const sel = document.getElementById("campaignFilterSelect");
+                if (sel) {
+                    const prev = sel.value;
+                    sel.innerHTML = `<option value="">All Campaigns (${list.length})</option>` + list.map(c =>
+                        `<option value="${Number(c.id)}">#${Number(c.id)} ${escapeHtml(c.name)} [${escapeHtml(c.campaign_mode)}] (${escapeHtml(c.status)})</option>`
+                    ).join("");
+                    if (prev) sel.value = prev;
+                }
+                const grid = document.getElementById("campaignsCardsGrid");
+                if (grid) {
+                    if (!list.length) {
+                        grid.innerHTML = `<div class="text-slate-500 col-span-3">No campaigns created yet. Launch one above or in Targeting Chat.</div>`;
+                    } else {
+                        grid.innerHTML = list.map(c => {
+                            const isAct = c.status === "active";
+                            const nextSt = isAct ? "paused" : "active";
+                            const modeColor = c.campaign_mode === "job_search" ? "text-emerald-300 border-emerald-500/30 bg-emerald-500/10"
+                                : (c.campaign_mode === "general_b2b" ? "text-blue-300 border-blue-500/30 bg-blue-500/10" : "text-amber-300 border-amber-500/30 bg-amber-500/10");
+                            return `<div class="p-4 rounded-2xl bg-slate-900/70 border border-slate-800 space-y-2 flex flex-col justify-between">
+                                <div>
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="font-bold text-white truncate">#${Number(c.id)} ${escapeHtml(c.name)}</span>
+                                        <span class="px-2 py-0.5 rounded text-[10px] font-mono border ${modeColor}">${escapeHtml(c.campaign_mode)}</span>
+                                    </div>
+                                    <div class="text-[11px] text-slate-400 mt-1 line-clamp-2">${escapeHtml(c.offer_description || '')}</div>
+                                </div>
+                                <div class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px]">
+                                    <span class="text-slate-400">${Number(c.lead_count || 0)} leads • tag: <code class="text-slate-200">${escapeHtml(c.account_tag || 'general')}</code></span>
+                                    <div class="flex items-center gap-2">
+                                        <button onclick="selectCampaignFilter('${Number(c.id)}')" class="text-blue-400 hover:underline">View</button>
+                                        <button onclick="toggleCampaignStatus(${Number(c.id)}, '${nextSt}')" class="px-2 py-0.5 rounded ${isAct ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'} font-semibold">${isAct ? 'Pause' : 'Activate'}</button>
+                                    </div>
+                                </div>
+                            </div>`;
+                        }).join("");
+                    }
+                }
+            } catch (e) {}
+        }
+
+        function selectCampaignFilter(val) {
+            currentCampaignId = val ? parseInt(val, 10) : null;
+            const sel = document.getElementById("campaignFilterSelect");
+            if (sel && String(sel.value) !== String(val || "")) sel.value = String(val || "");
+            loadLeads();
+        }
+
+        async function toggleCampaignStatus(cid, nextStatus) {
+            try {
+                const res = await fetch(`/api/campaigns/${cid}/status`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ status: nextStatus })
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                loadCampaigns();
+            } catch (err) {
+                addLog("error", "Failed toggling campaign: " + err.message);
+            }
+        }
+
+        function toggleBulkAccountsModal() {
+            const m = document.getElementById("bulkAccountModal");
+            if (m) m.classList.toggle("hidden");
+        }
+
+        async function submitBulkAccounts(e) {
+            e.preventDefault();
+            const raw_text = document.getElementById("bulkAccRawText").value;
+            const provider = document.getElementById("bulkAccProvider").value;
+            const warmup_days = parseInt(document.getElementById("bulkAccWarmup").value, 10);
+            const account_tag = document.getElementById("bulkAccTag").value;
+            const statusEl = document.getElementById("bulkAccStatus");
+            statusEl.classList.remove("hidden");
+            statusEl.innerHTML = '<span class="text-blue-400">Importing inboxes into fleet...</span>';
+            try {
+                const res = await fetch("/api/accounts/bulk-import-text", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ raw_text, provider, warmup_days, max_daily_limit: 35, account_tag })
+                });
+                const d = await res.json();
+                if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
+                statusEl.innerHTML = `<span class="text-emerald-400 font-bold">✅ Added ${Number(d.added || d.imported || 0)} inbox(es)!</span>`;
+                updatePoolStats();
+                setTimeout(() => { toggleBulkAccountsModal(); statusEl.classList.add("hidden"); }, 1500);
+            } catch (err) {
+                statusEl.innerHTML = `<span class="text-rose-400">Error: ${escapeHtml(err.message)}</span>`;
+            }
+        }
+
         document.getElementById("addAccountForm").addEventListener("submit", async (e) => {
             e.preventDefault();
             const email = document.getElementById("accEmail").value;
@@ -471,6 +625,7 @@
             const password = document.getElementById("accPassword").value;
             const provider = document.getElementById("accProvider").value;
             const isWarmup = parseInt(document.getElementById("accWarmupMode").value, 10);
+            const accountTag = document.getElementById("accTag") ? document.getElementById("accTag").value : "general";
 
             let host = "smtp.gmail.com";
             let port = 587;
@@ -498,7 +653,8 @@
                         smtp_port: port,
                         display_name: displayName,
                         is_warmup: isWarmup,
-                        daily_limit: 30
+                        daily_limit: 30,
+                        account_tag: accountTag
                     })
                 });
                 const data = await res.json().catch(() => ({}));
@@ -568,9 +724,10 @@
 
                 if (res.ok && data.success) {
                     currentCampaignId = data.campaign_id;
-                    addLog("success", `Processed ${data.leads_processed} leads with 5-touch sequences prepared!`);
+                    addLog("success", `Processed ${data.leads_processed} leads cleanly!`);
                     statusText.innerText = "Cycle Completed";
                     statusText.className = "text-emerald-400 font-bold";
+                    await loadCampaigns();
                     await loadLeads();
                 } else {
                     addLog("error", `Notice: ${data.detail || data.error || 'Failed'}`);
@@ -841,20 +998,24 @@
                     return escapeHtml(pkg || fallback);
                 };
 
+                const isRest = currentLeadData.campaign_mode === 'missed_call_restoration';
+                const offerFallback = currentLeadData.campaign_offer || (isRest ? '$497 setup + $99/mo (30-day money-back guarantee)' : 'Tailored Campaign Scope');
                 let pricingHtml = '';
                 if (typeof pricing === 'string') {
-                    pricingHtml = `<div class="text-slate-200 font-mono">${escapeHtml(pricing || '$497 setup + $99/mo (30-day money-back guarantee)')}</div>`;
+                    pricingHtml = `<div class="text-slate-200 font-mono">${escapeHtml(pricing || offerFallback)}</div>`;
                 } else if (pricing && typeof pricing === 'object') {
                     if (pricing.standard || pricing.pilot || pricing.setup) {
                         pricingHtml = Object.entries(pricing).map(([k, v]) => `<div><strong class="text-blue-400 capitalize">${escapeHtml(k)}:</strong> <span class="text-slate-200 font-mono">${formatPkg(v, '')}</span></div>`).join('');
-                    } else {
+                    } else if (isRest) {
                         pricingHtml = `
                             <div><strong class="text-white">Pilot / Rescue:</strong> <span class="text-slate-300 font-mono">${formatPkg(pricing.starter_package, '$497 setup + $99/mo')}</span></div>
                             <div><strong class="text-blue-400">Multi-Crew (Recommended):</strong> <span class="text-white font-mono">${formatPkg(pricing.growth_package, '$997 setup + $199/mo')}</span></div>
                             <div><strong class="text-indigo-400">Multi-Location:</strong> <span class="text-slate-300 font-mono">${formatPkg(pricing.premium_package, '$1,497 setup + $299/mo')}</span></div>`;
+                    } else {
+                        pricingHtml = `<div class="text-slate-200 font-mono">${escapeHtml(offerFallback)}</div>`;
                     }
                 } else {
-                    pricingHtml = `<div class="text-slate-200 font-mono">$497 setup + $99/mo (30-day money-back guarantee)</div>`;
+                    pricingHtml = `<div class="text-slate-200 font-mono">${escapeHtml(offerFallback)}</div>`;
                 }
 
                 body.innerHTML = `
@@ -968,10 +1129,46 @@
         }
 
         // Init
+        loadCampaigns();
         loadLeads();
         updatePoolStats();
         updateBrainBadge();
     </script>
+
+    <!-- Modal for Bulk Importing Email Inboxes (Scale Linearly to 50-200+ Accounts) -->
+    <div id="bulkAccountModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-lg w-full p-6 sm:p-8 space-y-4 shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                <h3 class="text-lg font-bold text-white">⚡ Bulk Import Inboxes (CSV / Text)</h3>
+                <button onclick="toggleBulkAccountsModal()" class="h-8 w-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center">✕</button>
+            </div>
+            <form onsubmit="submitBulkAccounts(event)" class="space-y-3 text-xs">
+                <p class="text-slate-400">Paste one inbox per line: <code class="text-blue-300">email,app_password[,display_name]</code>. Capacity scales linearly with total connected active inboxes (~30-35/day per inbox).</p>
+                <textarea id="bulkAccRawText" rows="5" required placeholder="alice@outreach1.com,abcd efgh ijkl mnop,Alice&#10;bob@outreach2.com,qrst uvwx yzab cdef,Bob" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white font-mono text-[11px]"></textarea>
+                <div class="grid grid-cols-3 gap-2">
+                    <select id="bulkAccProvider" class="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-white">
+                        <option value="auto" selected>Auto SMTP</option>
+                        <option value="gmail">Gmail</option>
+                        <option value="outlook">Outlook</option>
+                    </select>
+                    <select id="bulkAccWarmup" class="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-white">
+                        <option value="0" selected>Aged (0 days)</option>
+                        <option value="14">14d Ramp</option>
+                        <option value="28">28d Fresh</option>
+                    </select>
+                    <select id="bulkAccTag" class="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-white">
+                        <option value="general" selected>general</option>
+                        <option value="career">career</option>
+                    </select>
+                </div>
+                <div id="bulkAccStatus" class="hidden p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs"></div>
+                <div class="pt-2 border-t border-slate-800 flex justify-end gap-2">
+                    <button type="button" onclick="toggleBulkAccountsModal()" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300">Cancel</button>
+                    <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-white">Import Fleet</button>
+                </div>
+            </form>
+        </div>
+    </div>
 
     <!-- Modal for CSV Lead Import (Apollo / Clay / ListKit) -->
     <div id="csvImportModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
@@ -998,7 +1195,7 @@
                 <div class="text-center text-slate-500 font-bold uppercase tracking-wider text-[10px]">— OR PASTE RAW CSV —</div>
 
                 <div>
-                    <textarea id="csvRawTextInput" rows="4" placeholder="email,company_name,first_name,website,city,state&#10;john@smithrestoration.com,Smith Restoration,John,https://smithrestoration.com,Austin,TX"
+                    <textarea id="csvRawTextInput" rows="4" placeholder="email,company_name,first_name,website,city,state&#10;john@acmetech.com,Acme Tech,John,https://acmetech.com,Austin,TX"
                         class="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white font-mono text-[11px]"></textarea>
                 </div>
 

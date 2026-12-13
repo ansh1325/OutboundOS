@@ -31,15 +31,35 @@ def generate_dynamic_funnel_html(
         raw_cal = "#contact"
     booking_url = _html.escape(raw_cal, quote=True)
     
+    from core.campaign_profile import resolve_campaign_profile
+    profile = resolve_campaign_profile(offer=offer)
+
     score = audit_data.get("lead_score", 85)
     load_time = audit_data.get("load_seconds", 3.8)
     pain_points = [_html.escape(str(p)) for p in audit_data.get("identified_pain_points", [])]
     buying_signals = [_html.escape(str(b)) for b in audit_data.get("buying_signals", [])]
     recommended_angle = _html.escape(audit_data.get("recommended_angle", ""))
 
-    # Calculate estimated revenue leakage
-    estimated_missed_calls = max(8, int(audit_data.get("lead_score", 80) / 10 * 2))
-    estimated_revenue_leak = estimated_missed_calls * 1250
+    if profile["is_restoration"]:
+        estimated_missed_calls = max(8, int(audit_data.get("lead_score", 80) / 10 * 2))
+        estimated_revenue_leak = estimated_missed_calls * 1250
+        hero_h1 = f'Where <span class="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-400">{clean_company}</span> is Leaking High-Intent Inbound Clients'
+        hero_sub = 'We audited your digital intake architecture against top market benchmarks. Here are the 3 friction points currently suppressing your monthly client conversions.'
+        kpi3_label = 'Est. Monthly Leakage'
+        kpi3_value = f'<span class="text-4xl font-extrabold text-rose-400">${estimated_revenue_leak:,}</span><span class="text-slate-500 font-medium">/mo</span>'
+        kpi3_sub = f'~{estimated_missed_calls} missed high-value appointments per month.'
+    elif profile["is_job_search"]:
+        hero_h1 = f'Engineering &amp; Product Alignment for <span class="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-400">{clean_company}</span>'
+        hero_sub = f'Tailored technical fit notes and relevant work prepared specifically for {clean_company}.'
+        kpi3_label = 'Focus Area'
+        kpi3_value = '<span class="text-2xl font-extrabold text-emerald-400">Shipped Systems</span>'
+        kpi3_sub = 'Ready for rapid contributor ramp-up.'
+    else:
+        hero_h1 = f'Workflow Opportunity Audit for <span class="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-400">{clean_company}</span>'
+        hero_sub = f'Focused digital conversion and workflow review for {clean_company} ({clean_offer}).'
+        kpi3_label = 'Focus Scope'
+        kpi3_value = '<span class="text-2xl font-extrabold text-emerald-400">High Fit</span>'
+        kpi3_sub = clean_offer[:80]
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -87,10 +107,10 @@ def generate_dynamic_funnel_html(
                 Analysis Completed • Live Diagnostic Snapshot
             </div>
             <h1 class="text-3xl sm:text-5xl font-extrabold tracking-tight text-white leading-tight">
-                Where <span class="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-sky-300 to-indigo-400">{clean_company}</span> is Leaking High-Intent Inbound Clients
+                {hero_h1}
             </h1>
             <p class="text-base sm:text-lg text-slate-400 max-w-2xl mx-auto">
-                We audited your digital intake architecture against top market benchmarks. Here are the 3 friction points currently suppressing your monthly client conversions.
+                {hero_sub}
             </p>
         </div>
 
@@ -102,25 +122,24 @@ def generate_dynamic_funnel_html(
                     <span class="text-4xl font-extrabold text-blue-400">{score}</span>
                     <span class="text-slate-500 font-medium">/ 100</span>
                 </div>
-                <p class="mt-2 text-xs text-slate-400">High upside: existing brand authority with solvable conversion bottlenecks.</p>
+                <p class="mt-2 text-xs text-slate-400">High upside: clear alignment with solvable workflow improvements.</p>
             </div>
 
             <div class="p-6 rounded-2xl border border-slate-800/80 bg-slate-900/50 backdrop-blur-sm">
-                <span class="text-xs uppercase font-bold text-slate-400 tracking-wider">Mobile Intake Latency</span>
+                <span class="text-xs uppercase font-bold text-slate-400 tracking-wider">Site Response Latency</span>
                 <div class="mt-2 flex items-baseline space-x-2">
                     <span class="text-4xl font-extrabold text-amber-400">{load_time}s</span>
                     <span class="text-slate-500 font-medium">(Target: &lt;1.8s)</span>
                 </div>
-                <p class="mt-2 text-xs text-slate-400">Mobile friction triggers estimated 18-25% immediate visitor bounce.</p>
+                <p class="mt-2 text-xs text-slate-400">Measured directly during public website inspection.</p>
             </div>
 
             <div class="p-6 rounded-2xl border border-slate-800/80 bg-slate-900/50 backdrop-blur-sm">
-                <span class="text-xs uppercase font-bold text-slate-400 tracking-wider">Est. Monthly Leakage</span>
+                <span class="text-xs uppercase font-bold text-slate-400 tracking-wider">{kpi3_label}</span>
                 <div class="mt-2 flex items-baseline space-x-1">
-                    <span class="text-4xl font-extrabold text-rose-400">${estimated_revenue_leak:,}</span>
-                    <span class="text-slate-500 font-medium">/mo</span>
+                    {kpi3_value}
                 </div>
-                <p class="mt-2 text-xs text-slate-400">~{estimated_missed_calls} missed high-value appointments per month.</p>
+                <p class="mt-2 text-xs text-slate-400">{kpi3_sub}</p>
             </div>
         </div>
 

@@ -263,6 +263,8 @@ async def search_google_maps_contractors(
     existing_domains: Optional[Set[str]] = None,
     max_total: int = 24,
     timeout_sec: float = 28.0,
+    allow_global_tlds: bool = False,
+    require_water_icp: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Free headless Playwright Google Maps card extractor sharing ONE browser session.
@@ -357,14 +359,14 @@ async def search_google_maps_contractors(
                             continue
 
                         dom = urlparse(clean_href).netloc.lower().removeprefix("www.")
-                        if not dom or dom in blocked_doms or dom in seen_doms or dom.endswith(NON_US_TLDS):
+                        if not dom or dom in blocked_doms or dom in seen_doms or ((not allow_global_tlds) and dom.endswith(NON_US_TLDS)):
                             continue
 
                         clean_name = _clean_brand((card.get("name") or "").strip(), dom.split(".")[0])
                         if len(clean_name) < 3 or _is_generic_brand(clean_name):
                             continue
                         name_low = clean_name.lower()
-                        if any(fr in name_low for fr in FRANCHISE_SKIP_TERMS):
+                        if require_water_icp and any(fr in name_low for fr in FRANCHISE_SKIP_TERMS):
                             continue
 
                         card_txt = card.get("text") or ""
@@ -412,6 +414,7 @@ async def search_bbb_contractors(
     existing_domains: Optional[Set[str]] = None,
     limit: int = 8,
     timeout_sec: float = 14.0,
+    require_trade_match: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Free BBB API lookup with strict HTML location/phone verification before accepting guessed domains.
@@ -447,7 +450,7 @@ async def search_bbb_contractors(
         if len(biz) < 3 or _is_generic_brand(biz):
             continue
         biz_low = biz.lower()
-        if any(fr in biz_low for fr in FRANCHISE_SKIP_TERMS):
+        if any(fr in biz_low for fr in FRANCHISE_SKIP_TERMS) and require_trade_match:
             continue
         b_city = (item.get("city") or city).strip()
         b_state = (item.get("state") or state).strip()
@@ -500,7 +503,7 @@ async def search_bbb_contractors(
                     digits_only = re.sub(r"\D", "", r.text[:40000])
                     matched_phone = bool(len(phone_digits) == 7 and phone_digits in digits_only)
                     matched_geo = bool(city_low and state_low and city_low in html_low and re.search(rf"\b{re.escape(state_low)}\b", html_low))
-                    matched_trade = any(k in html_low for k in trade_kws)
+                    matched_trade = (any(k in html_low for k in trade_kws) if require_trade_match else True)
                     if (matched_phone or (matched_geo and matched_trade)):
                         seen_doms.add(final_host)
                         return {
@@ -801,19 +804,24 @@ def _extract_json_ld_details(html: str) -> Dict[str, str]:
     return out
 
 
-def _extract_factual_site_signal(text: str, domain: str = "", raw_html: str = "") -> str:
+def _extract_factual_site_signal(text: str, domain: str = "", raw_html: str = "", is_restoration: bool = True) -> str:
     """Builds a short factual 0ms observation strictly from scraped website text/HTML (never invents stats or dates)."""
     low = (text or "").lower()
     notes: List[str] = []
-    for spec in ("basement waterproofing", "crawl space encapsulation", "mold remediation", "water damage restoration", "fire and water restoration", "sewage cleanup"):
-        if spec in low:
-            notes.append(spec)
-            break
-    if any(k in low for k in ("24/7", "24 hour", "24-hour", "after hours", "after-hours emergency")):
-        notes.append("24/7 emergency dispatch")
-    if not notes:
-        return ""
-    return ", ".join(notes[:2])
+    if is_restoration:
+        for spec in ("basement waterproofing", "crawl space encapsulation", "mold remediation", "water damage restoration", "fire and water restoration", "sewage cleanup"):
+            if spec in low:
+                notes.append(spec)
+                break
+        if any(k in low for k in ("24/7", "24 hour", "24-hour", "after hours", "after-hours emergency")):
+            notes.append("24/7 emergency dispatch")
+        return ", ".join(notes[:2]) if notes else ""
+    m_title = re.search(r"<title[^>]*>(.*?)</title>", raw_html or "", re.IGNORECASE | re.DOTALL)
+    if m_title:
+        clean_t = re.sub(r"\s+", " ", m_title.group(1)).strip()
+        if 8 <= len(clean_t) <= 110 and not _is_generic_brand(clean_t):
+            return clean_t[:95]
+    return ""
 
 
 def _decode_cfemail(hex_str: str) -> str:
@@ -892,7 +900,13 @@ def verify_mx(email: str) -> bool:
     """Verifies live DNS MX records (rejects RFC 7505 Null MX dot '.') and probes primary MX when reachable."""
     return bool(verify_mx_detailed(email).get("valid"))
 
-async def _extract_site_intelligence_with_llm(site_text: str, url: str, candidate_emails: Optional[List[str]] = None) -> Dict[str, Any]:
+async def _extract_site_intelligence_with_llm(
+    site_text: str,
+    url: str,
+    candidate_emails: Optional[List[str]] = None,
+    icp_description: str = "",
+    campaign_mode: str = "missed_call_restoration",
+) -> Dict[str, Any]:
     """Uses AI to score ICP fit, pick the highest-value decision-maker email, extract true brand & owner name, and find a factual pitch angle."""
     clean_txt = (site_text or "").strip()
     snippet = clean_txt if len(clean_txt) <= 1300 else f"{clean_txt[:700]} ... {clean_txt[-600:]}"
@@ -901,17 +915,36 @@ async def _extract_site_intelligence_with_llm(site_text: str, url: str, candidat
     try:
         from core.llm_client import llm
         cands = ", ".join((candidate_emails or [])[:10]) or "None"
+        if campaign_mode == "job_search":
+            fit_rule = (
+                f"1. icp_fit_score (0-100): Target ICP is '{icp_description or 'Software/AI companies hiring developers or interns'}'. "
+                "Score >=70 for real technology/product/engineering organizations; score <50 ONLY for spam directories, parked pages, or unrelated content farms."
+            )
+            email_rule = "2. best_email: pick the highest-value email from CANDIDATE EMAILS FOUND (founder/CTO/engineering lead/careers/jobs preferred, never invent emails)."
+            sys_msg = "You evaluate target technology companies and select the best engineering/recruiting email from website text without guessing."
+        elif campaign_mode != "missed_call_restoration":
+            fit_rule = (
+                f"1. icp_fit_score (0-100): Evaluate alignment with Target ICP '{icp_description or 'B2B companies'}'. "
+                "Score <50 if this is an unrelated blog, listicle directory, or parked page; score >=70 if it matches the target company type."
+            )
+            email_rule = "2. best_email: pick the highest-value decision-maker email from CANDIDATE EMAILS FOUND (prefer personal/founder email over generic mailboxes, never invent emails)."
+            sys_msg = "You qualify B2B organizations against the campaign ICP and pick the best decision-maker email from website text without guessing."
+        else:
+            fit_rule = "1. icp_fit_score (0-100): score <50 if this is a blog, directory, software article, franchise, or an SEO rank-and-rent doorway template with generic city+service titles and no real local team/brand identity."
+            email_rule = "2. best_email: pick the highest-value email from CANDIDATE EMAILS FOUND (prefer real owner/personal email over info@, never invent emails)."
+            sys_msg = "You qualify local businesses and pick the highest-value decision-maker email from real website text without guessing."
+
         prompt = (
             f"WEBSITE: {url}\nCANDIDATE EMAILS FOUND: {cands}\nPAGE TEXT:\n{snippet}\n\n"
-            "Analyze this company:\n"
-            "1. icp_fit_score (0-100): score <50 if this is a blog, directory, software article, franchise, or an SEO rank-and-rent doorway template with generic city+service titles and no real local team/brand identity.\n"
-            "2. best_email: pick the highest-value email from CANDIDATE EMAILS FOUND (prefer real owner/personal email over info@, never invent emails).\n"
-            "3. company_name: real short brand name (never a generic SEO title like 'Atlanta Plumber').\n"
-            "4. owner_name & owner_title: explicit founder/owner/president/CEO name ONLY if written on this page (do NOT invent).\n"
-            "5. pitch_angle: one concise 1-sentence factual service note strictly from PAGE TEXT (NEVER cite 'since 18xx/19xx' dates, unverified customer counts, or fake storms/floods).\n"
+            "Analyze this organization:\n"
+            f"{fit_rule}\n"
+            f"{email_rule}\n"
+            "3. company_name: real short brand/company name (never a generic SEO title).\n"
+            "4. owner_name & owner_title: explicit founder/owner/president/CEO/hiring lead name ONLY if written on this page (do NOT invent).\n"
+            "5. pitch_angle: one concise 1-sentence factual observation strictly from PAGE TEXT (NEVER invent dates, customer counts, or unverified claims).\n"
             'Return ONLY JSON: {"icp_fit_score": 80, "best_email": "", "company_name": "", "owner_name": "", "owner_title": "", "pitch_angle": ""}'
         )
-        res = await llm.generate_json(prompt, "You qualify local businesses and pick the highest-value decision-maker email from real website text without guessing.")
+        res = await llm.generate_json(prompt, sys_msg)
         if isinstance(res, dict):
             best_em = str(res.get("best_email") or "").strip().lower()
             if best_em and candidate_emails and best_em not in candidate_emails:
@@ -939,6 +972,8 @@ async def fetch_site_details(
     *,
     allow_career_roles: bool = False,
     allow_global_tlds: bool = False,
+    icp_description: str = "",
+    campaign_mode: str = "missed_call_restoration",
 ) -> Dict[str, Any]:
     """
     Crawls company site (homepage + focused contact/about/team subpages) to extract email, phone, and decision maker.
@@ -1076,7 +1111,12 @@ async def fetch_site_details(
         return details
 
     if not details.get("pitch_angle"):
-        details["pitch_angle"] = _extract_factual_site_signal(joined_all, domain=site_host, raw_html=" ".join(raw_html_chunks))
+        details["pitch_angle"] = _extract_factual_site_signal(
+            joined_all,
+            domain=site_host,
+            raw_html=" ".join(raw_html_chunks),
+            is_restoration=require_water_icp,
+        )
 
     # Run LLM Intelligence whenever candidates + meaningful text exist so directories/agencies get filtered reliably
     is_generic_email = (not details['email']) or details['email'].startswith(GENERIC_ROLE_PREFIXES)
@@ -1088,6 +1128,8 @@ async def fetch_site_details(
                     joined_all,
                     root_url,
                     candidate_emails=all_clean_candidates,
+                    icp_description=icp_description,
+                    campaign_mode=campaign_mode,
                 ),
                 timeout=6.0,
             )
@@ -1098,7 +1140,12 @@ async def fetch_site_details(
             details['email_on_site'] = False
             details['rejected_icp'] = True
             return details
-        if intel.get("best_email") and is_clean_lead_email(intel["best_email"], website_domain=site_host):
+        if intel.get("best_email") and is_clean_lead_email(
+            intel["best_email"],
+            website_domain=site_host,
+            allow_career_roles=allow_career_roles,
+            allow_global_tlds=allow_global_tlds,
+        ):
             details['email'] = intel["best_email"]
             details['email_on_site'] = True
             is_generic_email = details['email'].startswith(GENERIC_ROLE_PREFIXES)
@@ -1121,7 +1168,12 @@ async def fetch_site_details(
                     domain=site_host,
                     full_name=details['decision_maker'],
                 )
-                if nom.get("email") and is_clean_lead_email(nom["email"], website_domain=site_host):
+                if nom.get("email") and is_clean_lead_email(
+                    nom["email"],
+                    website_domain=site_host,
+                    allow_career_roles=allow_career_roles,
+                    allow_global_tlds=allow_global_tlds,
+                ):
                     details['email'] = nom["email"]
                     details['email_on_site'] = False
             except Exception:
@@ -1295,7 +1347,8 @@ class LeadReplenisher:
 
         existing_domains = self.get_existing_domains()
         existing_emails = self._get_existing_emails()
-        metro_idx = int(get_system_state("lead_replenish_metro_idx", "0"))
+        metro_state_key = f"lead_replenish_metro_idx_{campaign_id}"
+        metro_idx = int(get_system_state(metro_state_key, get_system_state("lead_replenish_metro_idx", "0") if is_water_damage else "0") or 0)
 
         added_leads = []
         metros_searched = []
@@ -1321,12 +1374,19 @@ class LeadReplenisher:
             single_city_mode = True
 
         seen_custom = {c[0].lower() for c in custom_metro_list}
-        combined_metros = custom_metro_list + [m for m in TARGET_METROS if m[0].lower() not in seen_custom]
+        if custom_metro_list and not is_water_damage:
+            combined_metros = custom_metro_list
+        else:
+            combined_metros = custom_metro_list + [m for m in TARGET_METROS if m[0].lower() not in seen_custom]
 
         attempts = 0
-        max_attempts_per_cycle = min(len(combined_metros), 24)
+        if single_city_mode:
+            max_attempts_per_cycle = max(6, min(16, (int(target_count) // 5) + 4))
+        else:
+            max_attempts_per_cycle = min(len(combined_metros) * 2 if not is_water_damage else len(combined_metros), max(24, (int(target_count) // 4) + 12))
         start_mono = time.monotonic()
-        metro_deadline = start_mono + 75.0
+        metro_budget_sec = min(240.0, max(75.0, float(target_count) * 1.5))
+        metro_deadline = start_mono + metro_budget_sec
         while len(added_leads) < target_count and attempts < max_attempts_per_cycle:
             if time.monotonic() >= metro_deadline:
                 print(f"[LeadReplenisher] Soft metro budget reached ({int(time.monotonic() - start_mono)}s); wrapping cleanly at metro_idx={metro_idx}.")
@@ -1350,17 +1410,48 @@ class LeadReplenisher:
                     attempts += 1
                     metros_searched.append(fl_m)
                     batch_metros.append((c_m, s_m, fl_m, p_m))
-                set_system_state("lead_replenish_metro_idx", str(metro_idx))
+                set_system_state(metro_state_key, str(metro_idx))
 
             def _build_queries(c_val: str, s_val: str, full_l: str, p_val: int) -> List[str]:
+                loc_clean = "" if full_l.lower() in ("remote", "global", "worldwide", "united states", "usa", "us") else full_l
                 if is_job_search:
-                    base_terms = camp_queries[:3] if camp_queries else [camp_icp]
-                    suffix = "careers founders team email" if (p_val % 2 == 0) else "engineering hiring contact"
-                    loc_bit = "" if full_l.lower() in ("remote", "global", "worldwide", "united states", "usa", "us") else full_l
-                    return [f"{term} {loc_bit} {suffix}".strip() for term in base_terms[:2]]
+                    base_terms = camp_queries[:6] if camp_queries else [camp_icp]
+                    suffixes = (
+                        "careers founders team email",
+                        "engineering hiring contact",
+                        "join our team engineering apply",
+                        "CTO founder email about",
+                        "software engineering internship contact",
+                        "jobs tech stack contact",
+                    )
+                    suffix = suffixes[p_val % len(suffixes)]
+                    t_a = base_terms[p_val % len(base_terms)]
+                    t_b = base_terms[(p_val + 1) % len(base_terms)]
+                    q_list = [f"{t_a} {loc_clean} {suffix}".strip()]
+                    if t_b != t_a:
+                        q_list.append(f"{t_b} {loc_clean} {suffixes[(p_val + 2) % len(suffixes)]}".strip())
+                    else:
+                        q_list.append(f"{t_a} {loc_clean} {suffixes[(p_val + 3) % len(suffixes)]}".strip())
+                    return q_list
                 if not is_water_damage:
-                    base_terms = camp_queries[:2] if camp_queries else [camp_icp]
-                    return [f"{term} {full_l} contact".strip() for term in base_terms]
+                    base_terms = camp_queries[:6] if camp_queries else [camp_icp]
+                    b2b_suffixes = (
+                        "contact us",
+                        "about us founder email",
+                        "pricing team contact",
+                        "leadership sales inquiry",
+                        "book a demo contact",
+                        "case studies team",
+                    )
+                    s_a = b2b_suffixes[p_val % len(b2b_suffixes)]
+                    t_a = base_terms[p_val % len(base_terms)]
+                    t_b = base_terms[(p_val + 1) % len(base_terms)]
+                    q_list = [f"{t_a} {loc_clean} {s_a}".strip()]
+                    if t_b != t_a:
+                        q_list.append(f"{t_b} {loc_clean} {b2b_suffixes[(p_val + 2) % len(b2b_suffixes)]}".strip())
+                    else:
+                        q_list.append(f"{t_a} {loc_clean} {b2b_suffixes[(p_val + 3) % len(b2b_suffixes)]}".strip())
+                    return q_list
                 qsets = [
                     [
                         f'water damage restoration company {c_val} {s_val} contact',
@@ -1444,7 +1535,7 @@ class LeadReplenisher:
                     maps_q = f"{clean_q} {c_val} {s_val}".strip()
                 maps_queries.append({"query": maps_q, "city": c_val, "state": s_val, "full_loc": fl_val})
 
-            search_sem = asyncio.Semaphore(2)
+            search_sem = asyncio.Semaphore(min(5, max(2, int(target_count) // 20)))
 
             async def _throttled_search(q_str: str):
                 async with search_sem:
@@ -1459,7 +1550,14 @@ class LeadReplenisher:
             if use_maps:
                 search_batches, maps_candidates = await asyncio.gather(
                     asyncio.gather(*[_throttled_search(q) for _, _, _, q in search_entries], return_exceptions=True),
-                    search_google_maps_contractors(maps_queries, existing_domains=existing_domains, max_total=20, timeout_sec=28.0),
+                    search_google_maps_contractors(
+                        maps_queries,
+                        existing_domains=existing_domains,
+                        max_total=min(60, max(20, int(target_count))),
+                        timeout_sec=28.0,
+                        allow_global_tlds=allow_global,
+                        require_water_icp=is_water_damage,
+                    ),
                     return_exceptions=True,
                 )
             else:
@@ -1529,14 +1627,15 @@ class LeadReplenisher:
                     candidate_sites.append((href, domain, clean_name, city, state, full_loc, snippet_emails[0] if snippet_emails else ""))
 
             # 3. Free BBB API fallback ONLY for local trade / US contractor campaigns
-            if (is_water_damage or (not is_job_search and camp_loc.lower() not in ("remote", "global", "worldwide"))) and len(candidate_sites) < 10 and batch_metros and time.monotonic() < start_mono + 65.0:
-                bbb_niche = "water damage restoration" if is_water_damage else ((camp_queries[0] if camp_queries else camp_icp) or "contractor")[:40]
+            if (not allow_global) and (is_water_damage or (not is_job_search and camp_loc.lower() not in ("remote", "global", "worldwide"))) and len(candidate_sites) < 10 and batch_metros and time.monotonic() < start_mono + (metro_budget_sec * 0.85):
+                bbb_niche = "water damage restoration" if is_water_damage else ((camp_queries[0] if camp_queries else camp_icp) or "business")[:40]
                 bc, bs, bfl, _ = batch_metros[0]
                 bbb_hits = await search_bbb_contractors(
                     bbb_niche, bc, bs,
                     existing_domains=existing_domains | seen_batch_domains,
                     limit=8,
                     timeout_sec=14.0,
+                    require_trade_match=is_water_damage,
                 )
                 for bh in bbb_hits:
                     dom = (bh.get("domain") or "").strip().lower()
@@ -1548,8 +1647,8 @@ class LeadReplenisher:
                     candidate_meta[dom] = {"phone": bh.get("phone") or "", "source": "bbb_verified"}
                     candidate_sites.append((href, dom, clean_name, bh.get("city") or bc, bh.get("state") or bs, bh.get("location") or bfl, ""))
 
-            # Crawl candidate websites concurrently with per-site timeouts so 1 slow host never discards the batch
-            crawl_sem = asyncio.Semaphore(8)
+            # Crawl candidate websites concurrently with per-site timeouts scaled to target volume
+            crawl_sem = asyncio.Semaphore(min(20, max(8, int(target_count) // 3)))
 
             async def _crawl_one(item):
                 href, domain, clean_name, c_m, s_m, fl_m, snip_em = item
@@ -1561,6 +1660,8 @@ class LeadReplenisher:
                                 require_water_icp=is_water_damage,
                                 allow_career_roles=allow_career,
                                 allow_global_tlds=allow_global,
+                                icp_description=camp_icp,
+                                campaign_mode=profile["mode"],
                             ),
                             timeout=11.0,
                         )
@@ -1590,7 +1691,7 @@ class LeadReplenisher:
                 llm_co = (site_info.get('company_name') or "").strip()
                 if llm_co and 3 <= len(llm_co) <= 38 and not _is_generic_brand(llm_co):
                     clean_name = llm_co
-                if _is_generic_brand(clean_name) or (not is_job_search and any(fr in clean_name.lower() for fr in FRANCHISE_SKIP_TERMS)):
+                if _is_generic_brand(clean_name) or (is_water_damage and any(fr in clean_name.lower() for fr in FRANCHISE_SKIP_TERMS)):
                     continue
                 pre_serp.append((href, domain, clean_name, city, state, full_loc, site_info, email, email_domain))
 
@@ -1613,7 +1714,7 @@ class LeadReplenisher:
                     continue
                 meta = candidate_meta.get(domain, {})
                 phone = site_info.get('phone') or meta.get('phone') or ""
-                dm = site_info.get('decision_maker') or "Owner"
+                dm = site_info.get('decision_maker') or ("Hiring Team" if is_job_search else "Owner")
                 pitch_angle = site_info.get('pitch_angle') or ""
                 if (
                     not h_ver.get("mx_valid")
@@ -1656,7 +1757,7 @@ class LeadReplenisher:
                     angle_cursor = int(get_system_state("touch1_angle_cursor", "0") or 0)
                 except Exception:
                     angle_cursor = 0
-                t1_sem = asyncio.Semaphore(4)
+                t1_sem = asyncio.Semaphore(min(10, max(4, int(target_count) // 6)))
 
                 async def _draft_one(item, idx_val: int):
                     lead_data, c_nm, c_city, c_dm, c_pa = item
@@ -1715,27 +1816,27 @@ class LeadReplenisher:
             else:
                 hunt_loc = ""
 
-            rem_needed = max(4, min(8, target_count - len(added_leads)))
+            rem_needed = max(6, min(60, target_count - len(added_leads)))
             hunter_coros = []
             try:
                 from scrapers.buying_signal_hunter import hunt_buying_signal_leads
-                hunter_coros.append(hunt_buying_signal_leads(hunt_niche, hunt_loc, limit=rem_needed))
+                hunter_coros.append(hunt_buying_signal_leads(hunt_niche, hunt_loc, limit=rem_needed, mode=profile["mode"]))
             except Exception as e:
                 print(f"[LeadReplenisher] BuyingSignalHunter notice: {e}")
 
             if "hiring_intent" in discovery_channels:
                 try:
                     from scrapers.intent_hunter import hunt_hiring_intent_leads
-                    role_kw = re.sub(r"\([^)]*\)", "", hiring_signal or hunt_niche).strip()[:40] or "restoration"
-                    hunter_coros.append(hunt_hiring_intent_leads(role_kw, hunt_loc, limit=max(4, rem_needed)))
+                    role_kw = re.sub(r"\([^)]*\)", "", hiring_signal or hunt_niche).strip()[:40] or ("software engineer" if is_job_search else "operations")
+                    hunter_coros.append(hunt_hiring_intent_leads(role_kw, hunt_loc, limit=max(6, rem_needed), mode=profile["mode"]))
                 except Exception as e:
                     print(f"[LeadReplenisher] IntentHunter notice: {e}")
 
             if "social_bio" in discovery_channels:
                 try:
                     from scrapers.social_bio_hunter import hunt_social_bio_leads
-                    bio_kw = (camp_queries[0] if camp_queries else hunt_niche) or "restoration"
-                    hunter_coros.append(hunt_social_bio_leads(bio_kw, hunt_loc, limit=max(4, rem_needed)))
+                    bio_kw = (camp_queries[0] if camp_queries else hunt_niche) or ("founder" if is_job_search else "business")
+                    hunter_coros.append(hunt_social_bio_leads(bio_kw, hunt_loc, limit=max(6, rem_needed), mode=profile["mode"]))
                 except Exception as e:
                     print(f"[LeadReplenisher] SocialBioHunter notice: {e}")
 
@@ -1775,8 +1876,8 @@ class LeadReplenisher:
                 if site_url.startswith("http"):
                     need_crawl.append((cand, dom, site_url))
 
-            if need_crawl and time.monotonic() < start_mono + 100.0:
-                extra_sem = asyncio.Semaphore(6)
+            if need_crawl and time.monotonic() < start_mono + min(270.0, max(100.0, float(target_count) * 1.75)):
+                extra_sem = asyncio.Semaphore(min(18, max(6, int(target_count) // 3)))
                 async def _crawl_extra(entry):
                     cand, dom, site_url = entry
                     async with extra_sem:
@@ -1787,6 +1888,8 @@ class LeadReplenisher:
                                     require_water_icp=is_water_damage,
                                     allow_career_roles=allow_career,
                                     allow_global_tlds=allow_global,
+                                    icp_description=camp_icp,
+                                    campaign_mode=profile["mode"],
                                 ),
                                 timeout=11.0,
                             )

@@ -1068,6 +1068,179 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             self.assertEqual(r_stat.status_code, 200)
             self.assertEqual(r_stat.json()["status"], "paused")
 
+    def test_dehardcoded_sender_feedback_dealroom_and_scrapers(self):
+        """Ensure custom sender_name, SecondBrainOS isolation, DealRoom, PainPointEngine, ProspectActions, and IntentHunter work cleanly for any niche."""
+        from core.sales_qa_gate import sales_qa_gate
+        from core.clean_copywriter import sanitize_body
+        from core.feedback_loop import second_brain
+        from core.ae_deal_room import ae_deal_room
+        from core.prospect_actions import prospect_actions
+        from auditor.pain_point_engine import audit_lead_pain_points
+        from scrapers.intent_hunter import hunt_hiring_intent_leads
+        from database import save_campaign, save_lead, get_connection
+
+        # 1. Custom sender_name in QA gate and clean_copywriter never forces "- Ansh"
+        body_clean = sanitize_body("Hi team,\n\nWe streamline CRO audits for Shopify stores.\n\nWorth a quick chat?", sender_name="Priya")
+        self.assertIn("- Priya", body_clean.replace("Thanks,\nPriya", "- Priya").replace("Best,\nPriya", "- Priya"))
+        self.assertNotIn("ansh", body_clean.lower())
+        qa_s, qa_b, qa_r = asyncio.run(sales_qa_gate.ensure_send_ready(
+            "cro audit note",
+            "Hi team,\n\nWould sharing a brief teardown of your Shopify mobile checkout fit your roadmap?\n\n- Priya",
+            step=1,
+            company_name="Acme DTC",
+            sender_name="Priya",
+            mode="general_b2b",
+            offer="CRO Audits",
+            icp="Shopify Brands",
+        ))
+        self.assertTrue(qa_r["passed"], qa_r)
+        self.assertIn("Priya", qa_b)
+        self.assertNotIn("Ansh", qa_b)
+
+        # 2. SecondBrainOS mode isolation blocks restoration memory from leaking into general_b2b / job_search
+        conn = get_connection()
+        try:
+            for col_sql in (
+                "ALTER TABLE second_brain_memory ADD COLUMN campaign_id INTEGER",
+                "ALTER TABLE second_brain_memory ADD COLUMN campaign_mode TEXT DEFAULT 'missed_call_restoration'",
+            ):
+                try:
+                    conn.execute(col_sql)
+                except Exception:
+                    pass
+            conn.execute(
+                "INSERT INTO second_brain_memory (category, content, campaign_mode) VALUES ('winning_hook', 'Ask about homeowner water damage photos on voicemail', 'missed_call_restoration')"
+            )
+            conn.execute(
+                "INSERT INTO second_brain_memory (category, content, campaign_mode) VALUES ('winning_hook', 'Ask founders about Python agent latency bottlenecks', 'general_b2b')"
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        b2b_heur = second_brain.get_second_brain_heuristics(mode="general_b2b")
+        self.assertIn("Python agent latency", b2b_heur)
+        self.assertNotIn("water damage", b2b_heur.lower())
+
+        # 3. PainPointEngine, DealRoom, and ProspectActions avoid restoration bleed on non-restoration leads
+        with patch("auditor.pain_point_engine.llm.generate_json", return_value={}):
+            aud = asyncio.run(audit_lead_pain_points("Acme SaaS", "https://acmesaas.io", {"load_seconds": 1.2, "markdown": ""}, offer="SOC2 Compliance Automation", icp="B2B SaaS"))
+        self.assertNotIn("missed-call", " ".join(aud["identified_pain_points"]).lower())
+
+        b2b_cid = save_campaign("SaaS Outreach", "SOC2 Compliance Automation", "Series A B2B SaaS", "United States", '{"campaign_mode":"general_b2b","sender_name":"Priya"}')
+        b2b_lid = save_lead(b2b_cid, {"company_name": "Acme SaaS", "email": "ceo@acmesaas.io", "location": "Austin, TX", "website": "https://acmesaas.io"})
+        ae_deal_room.ensure_pre_call_deal_brief(
+            {"id": b2b_lid, "campaign_id": b2b_cid, "company_name": "Acme SaaS", "location": "Austin, TX", "website": "https://acmesaas.io"},
+            "MEETING_READY",
+            "Happy to chat Thursday at 2pm",
+        )
+        conn = get_connection()
+        d_row = dict(conn.execute("SELECT * FROM dossiers WHERE lead_id = ?", (b2b_lid,)).fetchone())
+        conn.close()
+        self.assertNotIn("homeowner", d_row["conversation_openers"].lower())
+        self.assertNotIn("$497", d_row["pricing_recommendation"])
+
+        mock_res = prospect_actions.build_custom_intake_mockup({"id": b2b_lid, "campaign_id": b2b_cid, "company_name": "Acme SaaS", "location": "Austin, TX"})
+        self.assertTrue(mock_res["success"])
+        from pathlib import Path
+        html_preview = Path(mock_res["attachment"]["path"]).read_text(encoding="utf-8")
+        self.assertIn("SOC2 Compliance Automation", html_preview)
+        self.assertNotIn("Burst Pipe", html_preview)
+
+        # 4. IntentHunter runs cleanly without NameError and returns direct company sites
+        fake_serp = [{"href": "https://acmeai.dev/careers", "title": "Acme AI - Founding Engineer", "body": "We are hiring a Python engineer"}]
+        with patch("scrapers.intent_hunter.ddg_search_clean", return_value=fake_serp):
+            h_leads = asyncio.run(hunt_hiring_intent_leads("Python Engineer", "San Francisco, CA", limit=4, mode="job_search"))
+        self.assertTrue(any(h["website"] == "https://acmeai.dev" for h in h_leads))
+
+    def test_multi_campaign_touch1_pool_isolation_and_linear_scaling(self):
+        """Verify Touch 1 continues past exhausted/cooled pools to dispatch other campaigns, OOO respects max_cold_touches, and replenisher buffer scales with fleet size."""
+        from database import add_email_account, save_campaign, save_lead, save_outreach, get_connection
+        from core.account_pool import account_pool
+        from core.sequence_manager import sequence_manager
+        from core.reactivation_agent import reactivation_agent
+        from core.auto_scheduler import auto_scheduler
+
+        acc_career = add_email_account("me@gmail.com", "me@gmail.com", "pw", "smtp.gmail.com", 587, "Priya", is_warmup=0, daily_limit=30, account_tag="career")
+        acc_b2b = add_email_account("outreach1@acmeops.com", "outreach1@acmeops.com", "pw", "smtp.gmail.com", 587, "Sam", is_warmup=0, daily_limit=35, account_tag="general")
+
+        # Mark career account as exhausted (30 sent today), while general account is aged past soak and idle (0 sent today)
+        c_job = save_campaign("Jobs Campaign", "Python & AI Systems Portfolio", "AI Startups", "San Francisco, CA", '{"campaign_mode":"job_search","account_tag":"career","strict_inbox_isolation":true,"sender_name":"Priya"}')
+        c_b2b = save_campaign("Agency Campaign", "AI Workflow Automation", "B2B Agencies", "Austin, TX", '{"campaign_mode":"general_b2b","account_tag":"general","sender_name":"Sam"}')
+
+        l_job = save_lead(c_job, {"company_name": "StarAI", "email": "founders@starai.dev", "location": "San Francisco, CA", "lead_score": 99.0})
+        save_outreach(l_job, "email", "starai eng note", "Hi team,\n\nBuilt multi-agent Python tools.\n\nOpen to a chat?\n\n- Priya", step=1)
+        l_b2b = save_lead(c_b2b, {"company_name": "NorthGrowth Co", "email": "alex@northgrowth.io", "location": "Austin, TX", "lead_score": 80.0})
+        save_outreach(l_b2b, "email", "northgrowth workflow", "Hi Alex,\n\nWe help B2B agencies automate ops.\n\nWorth a quick example?\n\n- Sam", step=1)
+
+        # Age accounts past 12h soak and exhaust career account Quota today (30 sends) via synthetic sent rows
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-2 days') WHERE id IN (?, ?)", (acc_career, acc_b2b))
+        for _ in range(30):
+            conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', CURRENT_TIMESTAMP)", (l_job, acc_career))
+        conn.commit()
+        conn.close()
+        account_pool.invalidate_cache()
+
+        # General pool must still report remaining wait=0 / capacity=35
+        self.assertEqual(account_pool.get_min_wait_for_available_account(account_tag="general"), 0.0)
+        self.assertIsNone(account_pool.get_min_wait_for_available_account(account_tag="career", allow_shared_fallback=False))
+
+        sent_calls = []
+        async def _fake_send(to_email, subject, body, preferred_account_id=None, **kwargs):
+            sent_calls.append((to_email, preferred_account_id, kwargs.get("account_tag")))
+            return {"success": True, "account_id": preferred_account_id, "message_id": f"<m_{to_email}>"}
+
+        async def _fake_poll(*a, **k):
+            return {"new_replies_found": 0}
+
+        # Mock business hours open & send_plain_email cleanly
+        with patch("core.sequence_manager.evaluate_prospect_send_timing", return_value={"tier": 3, "in_window": True, "reason": "peak"}), \
+             patch("core.sequence_manager.should_hold_for_audience_peak", return_value=(False, "peak")), \
+             patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_send), \
+             patch("core.safe_mailer.safe_mailer.wait_human_delay", return_value=None), \
+             patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_fake_poll):
+            res = asyncio.run(sequence_manager.run_daily_outreach_cycle())
+
+        # StarAI (career exhausted) MUST NOT block NorthGrowth Co (general active)!
+        self.assertEqual(res["new_leads_contacted"], 1)
+        self.assertEqual(len(sent_calls), 1)
+        self.assertEqual(sent_calls[0][0], "alex@northgrowth.io")
+        self.assertEqual(sent_calls[0][1], acc_b2b)
+
+        # Verify Phase 3 OOO reactivation respects max_cold_touches=3 for job_search
+        l_ooo = save_lead(c_job, {"company_name": "DoneAI", "email": "hr@doneai.dev"})
+        conn = get_connection()
+        conn.execute("UPDATE leads SET status = 'out_of_office' WHERE id = ?", (l_ooo,))
+        conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 3, 'sent', datetime('now', '-10 days'))", (l_ooo, acc_career))
+        conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 're', 'ooo', 99, 'replied', datetime('now', '-8 days'))", (l_ooo, acc_career))
+        conn.commit()
+        conn.close()
+        with patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_fake_poll):
+            asyncio.run(reactivation_agent.sweep_and_reactivate_leads())
+        conn = get_connection()
+        ooo_st = conn.execute("SELECT status FROM leads WHERE id = ?", (l_ooo,)).fetchone()["status"]
+        conn.close()
+        self.assertEqual(ooo_st, "out_of_office")  # 3 cold touches already completed for job_search
+
+        # Verify AutoScheduler replenishment target scales linearly beyond old 500 cap for big inbox fleets
+        conn = get_connection()
+        for idx in range(25):
+            conn.execute(
+                "INSERT INTO email_accounts (email, smtp_user, smtp_password, smtp_host, smtp_port, display_name, is_warmup_enabled, daily_limit, status, account_tag, created_at) VALUES (?, ?, 'pw', 'smtp.gmail.com', 587, 'S', 0, 35, 'active', 'general', datetime('now', '-2 days'))",
+                (f"scale{idx}@dom{idx}.com", f"scale{idx}@dom{idx}.com"),
+            )
+        conn.commit()
+        conn.close()
+        account_pool.invalidate_cache()
+        captured_buffers = []
+        async def _fake_ensure(campaign_id=7, min_buffer=20, batch_size=20):
+            captured_buffers.append((campaign_id, min_buffer, batch_size))
+            return {"added": 0}
+        with patch("core.lead_replenisher.lead_replenisher.ensure_lead_buffer", side_effect=_fake_ensure):
+            auto_scheduler._hours_since_state = lambda *a, **k: True
+            asyncio.run(auto_scheduler._run_replenish_if_due("2026-12-13T18:00:00"))
+        self.assertTrue(any(mb > 500 for _cid, mb, _bs in captured_buffers), captured_buffers)
+
 
 if __name__ == "__main__":
     unittest.main()

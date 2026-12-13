@@ -155,7 +155,7 @@ class SecondBrainOS:
         """, camp_params)
         action_performance = [dict(r) for r in cursor.fetchall()]
 
-        # 4. Fetch active campaign details
+        # 4. Fetch active campaign details and resolve profile mode
         camp_info = {}
         if campaign_id:
             cursor.execute("SELECT * FROM campaigns WHERE id = ?", (campaign_id,))
@@ -163,14 +163,94 @@ class SecondBrainOS:
             if c_row:
                 camp_info = dict(c_row)
 
+        from core.campaign_profile import resolve_campaign_profile
+        profile = resolve_campaign_profile(campaign=camp_info, campaign_id=campaign_id)
+        eff_mode = profile["mode"]
+        eff_offer = profile["offer"]
+        eff_icp = profile["icp"]
+
+        # Ensure per-campaign & per-mode isolation columns exist on second_brain_memory
+        for col_sql in (
+            "ALTER TABLE second_brain_memory ADD COLUMN campaign_id INTEGER",
+            "ALTER TABLE second_brain_memory ADD COLUMN campaign_mode TEXT DEFAULT 'missed_call_restoration'",
+        ):
+            try:
+                cursor.execute(col_sql)
+            except Exception:
+                pass
+
+        if profile["is_job_search"]:
+            mode_guidance = (
+                f"- Campaign Type: Engineering Job / Internship Outreach (Candidate: {profile['sender_name']}). "
+                f"Background/Focus: {eff_offer}. Target: {eff_icp}.\n"
+                "- Cold emails must sound like a credible developer/builder reaching out directly—zero agency pricing, zero missed-call pitches, zero pushy CTAs.\n"
+                "- Once a hiring manager/founder replies, share concrete project/GitHub proof cleanly if relevant and keep tone concise and respectful."
+            )
+            fallback_insights = {
+                "winning_hooks": [
+                    "Connect a concrete system or project you built directly to the team's product or engineering stack",
+                    "Keep follow-ups concise and low-ego, offering a quick repo or live walkthrough link only if helpful",
+                ],
+                "pruned_patterns": [
+                    "Never use B2B agency sales phrasing, pricing anchors, or pushy meeting demands in candidate outreach",
+                    "Stop opening with generic flattery instead of specific product or technical relevance",
+                ],
+                "top_objection_handled": {
+                    "objection": "We are not actively hiring for that exact role right now",
+                    "rebuttal": "Totally understand—appreciate the reply. Happy to stay connected or jump on a small project/trial task whenever bandwidth opens up.",
+                },
+                "copy_directives": "Keep candidate notes brief, specific to the company's engineering focus, and grounded in concrete shipped work.",
+            }
+        elif profile["is_general_b2b"]:
+            mode_guidance = (
+                f"- Campaign Type: Custom B2B Outreach | Offer: {eff_offer} | ICP: {eff_icp}.\n"
+                "- NEVER mention missed-call SMS, homeowners, water damage, damage photos, or $497+$99/mo unless explicitly part of the campaign offer above.\n"
+                "- Once a prospect replies, answer clearly in plain text around the campaign's actual offer and move low-friction toward a short intro call."
+            )
+            fallback_insights = {
+                "winning_hooks": [
+                    "Ask a sharp, specific operational question tied directly to the prospect's ICP bottleneck without pitching calls upfront",
+                    "Rotate plain-spoken angles across touches instead of repeating Touch 1 wording",
+                ],
+                "pruned_patterns": [
+                    "Do not stuff calendar links or pushy meeting demands into cold emails before a prospect replies",
+                    "Stop sending generic buzzword claims without a concrete, relatable operational hook",
+                ],
+                "top_objection_handled": {
+                    "objection": "We already handle this in-house right now",
+                    "rebuttal": "Makes complete sense—we mostly help teams take repetitive manual load off their current workflow without replacing what already works.",
+                },
+                "copy_directives": "Keep copy concise, anchored strictly to the campaign offer and ICP vocabulary, and end Touch 1 with one easy question.",
+            }
+        else:
+            mode_guidance = (
+                f"- Campaign Type: 24/7 Missed-Call & Emergency Intake | Offer: {eff_offer} | ICP: {eff_icp}.\n"
+                "- Once a prospect replies/engages, answer clearly in plain text (never quote pricing on the first ask; only share flexible baseline pricing if they insist a second time) and proactively use created resources (walkthrough video, custom branded intake mockup, live website intake check, or partner brief) ONLY when it removes friction and moves them toward a 15-min meeting."
+            )
+            fallback_insights = {
+                "winning_hooks": [
+                    "Ask a concrete operational question about after-hours overflow routing without pitching calls",
+                    "Keep follow-ups short and varied—highlight caller drop-off during job-site hours rather than repeating Touch 1",
+                ],
+                "pruned_patterns": [
+                    "Do not stuff Calendly links or call requests into cold follow-ups before a prospect replies",
+                    "Stop repeating identical 'Saw your crew handles...' wording across every batch if reply rate is flat",
+                ],
+                "top_objection_handled": {
+                    "objection": "We already use an answering service or forward to an on-call phone",
+                    "rebuttal": "Answering services often leave stressed homeowners on hold; immediate SMS capture grabs their address and damage details right away so your on-call tech calls back with full context.",
+                },
+                "copy_directives": "Rotate fresh operational hooks across new leads, vary subject styles instead of identical prefixes, and never ask for a call on unread cold sequences.",
+            }
+
         prompt = f"""
-You are the adaptive Second Brain OS for an autonomous B2B outbound engine.
+You are the adaptive Second Brain OS for an autonomous outbound engine.
 NOTHING in copy or positioning is fixed—only double down on angles, subject styles, and closing resources that earn real replies and bookings, and prune anything ignored or pushy.
 
 CRITICAL OUTBOUND PHILOSOPHY:
-- Cold emails (Touch 1-5 BEFORE a prospect replies) must NEVER push calendar links, attach files, claim unverified results, or clone the same repetitive survey sentence across inboxes. Their job is rotating fresh, specific, plain-spoken founder hooks that give a busy owner an effortless, zero-pressure reason to reply.
-- Once a prospect replies/engages, answer clearly in plain text (never quote pricing on the first ask; only share flexible $497+$99/mo if they insist a second time) and proactively use created resources (25s demo video, custom branded intake mockup, live website intake check, or partner brief) ONLY when it removes friction and moves them toward a 15-min meeting.
-- Never invent unverified statistics, benchmarks, fake street names (e.g. 'Riverside St.', 'Maple St.'), fake social media posts ('saw your post'), or numerical claims (do NOT fabricate "2-3 leads/week", percentages, or dollar estimates) in winning_hooks, rebuttals, or copy_directives.
+- Cold emails (Touch 1-5 BEFORE a prospect replies) must NEVER push calendar links, attach files, claim unverified results, or clone the same repetitive survey sentence across inboxes. Their job is rotating fresh, specific, plain-spoken hooks that give a busy recipient an effortless, zero-pressure reason to reply.
+{mode_guidance}
+- Never invent unverified statistics, benchmarks, fake street names (e.g. 'Riverside St.', 'Maple St.'), fake social media posts ('saw your post'), or numerical claims (do NOT fabricate percentages, lead counts, or dollar estimates) in winning_hooks, rebuttals, or copy_directives.
 - Never save meta-bans on harmless preview/example questions ("two-line look", "quick preview", "custom example") that contradict Touch 1/2 CTAs.
 
 TELEMETRY & EMPIRICAL PERFORMANCE:
@@ -180,13 +260,13 @@ TELEMETRY & EMPIRICAL PERFORMANCE:
 - WINNING SENT EMAILS (Got Real Replies): {json.dumps(winning_samples[:5])}
 - ACTUAL PROSPECT REPLY QUOTES: {json.dumps(real_reply_quotes[:5])}
 - IGNORED / NO-REPLY / UNSUBSCRIBED EMAILS: {json.dumps(ignored_samples[:5])}
-- Focus: {camp_info.get('icp_description', 'Independent US Water Damage Restoration Contractors')}
+- Focus: {eff_icp} (Offer: {eff_offer})
 
 TASK (SELF-IMPROVEMENT SYNTHESIS):
 1. Identify 2 "winning_hooks": specific angles, subjects, or peer questions empirically earning replies (or if 0 replies yet, craft 2 distinct exploratory hypotheses testing new operational angles instead of repeating ignored wording). Zero fabricated stats.
 2. Identify 2 "pruned_patterns": specific phrasing, hype, repetitive wording, or call-pushing habits from IGNORED samples to stop using immediately.
-3. Synthesize "top_objection_handled": real prospect hesitation or likely friction + a calm, non-pushy plain-text peer response (zero invented stats, zero uninvited calendar links, never mention video unless answering a request).
-4. Formulate "copy_directives": concrete instruction changing how the next batch of cold Touch 1 and Touch 2-5 follow-ups should be written (zero cold video offers, zero cold calendar links, zero fabricated stats).
+3. Synthesize "top_objection_handled": real prospect hesitation or likely friction + a calm, non-pushy plain-text response aligned strictly with the campaign offer above (zero invented stats, zero uninvited calendar links).
+4. Formulate "copy_directives": concrete instruction changing how the next batch of cold Touch 1 and Touch 2-5 follow-ups should be written (zero cold calendar links, zero fabricated stats).
 
 Return a valid JSON object with EXACT keys:
 - "winning_hooks": list of 2 strings
@@ -195,64 +275,50 @@ Return a valid JSON object with EXACT keys:
 - "copy_directives": string
 """
 
-        system_prompt = "You are an empirical B2B outbound optimizer. Keep only what earns human replies, prune what gets ignored, never fabricate statistics or mention video, and never recommend pushy sales tactics. Return valid JSON."
+        system_prompt = "You are an empirical outbound optimizer. Keep only what earns human replies, prune what gets ignored, never fabricate statistics, and stay 100% faithful to the campaign offer and ICP. Return valid JSON."
 
         try:
             learning_insights = await llm.generate_json(prompt, system_prompt)
             if not isinstance(learning_insights, dict) or "winning_hooks" not in learning_insights:
                 raise ValueError("Sparse learning response")
         except Exception:
-            learning_insights = {
-                "winning_hooks": [
-                    "Ask a concrete operational question about after-hours overflow routing without pitching calls",
-                    "Keep follow-ups short and varied—highlight caller drop-off during job-site hours rather than repeating Touch 1"
-                ],
-                "pruned_patterns": [
-                    "Do not stuff Calendly links or call requests into cold follow-ups before a prospect replies",
-                    "Stop repeating identical 'Saw your crew handles...' wording across every batch if reply rate is flat"
-                ],
-                "top_objection_handled": {
-                    "objection": "We already use an answering service or forward to an on-call phone",
-                    "rebuttal": "Answering services often leave stressed homeowners on hold; immediate SMS capture grabs their address and damage details right away so your on-call tech calls back with full context."
-                },
-                "copy_directives": "Rotate fresh operational hooks across new leads, vary subject styles instead of identical prefixes, and never ask for a call on unread cold sequences."
-            }
+            learning_insights = fallback_insights
 
-        # 5. Save evolving patterns into second_brain_memory table using unified BANNED_MEMORY_TOKENS filter
+        # 5. Save evolving patterns into second_brain_memory scoped by campaign_mode + campaign_id
         for hook in learning_insights.get("winning_hooks", []):
             if self._is_clean_memory(hook):
                 cursor.execute("""
-                INSERT INTO second_brain_memory (category, content, performance_score)
-                VALUES ('winning_hook', ?, 1.5)
-                """, (hook,))
+                INSERT INTO second_brain_memory (category, content, performance_score, campaign_id, campaign_mode)
+                VALUES ('winning_hook', ?, 1.5, ?, ?)
+                """, (hook, campaign_id, eff_mode))
 
         for dead in learning_insights.get("pruned_patterns", []):
             if self._is_clean_memory(dead):
                 cursor.execute("""
-                INSERT INTO second_brain_memory (category, content, performance_score)
-                VALUES ('pruned_pattern', ?, 0.0)
-                """, (dead,))
+                INSERT INTO second_brain_memory (category, content, performance_score, campaign_id, campaign_mode)
+                VALUES ('pruned_pattern', ?, 0.0, ?, ?)
+                """, (dead, campaign_id, eff_mode))
 
         directives = learning_insights.get("copy_directives", "")
         if directives and self._is_clean_memory(str(directives)):
             cursor.execute("""
-            INSERT INTO second_brain_memory (category, content, performance_score)
-            VALUES ('core_directive', ?, 1.2)
-            """, (str(directives),))
+            INSERT INTO second_brain_memory (category, content, performance_score, campaign_id, campaign_mode)
+            VALUES ('core_directive', ?, 1.2, ?, ?)
+            """, (str(directives), campaign_id, eff_mode))
 
         obj = learning_insights.get("top_objection_handled", {})
         if obj and isinstance(obj, dict) and self._is_clean_memory(obj.get("rebuttal", "")):
             cursor.execute("""
-            INSERT INTO second_brain_memory (category, content, sample_quote)
-            VALUES ('objection_handled', ?, ?)
-            """, (obj.get("rebuttal", ""), obj.get("objection", "")))
+            INSERT INTO second_brain_memory (category, content, sample_quote, campaign_id, campaign_mode)
+            VALUES ('objection_handled', ?, ?, ?, ?)
+            """, (obj.get("rebuttal", ""), obj.get("objection", ""), campaign_id, eff_mode))
 
-        # 5. Save summary into feedback_insights
+        # Save summary into feedback_insights (preserve actual campaign_id instead of hardcoding 7)
         cursor.execute("""
         INSERT INTO feedback_insights (campaign_id, total_leads, contacted_count, replies_count, won_count, winning_patterns, learnings_summary)
         VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
-            campaign_id or 7,
+            campaign_id,
             metrics["total_sent"],
             metrics["total_sent"],
             metrics["total_replies"],
@@ -298,54 +364,82 @@ Return a valid JSON object with EXACT keys:
         low = (txt or "").lower()
         return bool(low.strip()) and not any(tok in low for tok in cls.BANNED_MEMORY_TOKENS)
 
-    def get_second_brain_heuristics(self, for_replies: bool = False) -> str:
-        """Returns active clean winning rules, pruned anti-patterns, directives, and objection handlers."""
+    def get_second_brain_heuristics(
+        self,
+        for_replies: bool = False,
+        campaign_id: Optional[int] = None,
+        mode: Optional[str] = None,
+    ) -> str:
+        """Returns active clean winning rules, pruned anti-patterns, directives, and objection handlers scoped cleanly to campaign/mode."""
         conn = get_connection()
         cursor = conn.cursor()
+        cols = {r[1] for r in cursor.execute("PRAGMA table_info(second_brain_memory)").fetchall()}
+        has_scope = "campaign_mode" in cols and "campaign_id" in cols
+
+        scope_sql = ""
+        scope_params: List[Any] = []
+        if has_scope and (campaign_id is not None or mode):
+            eff_mode = mode or "missed_call_restoration"
+            if campaign_id is not None:
+                scope_sql = "AND (campaign_id = ? OR (campaign_id IS NULL AND COALESCE(campaign_mode, 'missed_call_restoration') = ?))"
+                scope_params = [campaign_id, eff_mode]
+            else:
+                scope_sql = "AND COALESCE(campaign_mode, 'missed_call_restoration') = ?"
+                scope_params = [eff_mode]
+
+        def _is_valid_for_mode(txt: str) -> bool:
+            if not self._is_clean_memory(txt):
+                return False
+            if mode and mode != "missed_call_restoration":
+                low = (txt or "").lower()
+                if any(k in low for k in ("water damage", "homeowner", "damage photo", "restoration crew", "$497", "$99")):
+                    return False
+            return True
+
         if for_replies:
-            cursor.execute("""
+            cursor.execute(f"""
             SELECT sample_quote, content FROM second_brain_memory
-            WHERE category = 'objection_handled'
+            WHERE category = 'objection_handled' {scope_sql}
             ORDER BY id DESC LIMIT 5
-            """)
+            """, scope_params)
             objs = [
                 f"Objection '{r['sample_quote']}': counter with '{r['content']}'"
                 for r in cursor.fetchall()
-                if r["sample_quote"] and self._is_clean_memory(r["content"])
+                if r["sample_quote"] and _is_valid_for_mode(r["content"])
             ][:3]
             conn.close()
             return ("VALIDATED OBJECTION COUNTERS: " + " | ".join(objs)) if objs else ""
-        cursor.execute("""
+        cursor.execute(f"""
         SELECT content FROM second_brain_memory
-        WHERE category = 'winning_hook'
+        WHERE category = 'winning_hook' {scope_sql}
         ORDER BY id DESC LIMIT 8
-        """)
-        hooks = [r["content"] for r in cursor.fetchall() if self._is_clean_memory(r["content"])][:3]
+        """, scope_params)
+        hooks = [r["content"] for r in cursor.fetchall() if _is_valid_for_mode(r["content"])][:3]
 
-        cursor.execute("""
+        cursor.execute(f"""
         SELECT content FROM second_brain_memory
-        WHERE category = 'pruned_pattern'
+        WHERE category = 'pruned_pattern' {scope_sql}
         ORDER BY id DESC LIMIT 8
-        """)
-        pruned = [r["content"] for r in cursor.fetchall() if self._is_clean_memory(r["content"])][:3]
+        """, scope_params)
+        pruned = [r["content"] for r in cursor.fetchall() if _is_valid_for_mode(r["content"])][:3]
 
-        cursor.execute("""
+        cursor.execute(f"""
         SELECT content FROM second_brain_memory
-        WHERE category = 'core_directive'
+        WHERE category = 'core_directive' {scope_sql}
         ORDER BY id DESC LIMIT 5
-        """)
-        clean_dirs = [r["content"] for r in cursor.fetchall() if self._is_clean_memory(r["content"])]
+        """, scope_params)
+        clean_dirs = [r["content"] for r in cursor.fetchall() if _is_valid_for_mode(r["content"])]
         dir_row = {"content": clean_dirs[0]} if clean_dirs else None
 
-        cursor.execute("""
+        cursor.execute(f"""
         SELECT sample_quote, content FROM second_brain_memory
-        WHERE category = 'objection_handled'
+        WHERE category = 'objection_handled' {scope_sql}
         ORDER BY id DESC LIMIT 5
-        """)
+        """, scope_params)
         objs = [
             f"Objection '{r['sample_quote']}': counter with '{r['content']}'"
             for r in cursor.fetchall()
-            if r["sample_quote"] and self._is_clean_memory(r["content"])
+            if r["sample_quote"] and _is_valid_for_mode(r["content"])
         ][:2]
         conn.close()
 

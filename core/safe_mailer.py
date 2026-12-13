@@ -33,12 +33,18 @@ class SafeMailer:
         summary = account_pool.get_pool_summary()
         return summary.get("total_capacity_today", 30)
 
-    def can_send_today(self, account_id: Optional[int] = None) -> bool:
+    def can_send_today(
+        self,
+        account_id: Optional[int] = None,
+        allowed_account_ids: Optional[List[int]] = None,
+        account_tag: Optional[str] = None,
+        allow_shared_fallback: bool = True,
+    ) -> bool:
         """
         Enforces strict daily sending limits (max 30 emails/day per account):
         - Emergency Kill Switch Check: halts all sending instantly if triggered.
         - If account_id is given, checks if that specific inbox has remaining quota today.
-        - If no account_id, checks if ANY active inbox in the pool has remaining quota.
+        - Otherwise checks if ANY active inbox matching the requested pool has remaining quota.
         - If in single account / default mode, checks if total sent today < settings.DAILY_EMAIL_LIMIT.
         """
         from database import get_kill_switch_status
@@ -55,7 +61,7 @@ class SafeMailer:
                 if c_stat == "warmup_only":
                     # Preserve thread continuity: hold follow-up cleanly until assigned inbox finishes 24h rest
                     return False
-            # Assigned inbox is auth_required/removed: allow healthy pool fallback for follow-ups
+            # Assigned inbox is auth_required/removed: allow fallback ONLY within allowed pool
 
         conn = get_connection()
         try:
@@ -66,7 +72,11 @@ class SafeMailer:
             conn.close()
 
         if has_pool:
-            summary = account_pool.get_pool_summary()
+            summary = account_pool.get_pool_summary(
+                allowed_account_ids=allowed_account_ids,
+                account_tag=account_tag,
+                allow_shared_fallback=allow_shared_fallback,
+            )
             return summary.get("remaining_capacity", 0) > 0
         else:
             pt_start_utc = get_pacific_day_start_utc_str()

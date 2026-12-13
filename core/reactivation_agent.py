@@ -70,10 +70,12 @@ class AutonomousReactivationAgent:
 
             # Phase 3: Re-queue verified out_of_office leads cleanly after 6 days so they never die in an OOO black hole
             cursor.execute("""
-                SELECT l.id, (
-                    SELECT MAX(o2.sequence_step) FROM outreach o2
-                    WHERE o2.lead_id = l.id AND o2.status = 'sent' AND o2.sequence_step BETWEEN 1 AND 5
-                ) AS max_cold_step
+                SELECT l.id,
+                       l.campaign_id,
+                       (
+                           SELECT MAX(o2.sequence_step) FROM outreach o2
+                           WHERE o2.lead_id = l.id AND o2.status = 'sent' AND o2.sequence_step BETWEEN 1 AND 5
+                       ) AS max_cold_step
                 FROM leads l
                 JOIN outreach o ON o.id = (
                     SELECT MAX(o3.id) FROM outreach o3 WHERE o3.lead_id = l.id AND o3.status = 'replied'
@@ -83,9 +85,11 @@ class AutonomousReactivationAgent:
                   AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
             """)
             ooo_rows = cursor.fetchall()
+            from core.campaign_profile import resolve_profile_for_lead
             for ooo_r in ooo_rows:
                 step_done = int(ooo_r["max_cold_step"] or 0)
-                if step_done < 5:
+                prof_ooo = resolve_profile_for_lead({"campaign_id": ooo_r["campaign_id"]}, campaign_id=ooo_r["campaign_id"])
+                if step_done < prof_ooo["max_cold_touches"]:
                     new_st = "contacted" if step_done >= 1 else "ready_for_outreach"
                     cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (new_st, ooo_r["id"]))
             if ooo_rows:
@@ -220,7 +224,16 @@ class AutonomousReactivationAgent:
                 subject = f"Re: {subject}"
 
             from core.sales_qa_gate import sales_qa_gate
-            subject, draft_body, qa_rep = await sales_qa_gate.ensure_send_ready(subject, draft_body, step=4, company_name=cand["company_name"])
+            subject, draft_body, qa_rep = await sales_qa_gate.ensure_send_ready(
+                subject,
+                draft_body,
+                step=4,
+                company_name=cand["company_name"],
+                sender_name=prof_c["sender_name"],
+                mode=prof_c["mode"],
+                offer=prof_c["offer"],
+                icp=prof_c["icp"],
+            )
             if not qa_rep.get("passed"):
                 continue
 

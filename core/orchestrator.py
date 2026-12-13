@@ -172,6 +172,10 @@ class GTMOrchestrator:
                             seq.get("day_1") or seq.get("step_1", ""),
                             step=1,
                             company_name=company_name,
+                            sender_name=camp_prof["sender_name"],
+                            mode=camp_prof["mode"],
+                            offer=camp_prof["offer"],
+                            icp=camp_prof["icp"],
                         )
                         if qa_rep.get("passed"):
                             await notify("outbound", f"Safely dispatching Day 1 email to {lead_info['email']}...")

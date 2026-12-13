@@ -217,8 +217,8 @@ def sanitize_subject(raw_subject: str, company_name: str) -> str:
     return clean
 
 
-def sanitize_body(body: str, max_words: int = 100, append_signature: bool = True) -> str:
-    """Strips URLs, markdown links, banned cliches, normalizes dashes/paragraphs, and preserves clean '- Ansh' signature."""
+def sanitize_body(body: str, max_words: int = 100, append_signature: bool = True, sender_name: str = "Ansh") -> str:
+    """Strips URLs, markdown links, banned cliches, normalizes dashes/paragraphs, and preserves clean sender signature."""
     max_words = min(max_words, 100)
     text = spin_text((body or "").strip())
     text = text.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")
@@ -236,9 +236,15 @@ def sanitize_body(body: str, max_words: int = 100, append_signature: bool = True
     text = re.sub(r'\b\d+\s+(fields|sub-?pages|screens)\b', 'the current intake', text, flags=re.IGNORECASE)
     text = re.sub(r'\ban\s+(caller|call|homeowner|missed|shop|crew|team)\b', r'a \1', text, flags=re.IGNORECASE)
 
-    # Strip broken placeholders / stiff corporate closers / stray 'Aaron', keeping real human 'Ansh' signatures intact
+    eff_sender = (sender_name or "Ansh").strip() or "Ansh"
+    esc_sender = re.escape(eff_sender)
+    # Strip broken placeholders / stiff corporate closers / stray 'Aaron', keeping real sender signature intact
     text = re.sub(r'(?im)\n*\[\s*(?:your|sender|my)?\s*name\s*\]\s*$', '', text).strip()
-    text = re.sub(r'(?i)\n*(warm\s+regards|best\s+regards|kind\s+regards|sincerely)[\s,.:]*(-?\s*(?:ansh|aaron|\[[^\]]+\])|\s*growth\s*partner|\s*team)?\s*$', '', text).strip()
+    text = re.sub(
+        rf'(?i)\n*(warm\s+regards|best\s+regards|kind\s+regards|sincerely)[\s,.:]*(-?\s*(?:{esc_sender}|ansh|aaron|\[[^\]]+\])|\s*growth\s*partner|\s*team)?\s*$',
+        '',
+        text,
+    ).strip()
     text = re.sub(r'(?i)\n*(?:-\s*)?aaron\s*$', '', text).strip()
     text = re.sub(r'(?im)\n*(?:-\s*)?growth\s+partner\s*$', '', text).strip()
 
@@ -247,8 +253,8 @@ def sanitize_body(body: str, max_words: int = 100, append_signature: bool = True
     text = re.sub(r"([A-Za-z]+s)['’]s\b", r"\1'", text)
     text = re.sub(r",[ \t]+(Our|We|When|Rather|Whenever|Instead)\b", lambda m: ", " + m.group(1).lower(), text)
 
-    # Move inline "...useful. - Ansh" onto its own clean signature paragraph
-    text = re.sub(r"[ \t]+(-\s*Ansh)\s*$", r"\n\n\1", text)
+    # Move inline "...useful. - <Sender>" onto its own clean signature paragraph
+    text = re.sub(rf"[ \t]+(-\s*(?:{esc_sender}|Ansh))\s*$", r"\n\n\1", text)
 
     text = re.sub(r'\s*,\s*\.', '.', text)
     text = re.sub(r'[ \t]+', ' ', text)
@@ -283,8 +289,9 @@ def sanitize_body(body: str, max_words: int = 100, append_signature: bool = True
 
     if append_signature and text:
         tail = "\n".join(text.splitlines()[-2:]).lower()
-        if "ansh" not in tail:
-            sig_choice = random.choice(("- Ansh", "Thanks,\nAnsh", "Best,\nAnsh"))
+        sender_key = eff_sender.split()[0].lower()
+        if eff_sender.lower() not in tail and sender_key not in tail and "ansh" not in tail:
+            sig_choice = random.choice((f"- {eff_sender}", f"Thanks,\n{eff_sender}", f"Best,\n{eff_sender}"))
             text = f"{text.rstrip()}\n\n{sig_choice}"
 
     return text
@@ -412,7 +419,7 @@ Return ONLY valid JSON with keys: "subject", "step_1", "step_2", "step_3", "step
             raw_content = str(result.get(key) or result.get(f"day_{s}") or "").strip()
             if not raw_content or len(raw_content.split()) < 8 or "water damage" in raw_content.lower() or "homeowner" in raw_content.lower():
                 raw_content = fallbacks[s]
-            clean_text = sanitize_body(raw_content, max_words=100)
+            clean_text = sanitize_body(raw_content, max_words=100, sender_name=sender_name)
             steps[key] = clean_text
             steps[f"day_{s}"] = clean_text
         return steps
@@ -540,7 +547,7 @@ Return a valid JSON object with keys:
                 raw_content = f"{salutation}\n\n{raw_content}"
 
         # Allow genuine, well-crafted emails up to 100 words across touches
-        clean_text = sanitize_body(raw_content, max_words=100)
+        clean_text = sanitize_body(raw_content, max_words=100, sender_name=sender_name)
         steps[key] = clean_text
         # Backward compatibility alias
         steps[f"day_{s}"] = clean_text
@@ -722,7 +729,7 @@ HIGH-REPLY RULES (CRITICAL):
             if raw_body[0].islower():
                 raw_body = raw_body[0].upper() + raw_body[1:]
             raw_body = f"{greeting}\n\n{raw_body}"
-        body = sanitize_body(raw_body, max_words=100)
+        body = sanitize_body(raw_body, max_words=100, sender_name=sender_name)
         b_low = body.lower()
         has_dup_curious = b_low.count("curious") > 1
         common_bad_tokens = (
@@ -790,20 +797,20 @@ HIGH-REPLY RULES (CRITICAL):
         fallbacks = [
             (
                 f"{co_short} after hours",
-                f"{greeting}\n\n{sig_hook}Built a simple backup that sits behind an existing line - when an urgent call hits voicemail after hours, the homeowner immediately gets a text for their address and a damage photo sent right to the on-call phone.\n\nWorth sending a 1-minute clip showing how it runs?\n\n- Ansh"
+                f"{greeting}\n\n{sig_hook}Built a simple backup that sits behind an existing line - when an urgent call hits voicemail after hours, the homeowner immediately gets a text for their address and a damage photo sent right to the on-call phone.\n\nWorth sending a 1-minute clip showing how it runs?\n\n- {sender_name}"
             ),
             (
                 f"quick q - {co_short}",
-                f"{greeting}\n\n{sig_hook}When calls roll to voicemail {calls_at}while crews are out on a job, we turn that missed ring into an automatic text asking the homeowner for their street address and damage photo before they dial another company.\n\nHow does {prompt_company} catch overflow calls right now?\n\nThanks,\nAnsh"
+                f"{greeting}\n\n{sig_hook}When calls roll to voicemail {calls_at}while crews are out on a job, we turn that missed ring into an automatic text asking the homeowner for their street address and damage photo before they dial another company.\n\nHow does {prompt_company} catch overflow calls right now?\n\nThanks,\n{sender_name}"
             ),
             (
                 f"{city_short} dispatch",
-                f"{greeting}\n\n{sig_hook}Set up a lightweight missed-call SMS flow for restoration crews - no apps for techs, just instant homeowner address and photo capture straight off your current number.\n\nOpen to seeing a short workflow clip for a local shop?\n\n- Ansh"
+                f"{greeting}\n\n{sig_hook}Set up a lightweight missed-call SMS flow for restoration crews - no apps for techs, just instant homeowner address and photo capture straight off your current number.\n\nOpen to seeing a short workflow clip for a local shop?\n\n- {sender_name}"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]
     return {
         "subject": sanitize_subject(subj_fb, prompt_company),
-        "body": sanitize_body(body_fb, max_words=100),
+        "body": sanitize_body(body_fb, max_words=100, sender_name=sender_name),
         "angle_tag": angle_tag,
     }

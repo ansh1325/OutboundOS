@@ -266,6 +266,71 @@ class SequenceManager:
             item for item in scored_interleaved if item[2].get("tier", 0) < 2
         ]
 
+        cad_wave = []
+        cad_wave_accs: set = set()
+        max_wave = min(20, max(1, active_cnt)) if active_cnt >= 2 else 1
+
+        async def _flush_cad_wave(has_more: bool = True):
+            nonlocal sent_followups
+            if not cad_wave:
+                return
+
+            async def _send_cad_item(item, delay_offset: float):
+                if delay_offset > 0:
+                    await asyncio.sleep(delay_offset)
+                lid, l_latest, l_draft, l_assigned, l_pref, l_excl, l_in_reply_to, l_prof, l_shared = item
+                res_s = await safe_mailer.send_plain_email(
+                    to_email=l_latest["email"],
+                    subject=l_draft["subject"],
+                    body=l_draft["body"],
+                    in_reply_to=l_in_reply_to,
+                    preferred_account_id=l_pref,
+                    exclude_account_ids=l_excl,
+                    allowed_account_ids=l_prof["allowed_account_ids"],
+                    account_tag=l_prof["account_tag"],
+                    allow_shared_fallback=l_shared,
+                )
+                return item, res_s
+
+            results = await asyncio.gather(
+                *[_send_cad_item(it, 0.12 * i if max_wave > 1 else 0.0) for i, it in enumerate(cad_wave)],
+                return_exceptions=True,
+            )
+            any_sent = False
+            for r in results:
+                if isinstance(r, Exception):
+                    continue
+                item, res = r
+                lid, l_latest, l_draft, l_assigned, l_pref, _excl, _irt, _pr, _sh = item
+                if res.get("success"):
+                    used_acc_id = res.get("account_id") or l_pref
+                    msg_id = res.get("message_id")
+                    ops = [(
+                        "UPDATE outreach SET status = 'sent', subject = ?, body = ?, account_id = ?, message_id = COALESCE(?, message_id), sent_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (l_draft["subject"], l_draft["body"], used_acc_id, msg_id, l_draft["id"]),
+                    )]
+                    if used_acc_id and used_acc_id != l_assigned:
+                        ops.append(("UPDATE leads SET assigned_account_id = ? WHERE id = ?", (used_acc_id, lid)))
+                    _exec_write(ops)
+                    sent_followups += 1
+                    any_sent = True
+                elif res.get("limit_exceeded"):
+                    print(f"[Cadence] ⏳ Account {l_pref} reached Google rolling daily limit. Preserving Touch {l_draft['sequence_step']} for next cycle.")
+                elif not res.get("held") or res.get("transient"):
+                    self._handle_dispatch_failure(
+                        lead_id=lid,
+                        outreach_id=l_draft["id"],
+                        account_id=res.get("account_id") or l_pref,
+                        step=l_draft["sequence_step"],
+                        to_email=l_latest["email"],
+                        company_name=l_latest["company_name"],
+                        res=res,
+                    )
+            cad_wave.clear()
+            cad_wave_accs.clear()
+            if any_sent and has_more:
+                await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
+
         for lead_id, latest, timing, prof_cad in scored_interleaved:
             em_low = (latest.get("email") or "").strip().lower()
             em_dom = em_low.split("@", 1)[1] if "@" in em_low else ""
@@ -285,7 +350,13 @@ class SequenceManager:
             assigned_acc_id = latest.get("assigned_account_id")
             if prof_cad.get("allowed_account_ids") and assigned_acc_id not in prof_cad["allowed_account_ids"]:
                 assigned_acc_id = None
-            if not safe_mailer.can_send_today(account_id=assigned_acc_id):
+            allow_shared_c = not bool(prof_cad["strategy"].get("strict_inbox_isolation"))
+            if not safe_mailer.can_send_today(
+                account_id=assigned_acc_id,
+                allowed_account_ids=prof_cad["allowed_account_ids"],
+                account_tag=prof_cad["account_tag"],
+                allow_shared_fallback=allow_shared_c,
+            ):
                 continue
             if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=eff_cooldown):
                 held_cooldown += 1
@@ -371,6 +442,33 @@ class SequenceManager:
 
                 if draft:
                     use_pref_acc = None if (assigned_acc_id in excluded_acc_ids) else assigned_acc_id
+                    if use_pref_acc and use_pref_acc in cad_wave_accs:
+                        await _flush_cad_wave(has_more=True)
+                        if account_pool.is_account_in_cooldown(use_pref_acc, min_cooldown_seconds=eff_cooldown):
+                            held_cooldown += 1
+                            continue
+                    if not use_pref_acc:
+                        cand_acc = account_pool.get_next_available_account(
+                            min_cooldown_seconds=eff_cooldown,
+                            exclude_account_ids=excluded_acc_ids | cad_wave_accs,
+                            allowed_account_ids=prof_cad["allowed_account_ids"],
+                            account_tag=prof_cad["account_tag"],
+                            allow_shared_fallback=allow_shared_c,
+                        )
+                        if not cand_acc and cad_wave:
+                            await _flush_cad_wave(has_more=True)
+                            cand_acc = account_pool.get_next_available_account(
+                                min_cooldown_seconds=eff_cooldown,
+                                exclude_account_ids=excluded_acc_ids,
+                                allowed_account_ids=prof_cad["allowed_account_ids"],
+                                account_tag=prof_cad["account_tag"],
+                                allow_shared_fallback=allow_shared_c,
+                            )
+                        if not cand_acc:
+                            held_cooldown += 1
+                            continue
+                        use_pref_acc = cand_acc["id"]
+
                     in_reply_to_id = (
                         (latest.get("message_id") or fallback_mid)
                         if (use_pref_acc and prev_sent_acc == use_pref_acc)
@@ -380,9 +478,22 @@ class SequenceManager:
                     from core.sales_qa_gate import sales_qa_gate
                     if any(tok in (draft.get("subject") or "").lower() for tok in self._BAD_SUBJ_TOKENS):
                         city_clean = (latest.get("location") or "your area").split(",")[0].strip().lower()
-                        draft["subject"] = f"Re: missed water calls in {city_clean}"
+                        safe_co = (latest.get("company_name") or "your team").strip()
+                        if prof_cad["is_restoration"]:
+                            draft["subject"] = f"Re: missed water calls in {city_clean}"
+                        elif prof_cad["is_job_search"]:
+                            draft["subject"] = f"Re: {safe_co} engineering note"
+                        else:
+                            draft["subject"] = f"Re: quick question for {safe_co}"
                     qa_subj, qa_body, qa_report = await sales_qa_gate.ensure_send_ready(
-                        draft["subject"], draft["body"], step=next_step, company_name=latest["company_name"]
+                        draft["subject"],
+                        draft["body"],
+                        step=next_step,
+                        company_name=latest["company_name"],
+                        sender_name=prof_cad["sender_name"],
+                        mode=prof_cad["mode"],
+                        offer=prof_cad["offer"],
+                        icp=prof_cad["icp"],
                     )
                     if not qa_report.get("passed"):
                         print(f"[SalesQAGate] 🛑 Blocked & clearing Touch {next_step} draft for {latest['company_name']}: {qa_report.get('issues')}")
@@ -390,44 +501,13 @@ class SequenceManager:
                         continue
                     draft["subject"], draft["body"] = qa_subj, qa_body
 
-                    print(f"[Cadence] Sending Touch {next_step} follow-up to {latest['email']} ({latest['company_name']})...")
-                    res = await safe_mailer.send_plain_email(
-                        to_email=latest["email"],
-                        subject=draft["subject"],
-                        body=draft["body"],
-                        in_reply_to=in_reply_to_id,
-                        preferred_account_id=use_pref_acc,
-                        exclude_account_ids=excluded_acc_ids,
-                        allowed_account_ids=prof_cad["allowed_account_ids"],
-                        account_tag=prof_cad["account_tag"],
-                        allow_shared_fallback=not bool(prof_cad["strategy"].get("strict_inbox_isolation")),
-                    )
-                    if res.get("success"):
-                        used_acc_id = res.get("account_id") or use_pref_acc
-                        msg_id = res.get("message_id")
-                        ops = [(
-                            "UPDATE outreach SET status = 'sent', subject = ?, body = ?, account_id = ?, message_id = COALESCE(?, message_id), sent_at = CURRENT_TIMESTAMP WHERE id = ?",
-                            (draft["subject"], draft["body"], used_acc_id, msg_id, draft["id"]),
-                        )]
-                        if used_acc_id and used_acc_id != assigned_acc_id:
-                            ops.append(("UPDATE leads SET assigned_account_id = ? WHERE id = ?", (used_acc_id, lead_id)))
-                        _exec_write(ops)
-                        sent_followups += 1
-                        await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
-                    elif res.get("limit_exceeded"):
-                        print(f"[Cadence] ⏳ Account {assigned_acc_id} reached Google rolling daily limit. Preserving Touch {next_step} for next cycle.")
-                        continue
-                    elif not res.get("held") or res.get("transient"):
-                        self._handle_dispatch_failure(
-                            lead_id=lead_id,
-                            outreach_id=draft["id"],
-                            account_id=res.get("account_id") or use_pref_acc,
-                            step=next_step,
-                            to_email=latest["email"],
-                            company_name=latest["company_name"],
-                            res=res,
-                        )
+                    print(f"[Cadence] Queueing Touch {next_step} follow-up to {latest['email']} ({latest['company_name']}) via account #{use_pref_acc}...")
+                    cad_wave.append((lead_id, latest, draft, assigned_acc_id, use_pref_acc, excluded_acc_ids, in_reply_to_id, prof_cad, allow_shared_c))
+                    cad_wave_accs.add(use_pref_acc)
+                    if len(cad_wave) >= max_wave:
+                        await _flush_cad_wave(has_more=True)
 
+        await _flush_cad_wave(has_more=False)
         return {"followups_sent": sent_followups, "held_outside_hours": held_outside_hours, "held_cooldown": held_cooldown}
 
     async def run_daily_outreach_cycle(self) -> Dict[str, Any]:
@@ -523,6 +603,70 @@ class SequenceManager:
             scored_new_leads.append((lead, timing, prof_new))
         scored_new_leads.sort(key=lambda item: (item[1].get("tier", 0), int(item[0].get("lead_score") or 0)), reverse=True)
 
+        t1_wave = []
+        t1_wave_accs: set = set()
+        exhausted_pools: set = set()
+        held_pools: set = set()
+        waited_pools: set = set()
+        max_wave = min(20, max(1, active_cnt)) if active_cnt >= 2 else 1
+
+        async def _flush_t1_wave(has_more: bool = True):
+            nonlocal new_leads_sent
+            if not t1_wave:
+                return
+
+            async def _send_t1_item(item, delay_offset: float):
+                if delay_offset > 0:
+                    await asyncio.sleep(delay_offset)
+                ld, acc, excl_a, pr_n, allow_s = item
+                res_s = await safe_mailer.send_plain_email(
+                    to_email=ld["email"],
+                    subject=ld["subject"],
+                    body=ld["body"],
+                    preferred_account_id=acc["id"],
+                    exclude_account_ids=excl_a,
+                    allowed_account_ids=pr_n["allowed_account_ids"],
+                    account_tag=pr_n["account_tag"],
+                    allow_shared_fallback=allow_s,
+                )
+                return item, res_s
+
+            results = await asyncio.gather(
+                *[_send_t1_item(it, 0.12 * i if max_wave > 1 else 0.0) for i, it in enumerate(t1_wave)],
+                return_exceptions=True,
+            )
+            any_sent = False
+            for r in results:
+                if isinstance(r, Exception):
+                    continue
+                item, res = r
+                ld, acc, _excl_a, _pr_n, _allow_s = item
+                if res.get("success"):
+                    acc_id = res.get("account_id")
+                    msg_id = res.get("message_id")
+                    _exec_new_write([
+                        ("UPDATE outreach SET status = 'sent', subject = ?, body = ?, account_id = ?, message_id = COALESCE(?, message_id), sent_at = CURRENT_TIMESTAMP WHERE id = ?", (ld["subject"], ld["body"], acc_id, msg_id, ld["outreach_id"])),
+                        ("UPDATE leads SET status = 'contacted', assigned_account_id = ? WHERE id = ?", (acc_id, ld["id"])),
+                    ])
+                    new_leads_sent += 1
+                    any_sent = True
+                elif res.get("limit_exceeded"):
+                    print(f"[DailyCycle] ⏳ Account {acc['email']} reached Google rolling daily limit. Preserving {ld['company_name']} for next cycle.")
+                elif not res.get("held") or res.get("transient"):
+                    self._handle_dispatch_failure(
+                        lead_id=ld["id"],
+                        outreach_id=ld["outreach_id"],
+                        account_id=res.get("account_id") or acc["id"],
+                        step=1,
+                        to_email=ld["email"],
+                        company_name=ld["company_name"],
+                        res=res,
+                    )
+            t1_wave.clear()
+            t1_wave_accs.clear()
+            if any_sent and has_more:
+                await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
+
         for lead, timing, prof_new in scored_new_leads:
             # Skip already-bounced domains or newly blocked doorway/junk emails cleanly before sending
             em_low = (lead.get("email") or "").strip().lower()
@@ -540,10 +684,24 @@ class SequenceManager:
                 ])
                 continue
 
-            # Check if accounts in pool still have capacity today (< 30/day limit)
-            if not safe_mailer.can_send_today():
-                print(f"[DailyCycle] Daily sending capacity reached across active inboxes. Pausing.")
-                break
+            allow_shared = not bool(prof_new["strategy"].get("strict_inbox_isolation"))
+            pool_key = (
+                tuple(sorted(int(x) for x in (prof_new["allowed_account_ids"] or []))),
+                prof_new["account_tag"] or "",
+                allow_shared,
+            )
+            if pool_key in exhausted_pools or pool_key in held_pools:
+                continue
+
+            # Check if accounts in THIS campaign's pool still have capacity today (< effective limit)
+            if not safe_mailer.can_send_today(
+                allowed_account_ids=prof_new["allowed_account_ids"],
+                account_tag=prof_new["account_tag"],
+                allow_shared_fallback=allow_shared,
+            ):
+                print(f"[DailyCycle] Pool exhausted for campaign #{lead.get('campaign_id')} (tag={prof_new['account_tag'] or 'general'}). Skipping other leads in same pool.")
+                exhausted_pools.add(pool_key)
+                continue
 
             # Audience-custom peak reply timing check
             hold_peak, _tz_desc = should_hold_for_audience_peak(
@@ -555,29 +713,19 @@ class SequenceManager:
                 held_outside_hours += 1
                 continue
 
-            # Exclude accounts that already suffered a block/deferral for this lead
+            # Exclude accounts that already suffered a block/deferral for this lead (plus current wave accounts)
             from core.delivery_recovery import get_blocked_account_ids_for_lead
             excluded_accs = get_blocked_account_ids_for_lead(lead["id"], sequence_step=1)
 
-            allow_shared = not bool(prof_new["strategy"].get("strict_inbox_isolation"))
             account = account_pool.get_next_available_account(
                 min_cooldown_seconds=eff_cooldown,
-                exclude_account_ids=excluded_accs,
+                exclude_account_ids=excluded_accs | t1_wave_accs,
                 allowed_account_ids=prof_new["allowed_account_ids"],
                 account_tag=prof_new["account_tag"],
                 allow_shared_fallback=allow_shared,
             )
-            if not account:
-                wait_sec = account_pool.get_min_wait_for_available_account(min_cooldown_seconds=eff_cooldown)
-                if wait_sec is None:
-                    print("[DailyCycle] All active inboxes have hit today's limit. Stopping fresh sends until next cycle.")
-                    break
-                if held_cooldown > 0 or wait_sec > 240:
-                    held_cooldown += 1
-                    break
-                sleep_sec = max(wait_sec + 1.5, 5.0)
-                print(f"[DailyCycle] Waiting {int(sleep_sec)}s for next account cooldown before dispatching {lead['company_name']}...")
-                await asyncio.sleep(sleep_sec)
+            if not account and t1_wave:
+                await _flush_t1_wave(has_more=True)
                 account = account_pool.get_next_available_account(
                     min_cooldown_seconds=eff_cooldown,
                     exclude_account_ids=excluded_accs,
@@ -585,9 +733,36 @@ class SequenceManager:
                     account_tag=prof_new["account_tag"],
                     allow_shared_fallback=allow_shared,
                 )
+            if not account:
+                wait_sec = account_pool.get_min_wait_for_available_account(
+                    min_cooldown_seconds=eff_cooldown,
+                    exclude_account_ids=excluded_accs,
+                    allowed_account_ids=prof_new["allowed_account_ids"],
+                    account_tag=prof_new["account_tag"],
+                    allow_shared_fallback=allow_shared,
+                )
+                if wait_sec is None:
+                    exhausted_pools.add(pool_key)
+                    continue
+                if pool_key in waited_pools or wait_sec > 240:
+                    held_cooldown += 1
+                    held_pools.add(pool_key)
+                    continue
+                waited_pools.add(pool_key)
+                sleep_sec = max(wait_sec + 1.5, 5.0)
+                print(f"[DailyCycle] Waiting {int(sleep_sec)}s for next account cooldown before dispatching {lead['company_name']}...")
+                await asyncio.sleep(sleep_sec)
+                account = account_pool.get_next_available_account(
+                    min_cooldown_seconds=eff_cooldown,
+                    exclude_account_ids=excluded_accs | t1_wave_accs,
+                    allowed_account_ids=prof_new["allowed_account_ids"],
+                    account_tag=prof_new["account_tag"],
+                    allow_shared_fallback=allow_shared,
+                )
                 if not account:
                     held_cooldown += 1
-                    break
+                    held_pools.add(pool_key)
+                    continue
 
             # Regenerate fresh wording when rerouted from a spam-blocked inbox or rescued to a new mailbox
             if not (lead.get("body") or "").strip() or lead.get("action_taken") in ("REROUTE_AFTER_BLOCK", "RESCUED_ALT_EMAIL"):
@@ -616,7 +791,14 @@ class SequenceManager:
 
             from core.sales_qa_gate import sales_qa_gate
             qa_subj, qa_body, qa_report = await sales_qa_gate.ensure_send_ready(
-                lead["subject"], lead["body"], step=1, company_name=lead["company_name"]
+                lead["subject"],
+                lead["body"],
+                step=1,
+                company_name=lead["company_name"],
+                sender_name=prof_new["sender_name"],
+                mode=prof_new["mode"],
+                offer=prof_new["offer"],
+                icp=prof_new["icp"],
             )
             if not qa_report.get("passed"):
                 print(f"[SalesQAGate] 🛑 Blocked Touch 1 for {lead['company_name']}: {qa_report.get('issues')}")
@@ -648,36 +830,13 @@ class SequenceManager:
                 continue
             lead["subject"], lead["body"] = qa_subj, qa_body
 
-            print(f"[DailyCycle] Dispatching Day 1 email to {lead['company_name']} via {account['email']}...")
-            res = await safe_mailer.send_plain_email(
-                to_email=lead["email"],
-                subject=lead["subject"],
-                body=lead["body"],
-                preferred_account_id=account["id"],
-                exclude_account_ids=excluded_accs,
-            )
-            if res.get("success"):
-                acc_id = res.get("account_id")
-                msg_id = res.get("message_id")
-                _exec_new_write([
-                    ("UPDATE outreach SET status = 'sent', subject = ?, body = ?, account_id = ?, message_id = COALESCE(?, message_id), sent_at = CURRENT_TIMESTAMP WHERE id = ?", (lead["subject"], lead["body"], acc_id, msg_id, lead["outreach_id"])),
-                    ("UPDATE leads SET status = 'contacted', assigned_account_id = ? WHERE id = ?", (acc_id, lead["id"])),
-                ])
-                new_leads_sent += 1
-                await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
-            elif res.get("limit_exceeded"):
-                print(f"[DailyCycle] ⏳ Account {account['email']} reached Google rolling daily limit. Preserving {lead['company_name']} for next cycle.")
-                continue
-            elif not res.get("held") or res.get("transient"):
-                self._handle_dispatch_failure(
-                    lead_id=lead["id"],
-                    outreach_id=lead["outreach_id"],
-                    account_id=res.get("account_id") or account["id"],
-                    step=1,
-                    to_email=lead["email"],
-                    company_name=lead["company_name"],
-                    res=res,
-                )
+            print(f"[DailyCycle] Queueing Day 1 email to {lead['company_name']} via {account['email']}...")
+            t1_wave.append((lead, account, excluded_accs, prof_new, allow_shared))
+            t1_wave_accs.add(account["id"])
+            if len(t1_wave) >= max_wave:
+                await _flush_t1_wave(has_more=True)
+
+        await _flush_t1_wave(has_more=False)
 
         # Step 3: Run inbox reply poll (skip if background 2.5m listener just polled)
         from core.imap_poller import imap_poller
@@ -730,7 +889,10 @@ class SequenceManager:
         sender_name = profile["sender_name"]
         is_water = profile["is_restoration"]
         is_job = profile["is_job_search"]
-        heuristics = second_brain.get_second_brain_heuristics() if is_water else ""
+        heuristics = second_brain.get_second_brain_heuristics(
+            campaign_id=lead.get("campaign_id"),
+            mode=profile["mode"],
+        )
         first_name = _safe_first_name(lead.get("decision_maker"), company_name=company)
         greeting = _safe_company_greeting(company, first_name)
         has_real_co = _safe_company_greeting(company, "") != "Hi there,"
@@ -815,47 +977,51 @@ HUMAN VOICE & UTILITY RULES:
             has_jargon = any(j in b_low for j in JARGON_PHRASES)
             has_mode_leak = (not is_water) and any(t in b_low for t in ("homeowner", "damage photo", "water damage", "restoration crew"))
             if raw_body and len(raw_body.split()) >= 14 and "calendly" not in b_low and "http" not in b_low and not has_bad and not has_mode_leak and not has_fake_event and not has_jargon:
-                body = sanitize_body(raw_body, max_words=80)
+                body = sanitize_body(raw_body, max_words=80, sender_name=sender_name)
         except Exception:
             body = ""
 
         if not body:
             if is_job:
                 if step == 2:
-                    body = sanitize_body(f"{greeting}\n\nWanted to follow up briefly in case this slipped down your inbox - happy to share a quick link to relevant systems and projects I've built if helpful.\n\nWorth sending that over?\n\n- {sender_name}", max_words=80)
+                    body = sanitize_body(f"{greeting}\n\nWanted to follow up briefly in case this slipped down your inbox - happy to share a quick link to relevant systems and projects I've built if helpful.\n\nWorth sending that over?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
                 else:
-                    body = sanitize_body(f"{greeting}\n\nRespect your team's time at {safe_company}, so I won't keep nudging here. Feel free to reach back out anytime if an engineering or internship spot opens up.\n\nThanks,\n{sender_name}", max_words=80)
+                    body = sanitize_body(f"{greeting}\n\nRespect your team's time at {safe_company}, so I won't keep nudging here. Feel free to reach back out anytime if an engineering or internship spot opens up.\n\nThanks,\n{sender_name}", max_words=80, sender_name=sender_name)
             elif not is_water:
                 offer_bit = (profile["offer"] or "our previous note").strip()[:120]
                 if step == 2:
-                    body = sanitize_body(f"{greeting}\n\nQuick follow-up regarding {offer_bit} - happy to share a short breakdown showing how teams like {safe_company} put it in place with minimal lift.\n\nWant me to send that over?\n\n- {sender_name}", max_words=80)
+                    body = sanitize_body(f"{greeting}\n\nQuick follow-up regarding {offer_bit} - happy to share a short breakdown showing how teams like {safe_company} put it in place with minimal lift.\n\nWant me to send that over?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
                 elif step in (3, 4):
-                    body = sanitize_body(f"{greeting}\n\nShould {offer_bit} stay on the radar for {safe_company}, or are you covered cleanly right now?\n\n- {sender_name}", max_words=80)
+                    body = sanitize_body(f"{greeting}\n\nShould {offer_bit} stay on the radar for {safe_company}, or are you covered cleanly right now?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
                 else:
-                    body = sanitize_body(f"Won't keep crowding your inbox at {safe_company} - if this comes back up later, feel free to reply anytime.\n\nThanks,\n{sender_name}", max_words=80)
+                    body = sanitize_body(f"Won't keep crowding your inbox at {safe_company} - if this comes back up later, feel free to reply anytime.\n\nThanks,\n{sender_name}", max_words=80, sender_name=sender_name)
             elif step == 2:
                 body = sanitize_body(
                     f"{greeting}\n\n"
                     f"I put together a quick 1-minute walkthrough for a local restoration business showing how an unanswered call automatically sends the homeowner a text for their address and a damage photo.\n\n"
-                    f"{{Want me to send that clip over so you can see how it runs|Worth taking a quick look at that workflow}}?\n\n- Ansh",
+                    f"{{Want me to send that clip over so you can see how it runs|Worth taking a quick look at that workflow}}?\n\n- {sender_name}",
                     max_words=80,
+                    sender_name=sender_name,
                 )
             elif step == 3:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"Everything runs quietly behind your existing phone number with zero new apps for your crew and sets up inside a day.\n\nWant to run a quick test to see it on your own phone, or covered cleanly right now at {safe_company}?\n\nThanks,\nAnsh",
+                    f"Everything runs quietly behind your existing phone number with zero new apps for your crew and sets up inside a day.\n\nWant to run a quick test to see it on your own phone, or covered cleanly right now at {safe_company}?\n\nThanks,\n{sender_name}",
                     max_words=80,
+                    sender_name=sender_name,
                 )
             elif step == 4:
                 body = sanitize_body(
                     f"{greeting}\n\n"
-                    f"Should I keep this on my radar for {safe_company}, or {{is every after-hours call already handled live|are you all set on incoming calls right now}}?\n\n- Ansh",
+                    f"Should I keep this on my radar for {safe_company}, or {{is every after-hours call already handled live|are you all set on incoming calls right now}}?\n\n- {sender_name}",
                     max_words=80,
+                    sender_name=sender_name,
                 )
             else:
                 body = sanitize_body(
-                    f"{{Won't keep crowding your inbox|Leaving things here}} for {safe_company} - {{if catching missed after-hours calls moves up your list later|if overflow call coverage ever becomes useful}}, {{just reply anytime|feel free to reach back out}}.\n\nThanks,\nAnsh",
+                    f"{{Won't keep crowding your inbox|Leaving things here}} for {safe_company} - {{if catching missed after-hours calls moves up your list later|if overflow call coverage ever becomes useful}}, {{just reply anytime|feel free to reach back out}}.\n\nThanks,\n{sender_name}",
                     max_words=80,
+                    sender_name=sender_name,
                 )
 
         c_ins = conn if conn is not None else get_connection()

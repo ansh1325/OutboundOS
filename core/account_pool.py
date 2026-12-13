@@ -569,6 +569,30 @@ class AccountPoolManager:
         except Exception:
             return False
 
+    @staticmethod
+    def _filter_accounts_for_pool(
+        accounts: List[Dict[str, Any]],
+        allowed_account_ids: Optional[List[int]] = None,
+        account_tag: Optional[str] = None,
+        allow_shared_fallback: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """Shared pool isolation filter respecting explicit account allowlists and career/general tags."""
+        if not accounts:
+            return []
+        allowed_set = {int(x) for x in allowed_account_ids} if allowed_account_ids else None
+        req_tag = (account_tag or "").strip().lower()
+        if allowed_set is not None:
+            return [a for a in accounts if int(a["id"]) in allowed_set]
+        if req_tag:
+            tagged = [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() == req_tag]
+            if tagged:
+                return tagged
+            if req_tag == "career" and not allow_shared_fallback:
+                return []
+            return [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() in ("general", "", "agency")]
+        # General/agency pools never accidentally pull from isolated personal 'career' accounts
+        return [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() != "career"]
+
     def get_next_available_account(
         self,
         min_cooldown_seconds: int = 240,
@@ -592,25 +616,12 @@ class AccountPoolManager:
         finally:
             conn.close()
 
-        if not accounts:
-            return None
-
-        allowed_set = {int(x) for x in allowed_account_ids} if allowed_account_ids else None
-        req_tag = (account_tag or "").strip().lower()
-        if allowed_set is not None:
-            accounts = [a for a in accounts if int(a["id"]) in allowed_set]
-        elif req_tag:
-            tagged = [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() == req_tag]
-            if tagged:
-                accounts = tagged
-            elif req_tag == "career" and not allow_shared_fallback:
-                return None
-            else:
-                accounts = [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() in ("general", "", "agency")]
-        else:
-            # General/agency pools never accidentally pull from isolated personal 'career' accounts
-            accounts = [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() != "career"]
-
+        accounts = self._filter_accounts_for_pool(
+            accounts,
+            allowed_account_ids=allowed_account_ids,
+            account_tag=account_tag,
+            allow_shared_fallback=allow_shared_fallback,
+        )
         if not accounts:
             return None
 
@@ -652,11 +663,17 @@ class AccountPoolManager:
 
         return None
 
-    def get_min_wait_for_available_account(self, min_cooldown_seconds: int = 240) -> Optional[float]:
+    def get_min_wait_for_available_account(
+        self,
+        min_cooldown_seconds: int = 240,
+        exclude_account_ids: Optional[Set[int]] = None,
+        allowed_account_ids: Optional[List[int]] = None,
+        account_tag: Optional[str] = None,
+        allow_shared_fallback: bool = True,
+    ) -> Optional[float]:
         """
         Returns the shortest remaining cooldown (in seconds) across active accounts
-        that still have daily quota remaining, or None if all active accounts hit daily cap.
-        Enforces 4-minute (240s) per-account rest.
+        matching this pool that still have daily quota remaining, or None if exhausted.
         """
         conn = get_connection()
         try:
@@ -666,6 +683,15 @@ class AccountPoolManager:
         finally:
             conn.close()
 
+        accounts = self._filter_accounts_for_pool(
+            accounts,
+            allowed_account_ids=allowed_account_ids,
+            account_tag=account_tag,
+            allow_shared_fallback=allow_shared_fallback,
+        )
+        excluded = set(exclude_account_ids or ())
+        if excluded:
+            accounts = [a for a in accounts if a["id"] not in excluded]
         if not accounts:
             return None
 
@@ -697,10 +723,17 @@ class AccountPoolManager:
 
         return min_wait
 
-    def get_pool_summary(self, use_cache: bool = True) -> Dict[str, Any]:
-        """Returns total capacity and sending telemetry across all accounts (short 5s TTL cache avoids hot-loop query storms)."""
+    def get_pool_summary(
+        self,
+        use_cache: bool = True,
+        allowed_account_ids: Optional[List[int]] = None,
+        account_tag: Optional[str] = None,
+        allow_shared_fallback: bool = True,
+    ) -> Dict[str, Any]:
+        """Returns total capacity and sending telemetry across all accounts or a scoped campaign pool."""
+        is_scoped = bool(allowed_account_ids is not None or (account_tag or "").strip())
         now_mono = time.monotonic()
-        if use_cache and self._pool_summary_cache is not None and (now_mono - self._pool_summary_ts) < 5.0:
+        if (not is_scoped) and use_cache and self._pool_summary_cache is not None and (now_mono - self._pool_summary_ts) < 5.0:
             return self._pool_summary_cache
 
         conn = get_connection()
@@ -710,6 +743,14 @@ class AccountPoolManager:
             accounts = [dict(r) for r in cursor.fetchall()]
         finally:
             conn.close()
+
+        if is_scoped:
+            accounts = self._filter_accounts_for_pool(
+                accounts,
+                allowed_account_ids=allowed_account_ids,
+                account_tag=account_tag,
+                allow_shared_fallback=allow_shared_fallback,
+            )
 
         total_capacity = 0
         total_sent_today = 0
@@ -757,8 +798,9 @@ class AccountPoolManager:
             "remaining_capacity": total_remaining,
             "accounts": account_summaries
         }
-        self._pool_summary_cache = summary
-        self._pool_summary_ts = now_mono
+        if not is_scoped:
+            self._pool_summary_cache = summary
+            self._pool_summary_ts = now_mono
         return summary
 
 account_pool = AccountPoolManager()

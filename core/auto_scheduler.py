@@ -381,50 +381,67 @@ class AutoScheduler:
             return res
 
     async def _run_replenish_if_due(self, now_str: str) -> int:
-        """Maintains a healthy lead reservoir across ALL active campaigns."""
+        """Maintains a campaign-scaled lead reservoir proportioned linearly to each campaign's active inbox fleet."""
         from core.lead_replenisher import lead_replenisher
         from core.account_pool import account_pool
+        from core.campaign_profile import resolve_profile_for_lead
         try:
-            pool_summary = account_pool.get_pool_summary()
-            daily_cap = pool_summary.get("total_capacity_today", 30)
-            remaining_cap = pool_summary.get("remaining_capacity", 0)
             camp_ids = self._get_active_campaign_ids()
             if not camp_ids:
                 return 0
-            per_camp_threshold = max(20, min(500, remaining_cap or daily_cap) // max(1, len(camp_ids)))
-            any_low = any(
-                lead_replenisher.get_uncontacted_lead_count(cid) < per_camp_threshold
-                for cid in camp_ids
-            )
-            should_replenish = self._hours_since_state("last_replenish_run", min_hours=20.0) or (
+
+            # Compute per-campaign fleet capacity (linearly scaled to active accounts—no artificial 500/80 ceiling)
+            camp_plans = []
+            any_low = False
+            for cid in camp_ids:
+                prof = resolve_profile_for_lead({"campaign_id": cid}, campaign_id=cid)
+                allow_shared = not bool(prof["strategy"].get("strict_inbox_isolation"))
+                scoped_sum = account_pool.get_pool_summary(
+                    allowed_account_ids=prof["allowed_account_ids"],
+                    account_tag=prof["account_tag"],
+                    allow_shared_fallback=allow_shared,
+                )
+                pool_daily = scoped_sum.get("total_capacity_today", 0) or 30
+                pool_rem = scoped_sum.get("remaining_capacity", 0)
+                if len(camp_ids) > 1 and not prof["allowed_account_ids"] and not prof["account_tag"]:
+                    pool_daily = max(20, pool_daily // len(camp_ids))
+                    pool_rem = pool_rem // len(camp_ids)
+                camp_threshold = max(20, max(pool_daily, pool_rem) * 2)
+                current_buf = lead_replenisher.get_uncontacted_lead_count(cid)
+                if current_buf < camp_threshold:
+                    any_low = True
+                camp_plans.append((cid, camp_threshold, current_buf))
+
+            is_daily_due = self._hours_since_state("last_replenish_run", min_hours=20.0)
+            should_replenish = is_daily_due or (
                 any_low and self._hours_since_state("last_replenish_run", min_hours=0.25)
             )
             if not should_replenish:
                 return 0
             total_added = 0
-            for cid in camp_ids:
-                current_buf = lead_replenisher.get_uncontacted_lead_count(cid)
-                if current_buf >= per_camp_threshold and not self._hours_since_state("last_replenish_run", min_hours=20.0):
+            for cid, camp_threshold, current_buf in camp_plans:
+                if current_buf >= camp_threshold and not is_daily_due:
                     continue
-                deficit = max(15, per_camp_threshold - current_buf)
-                dynamic_batch = min(80, max(15, deficit))
+                deficit = max(15, camp_threshold - current_buf)
+                dynamic_batch = max(15, min(300, deficit))
+                wave_timeout = min(300.0, max(110.0, float(dynamic_batch) * 2.0))
                 replenish_res = await asyncio.wait_for(
                     lead_replenisher.ensure_lead_buffer(
                         campaign_id=cid,
-                        min_buffer=per_camp_threshold,
+                        min_buffer=camp_threshold,
                         batch_size=dynamic_batch,
                     ),
-                    timeout=110.0,
+                    timeout=wave_timeout,
                 )
                 added = int(replenish_res.get("added", 0) or 0)
                 if added > 0:
                     total_added += added
-                    print(f"[AutoScheduler] Lead replenishment (campaign #{cid}): +{added} fresh leads added to reservoir.")
+                    print(f"[AutoScheduler] Lead replenishment (campaign #{cid}): +{added} fresh leads added to reservoir (target buffer={camp_threshold}).")
             set_system_state("last_replenish_run", now_str)
             return total_added
         except asyncio.TimeoutError:
             set_system_state("last_replenish_run", now_str)
-            print("[AutoScheduler] Lead replenishment wave timeboxed (110s); wrapping cleanly.")
+            print("[AutoScheduler] Lead replenishment wave timeboxed cleanly; wrapping.")
         except Exception as e:
             print(f"[AutoScheduler] Lead replenishment notice: {e}")
         return 0
@@ -478,11 +495,13 @@ class AutoScheduler:
         if self._hours_since_state("last_brain_run", min_hours=20.0):
             try:
                 from core.feedback_loop import second_brain
-                camp_id = self._get_primary_active_campaign_id()
-                brain_insights = await second_brain.evolve_second_brain(campaign_id=camp_id)
+                for cid in (self._get_active_campaign_ids() or [self._get_primary_active_campaign_id()]):
+                    if not cid:
+                        continue
+                    brain_insights = await second_brain.evolve_second_brain(campaign_id=cid)
+                    if not brain_insights.get("skipped"):
+                        print(f"[AutoScheduler] Second Brain self-improvement (campaign #{cid}) completed: {brain_insights.get('metrics', {}).get('unit_economics', {})}")
                 set_system_state("last_brain_run", now_str)
-                if not brain_insights.get("skipped"):
-                    print(f"[AutoScheduler] Second Brain self-improvement completed: {brain_insights.get('metrics', {}).get('unit_economics', {})}")
             except Exception as e:
                 print(f"[AutoScheduler] Second Brain evolution notice: {e}")
 

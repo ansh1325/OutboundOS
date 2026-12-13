@@ -257,7 +257,7 @@ class HumanFollowupTracker:
                     )
                     conn_u.commit()
                     notified += 1
-                    print(f"[HumanFollowup] Reminded Ansh ({next_step}/{MAX_HUMAN_FOLLOWUPS}) for {company} ({to_email}).")
+                    print(f"[HumanFollowup] Reminded user ({next_step}/{MAX_HUMAN_FOLLOWUPS}) for {company} ({to_email}).")
             except Exception as db_err:
                 print(f"[HumanFollowup] DB update error for lead {lead_id}: {db_err}")
             finally:

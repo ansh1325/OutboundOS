@@ -263,8 +263,18 @@ class SalesQAGate:
         passed = (score >= 70) and not critical
         return {"score": score, "passed": passed, "issues": issues, "word_count": words}
 
-    def sanitize_deterministic(self, subject: str, body: str, company_name: str = "your team") -> Tuple[str, str]:
+    def sanitize_deterministic(
+        self,
+        subject: str,
+        body: str,
+        company_name: str = "your team",
+        sender_name: str = "Ansh",
+        mode: str = "missed_call_restoration",
+    ) -> Tuple[str, str]:
         """Fast deterministic cleanup of placeholders, URLs, and spam punctuation."""
+        eff_sender = (sender_name or "Ansh").strip() or "Ansh"
+        esc_sender = re.escape(eff_sender)
+        is_restoration = (mode or "missed_call_restoration").strip().lower() == "missed_call_restoration"
         subj = (subject or "").strip()
         txt = (body or "").strip()
 
@@ -272,7 +282,7 @@ class SalesQAGate:
         subj = re.sub(r"\[Company(?:\s*Name)?\]|\{company(?:_name)?\}", company_name, subj, flags=re.IGNORECASE)
         txt = re.sub(r"\[Company(?:\s*Name)?\]|\{company(?:_name)?\}", company_name, txt, flags=re.IGNORECASE)
         txt = re.sub(r"\[First\s*Name\]|\{first_name\}|\[Name\]|\{name\}", "there", txt, flags=re.IGNORECASE)
-        txt = re.sub(r"\[Your\s*Name\]|\{sender_name\}", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\[Your\s*Name\]|\{sender_name\}", eff_sender, txt, flags=re.IGNORECASE)
 
         # Remove raw URLs in cold body & normalize AI unicode dashes + exclamation marks
         txt = re.sub(r"https?://\S+", "", txt).strip()
@@ -280,12 +290,15 @@ class SalesQAGate:
         txt = re.sub(r"!{2,}", ".", txt)
         # Strip leaked placeholder persona signature ("Aaron")
         txt = re.sub(r"(?i)\n*(?:-\s*)?aaron\s*$", "", txt).strip()
-        # Repair generic 'I help water keep...' artifacts if a junk brand leaked into body
-        txt = re.sub(r"\bI help (?:›\s*)?water keep\b", "I help local restoration teams keep", txt, flags=re.IGNORECASE)
+        # Repair broken 'I help › water keep...' only on restoration campaigns; remove broken artifact otherwise
+        if is_restoration:
+            txt = re.sub(r"\bI help (?:›\s*)?water keep\b", "I help local restoration teams keep", txt, flags=re.IGNORECASE)
+        else:
+            txt = re.sub(r"\bI help (?:›\s*)?water keep\b", "I help teams keep", txt, flags=re.IGNORECASE)
         txt = re.sub(r"\bplain[- ]text\s+(?:walk[- ]?through|example|demo)\b", "quick walkthrough", txt, flags=re.IGNORECASE)
 
-        # Clean broken scraped greetings and stray inline "- Ansh" signatures
-        txt = re.sub(r"[ \t]+(-\s*Ansh)\s*$", r"\n\n\1", txt)
+        # Clean broken scraped greetings and stray inline "- <sender>" signatures
+        txt = re.sub(rf"[ \t]+(-\s*(?:{esc_sender}|Ansh))\s*$", r"\n\n\1", txt)
         lines = txt.splitlines()
         if lines and _find_bad_greeting(lines[0]):
             first_line = lines[0]
@@ -295,8 +308,10 @@ class SalesQAGate:
             else:
                 lines[0] = "Hi there,"
             txt = "\n".join(lines).strip()
-        if txt and "ansh" not in "\n".join(txt.splitlines()[-2:]).lower():
-            txt = f"{txt}\n\n- Ansh"
+        sender_first = eff_sender.split()[0].lower()
+        tail_low = "\n".join(txt.splitlines()[-2:]).lower()
+        if txt and eff_sender.lower() not in tail_low and sender_first not in tail_low and "ansh" not in tail_low:
+            txt = f"{txt}\n\n- {eff_sender}"
         return subj, txt
 
     async def ensure_send_ready(
@@ -305,12 +320,36 @@ class SalesQAGate:
         body: str,
         step: int = 1,
         company_name: str = "your team",
+        sender_name: str = "Ansh",
+        mode: str = "missed_call_restoration",
+        offer: str = "",
+        icp: str = "",
     ) -> Tuple[str, str, Dict[str, Any]]:
         """Grades copy and runs deterministic cleanup + optional LLM tighten if QA fails."""
-        subj, txt = self.sanitize_deterministic(subject, body, company_name=company_name)
+        eff_sender = (sender_name or "Ansh").strip() or "Ansh"
+        eff_mode = (mode or "missed_call_restoration").strip().lower()
+        subj, txt = self.sanitize_deterministic(
+            subject, body, company_name=company_name, sender_name=eff_sender, mode=eff_mode
+        )
         report = self.grade_email(subj, txt, step=step)
         if report["passed"]:
             return subj, txt, report
+
+        if eff_mode == "job_search":
+            voice_rule = (
+                f"- Keep it crisp and sincere (35 to 75 words max): write like {eff_sender} reaching out directly to a founder/hiring engineer "
+                f"focused on {offer or 'shipping production systems'}, ending with '- {eff_sender}'. Zero agency pricing, zero missed-call pitches, end with ONE simple question.\n"
+            )
+        elif eff_mode == "general_b2b":
+            voice_rule = (
+                f"- Keep it crisp and human (35 to 75 words max): speak directly like {eff_sender} offering {offer or 'a practical B2B workflow improvement'} "
+                f"to {icp or company_name}, ending with '- {eff_sender}'. NEVER mention water damage, homeowners, or missed-call SMS unless stated in the offer, and end with ONE simple question.\n"
+            )
+        else:
+            voice_rule = (
+                f"- Keep it crisp and human (35 to 75 words max): speak directly like {eff_sender} to a business owner catching unanswered callers' street addresses & damage photos straight to dispatch, "
+                f"ending with casual '- {eff_sender}'. Never say 'developer'/'software builder'/'small tool', NEVER mention 'custom demo', 'within 60 seconds', or 'money-back guarantee', and end with ONE simple question.\n"
+            )
 
         # If critical hallucination, jargon, or low score, attempt 1-shot LLM outcome rewrite
         try:
@@ -322,7 +361,7 @@ class SalesQAGate:
                 f"Original Body:\n{txt}\n\n"
                 f"Rules:\n"
                 f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks, zero unicode em-dashes.\n"
-                f"- Keep it crisp and human (35 to 75 words max): speak directly like Ansh to a business owner catching unanswered callers' street addresses & damage photos straight to dispatch, ending with casual '- Ansh'. Never say 'developer'/'software builder'/'small tool', NEVER mention 'custom demo', 'within 60 seconds', or 'money-back guarantee', and end with ONE simple question.\n"
+                f"{voice_rule}"
                 f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly', 'plain-text walkthrough').\n"
                 f"- STRICT ZERO-LIE RULE: NEVER invent floods, storms, cleanups, dates, streets, or awards.\n"
                 f'Return ONLY JSON: {{"subject": "...", "body": "..."}}'
@@ -336,6 +375,8 @@ class SalesQAGate:
                     fixed.get("subject") or subj,
                     fixed["body"],
                     company_name=company_name,
+                    sender_name=eff_sender,
+                    mode=eff_mode,
                 )
                 new_report = self.grade_email(new_subj, new_txt, step=step)
                 if new_report["score"] >= report["score"]:

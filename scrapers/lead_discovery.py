@@ -160,7 +160,7 @@ async def search_leads(query: str, location: str = "", limit: int = 10) -> List[
                 "company_name": company_name,
                 "website": href,
                 "phone": real_phone,
-                "location": location or "Regional Metro",
+                "location": location or "Global",
                 "rating": real_rating,
                 "review_count": real_reviews,
                 "source": "web_search",
@@ -217,16 +217,21 @@ async def search_leads(query: str, location: str = "", limit: int = 10) -> List[
     return leads[:limit]
 
 
-async def search_osm_leads(niche: str, city: str, limit: int = 5) -> List[Dict[str, Any]]:
-    """Free OpenStreetMap Nominatim lookup (replaces banned overpass-api.de endpoint)."""
+async def search_osm_leads(niche: str, city: str, limit: int = 5, allow_global: bool = True) -> List[Dict[str, Any]]:
+    """Free OpenStreetMap Nominatim lookup (works across US and international locations)."""
     city_clean = re.sub(r",?\s+[A-Z]{2}$", "", (city or "").strip()).strip()
-    if not city_clean:
+    if not city_clean or city_clean.lower() in ("global", "remote", "worldwide"):
         return []
 
-    niche_clean = (niche or "water damage restoration").strip()
+    niche_clean = (niche or "").strip()
+    if not niche_clean:
+        return []
     queries = [f"{niche_clean} {city_clean}"]
     if "water" in niche_clean.lower():
         queries.append(f"restoration {city_clean}")
+
+    is_us_city = bool(re.search(r",\s*[A-Z]{2}$", (city or "").strip()) or "united states" in (city or "").lower() or not allow_global)
+    country_param = "&countrycodes=us" if is_us_city else ""
 
     results: List[Dict[str, Any]] = []
     seen_hosts = set()
@@ -238,7 +243,7 @@ async def search_osm_leads(niche: str, city: str, limit: int = 5) -> List[Dict[s
                     break
                 url = (
                     f"https://nominatim.openstreetmap.org/search?q={quote(q)}"
-                    f"&format=jsonv2&extratags=1&countrycodes=us&limit=10"
+                    f"&format=jsonv2&extratags=1{country_param}&limit=10"
                 )
                 resp = await client.get(url)
                 if resp.status_code != 200:
@@ -274,29 +279,5 @@ async def search_osm_leads(niche: str, city: str, limit: int = 5) -> List[Dict[s
     return results
 
 def _generate_seed_leads(niche: str, location: str, count: int) -> List[Dict[str, Any]]:
-    """Generates structured local business entities for discovery fallback."""
-    loc_clean = location.replace(", TX", "").replace(", CA", "").replace(", NY", "").replace(", FL", "").strip() or "Metro"
-    templates = [
-        f"{loc_clean} {niche} Partners",
-        f"Apex {niche} Group",
-        f"Premier {niche} Specialists",
-        f"{loc_clean} Elite {niche}",
-        f"Vanguard {niche} Associates",
-        f"Summit {niche} Clinic"
-    ]
-    leads = []
-    for i in range(count):
-        idx = i % len(templates)
-        name = templates[idx]
-        domain_name = name.lower().replace(" ", "").replace("&", "and")[:20]
-        leads.append({
-            "company_name": name,
-            "website": f"https://www.{domain_name}.com",
-            "phone": "",
-            "location": location or "Regional Metro",
-            "rating": 0.0,
-            "review_count": 0,
-            "source": "discovery_directory",
-            "snippet": f"Local commercial entity providing professional {niche} services in {location}."
-        })
-    return leads
+    """Deprecated synthetic placeholder generator disabled to guarantee real verified domains only."""
+    return []

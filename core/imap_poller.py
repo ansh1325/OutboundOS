@@ -965,7 +965,7 @@ class IMAPPoller:
                                 website=cal_lead.get("website", ""),
                                 location=cal_lead.get("location", ""),
                                 inbox_email=account.get("email", ""),
-                                conversation_summary="Meeting auto-booked via Calendly notification; all outreach paused and handed to Ansh.",
+                                conversation_summary="Meeting auto-booked via Calendly notification; all automated outreach paused for personal handoff.",
                                 dedup_key=f"cal_{msg_id}",
                                 auto_replied=False,
                             )

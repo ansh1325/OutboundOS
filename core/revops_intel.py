@@ -72,7 +72,8 @@ class RevOpsIntelligence:
             }
 
             # 3. Sequence Step Attribution (Touches 1-5)
-            cursor.execute("""
+            camp_join_filter = "AND l.campaign_id = ?" if campaign_id else ""
+            cursor.execute(f"""
             SELECT
                 o.sequence_step,
                 COUNT(*) AS sent_count,
@@ -83,9 +84,10 @@ class RevOpsIntelligence:
             WHERE COALESCE(o.is_warmup, 0) = 0
               AND o.sequence_step BETWEEN 1 AND 5
               AND o.status IN ('sent', 'bounced')
+              {camp_join_filter}
             GROUP BY o.sequence_step
             ORDER BY o.sequence_step ASC
-            """)
+            """, params)
             step_attribution: List[Dict[str, Any]] = [
                 {
                     "step": r["sequence_step"],
@@ -97,7 +99,7 @@ class RevOpsIntelligence:
             ]
 
             # 4. Top Performing Touch-1 Subject Lines (non-warmup)
-            cursor.execute("""
+            cursor.execute(f"""
             SELECT
                 o.subject,
                 COUNT(*) AS sends,
@@ -109,14 +111,15 @@ class RevOpsIntelligence:
               AND o.sequence_step = 1
               AND o.status = 'sent'
               AND o.subject IS NOT NULL AND o.subject != ''
+              {camp_join_filter}
             GROUP BY o.subject
             ORDER BY replies DESC, sends DESC
             LIMIT 8
-            """)
+            """, params)
             top_subjects = [dict(r) for r in cursor.fetchall()]
 
             # 4b. Multi-Armed Bandit Angle Attribution
-            cursor.execute("""
+            cursor.execute(f"""
             SELECT
                 o.angle_tag,
                 COUNT(*) AS sends,
@@ -128,9 +131,10 @@ class RevOpsIntelligence:
               AND o.sequence_step = 1
               AND o.status = 'sent'
               AND o.angle_tag IS NOT NULL AND o.angle_tag != ''
+              {camp_join_filter}
             GROUP BY o.angle_tag
             ORDER BY replies DESC, sends DESC
-            """)
+            """, params)
             angle_attribution = []
             for r in cursor.fetchall():
                 d = dict(r)

@@ -7,7 +7,9 @@ async def generate_outreach_sequence(
     website: str,
     offer: str,
     audit_data: Dict[str, Any],
-    funnel_slug: str
+    funnel_slug: str,
+    icp: str = "",
+    strategy_json: Any = None,
 ) -> Dict[str, Any]:
     """
     Generates high-converting permission-first outbound messaging:
@@ -63,22 +65,43 @@ Return a JSON object with:
     if not isinstance(copy_result, dict):
         copy_result = {}
 
-    subject = copy_result.get("email_subject") or f"quick observation: {company_name}"
-    step1 = copy_result.get("email_step_1") or (
-        f"Hey {company_name} team,\n\n"
-        f"I built a small tool that sits behind a crew's main phone line so missed emergency calls trigger a quick text for the homeowner's address and a damage photo.\n\n"
-        f"Open to a quick look, or already handled cleanly?"
-    )
+    from core.campaign_profile import resolve_campaign_profile
+    profile = resolve_campaign_profile(icp=icp, offer=offer, strategy_json=strategy_json)
+    sender_name = profile["sender_name"]
+
+    subject = copy_result.get("email_subject") or f"quick note: {company_name}"
+    if profile["is_restoration"]:
+        fb_step1 = (
+            f"Hey {company_name} team,\n\n"
+            f"I built a small tool that sits behind a crew's main phone line so missed emergency calls trigger a quick text for the homeowner's address and a damage photo.\n\n"
+            f"Open to a quick look, or already handled cleanly?\n\n- {sender_name}"
+        )
+        fb_sms = f"Hey {company_name} team - put together a quick missed-call intake preview here: {public_url} - open to a quick look?"
+        fb_li = f"Hey! Put together a quick missed-call photo intake preview for {company_name}. Happy to share the link if useful!"
+    elif profile["is_job_search"]:
+        fb_step1 = (
+            f"Hi {company_name} team,\n\n"
+            f"Following what you're building at {company_name} — {profile['offer']}.\n\n"
+            f"Open to a quick look at my work or an engineering chat?\n\n- {sender_name}"
+        )
+        fb_sms = f"Hi {company_name} team - shared a brief engineering overview here: {public_url}"
+        fb_li = f"Hi! Following {company_name}'s engineering work - happy to share relevant shipped projects if helpful."
+    else:
+        fb_step1 = (
+            f"Hi {company_name} team,\n\n"
+            f"We help teams like {company_name} with {profile['offer']} without adding operational overhead.\n\n"
+            f"Open to a brief walkthrough, or already covered cleanly right now?\n\n- {sender_name}"
+        )
+        fb_sms = f"Hi {company_name} team - put together a brief overview tailored to your workflow: {public_url}"
+        fb_li = f"Hi! Put together a brief walkthrough for {company_name} around {profile['offer']}. Happy to share if useful."
+
+    step1 = copy_result.get("email_step_1") or fb_step1
     step2 = copy_result.get("email_step_2") or (
         f"Hey, here is the overview we put together for {company_name}:\n{public_url}\n\n"
-        f"Happy to answer any questions over email."
+        f"Happy to answer any questions over email.\n\n- {sender_name}"
     )
-    sms = copy_result.get("sms_message") or (
-        f"Hey {company_name} team — put together a quick missed-call intake preview here: {public_url} - open to a quick look?"
-    )
-    linkedin = copy_result.get("linkedin_dm") or (
-        f"Hey! Put together a quick missed-call photo intake preview for {company_name}. Happy to share the link if useful!"
-    )
+    sms = copy_result.get("sms_message") or fb_sms
+    linkedin = copy_result.get("linkedin_dm") or fb_li
 
     return {
         "email_subject": subject,
