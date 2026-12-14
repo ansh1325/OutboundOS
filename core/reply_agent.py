@@ -88,6 +88,14 @@ HELPDESK_AUTO_ACK_PATTERNS = (
     r"\b(?:do\s+not|please\s+don'?t)\s+reply\s+to\s+this\s+(?:automated|system)\s+(?:message|email|notification)\b",
 )
 
+OUT_OF_OFFICE_PATTERNS = (
+    r"\bi\s+am\s+(?:currently\s+)?(?:out\s+of\s+(?:the\s+)?office|away\s+from\s+(?:the\s+)?office|on\s+(?:vacation|pto|leave|maternity|paternity)|traveling\s+for\s+business)\b",
+    r"\breturning\s+to\s+(?:the\s+)?office\s+on\b",
+    r"\blimited\s+access\s+to\s+e-?mails?\b",
+    r"\b(?:automatic|auto)[-\s]?reply\s*[:\-]\s*(?:out\s+of\s+office|away|vacation)\b",
+    r"^\s*(?:auto(?:matic)?\s+reply|out\s+of\s+(?:the\s+)?office)\b",
+)
+
 AI_CLICHE_PATTERNS = (
     "i hear you—",
     "i hear you--",
@@ -161,6 +169,13 @@ def is_helpdesk_auto_ack(raw_reply: str, from_email: str = "", subject: str = ""
         if any(tok in combined for tok in ("received", "ticket", "request", "support staff", "support team", "do not reply")):
             return True
     return False
+
+
+def is_out_of_office_reply(raw_reply: str, subject: str = "") -> bool:
+    """Deterministic Out-of-Office detector so travel/vacation responders never turn into fake hot deals on LLM fallback."""
+    fresh = _extract_fresh_reply_text(raw_reply)
+    combined = f"{(subject or '').strip()}\n{fresh}".strip()
+    return _matches_any(OUT_OF_OFFICE_PATTERNS, combined)
 
 
 def _compute_reply_age_and_dt(reply_date: str):
@@ -594,6 +609,14 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                 "chosen_actions": ["NONE"],
                 "recommended_response": "",
                 "reasoning": "Automated helpdesk / ticketing receipt detected (not a human prospect reply).",
+            }
+        elif is_out_of_office_reply(reply_text, subject=reply_subject):
+            analysis = {
+                "intent": "OUT_OF_OFFICE",
+                "is_hot_lead": False,
+                "chosen_actions": ["NONE"],
+                "recommended_response": "",
+                "reasoning": "Deterministic Out-of-Office / business-travel auto-responder detected.",
             }
         elif is_wrong_recipient_reply(reply_text):
             analysis = {

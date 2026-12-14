@@ -917,8 +917,9 @@ class TestAutonomousGTMAgent(unittest.TestCase):
 
         with patch("core.human_followup_tracker.datetime") as mock_hf_dt, \
              patch("core.notifier.notifier.send_telegram_alert", side_effect=_fake_tg):
-            from datetime import datetime as _dt
-            mock_hf_dt.now.return_value = _dt(2026, 12, 14, 14, 0, 0)
+            from datetime import datetime as _dt, timedelta as _td
+            _shift_h0 = 8 if _dt.now().hour < 8 else 0
+            mock_hf_dt.now.side_effect = lambda tz=None: _dt.now(tz) + _td(hours=_shift_h0)
             mock_hf_dt.fromisoformat.side_effect = _dt.fromisoformat
             hf_res = asyncio.run(human_followup_tracker.check_and_notify_due_followups())
         self.assertEqual(hf_res["notified"], 1)
@@ -1370,9 +1371,10 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(sys_cnt, 0)
 
         # Immediately after inbound reply (0h elapsed), human_followup_tracker must wait 48h (not nudge prematurely)
-        dt_midday = datetime(2026, 12, 14, 14, 0, 0)
+        _shift_h = 8 if datetime.now().hour < 8 else 0
+        _fake_now = lambda tz=None: datetime.now(tz) + timedelta(hours=_shift_h)
         with patch("core.human_followup_tracker.datetime") as mock_dt:
-            mock_dt.now.return_value = dt_midday
+            mock_dt.now.side_effect = _fake_now
             mock_dt.fromisoformat.side_effect = datetime.fromisoformat
             hf_early = asyncio.run(human_followup_tracker.check_and_notify_due_followups())
         self.assertEqual(hf_early["notified"], 0)
@@ -1387,7 +1389,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         conn.close()
         with patch("core.human_followup_tracker.datetime") as mock_dt, \
              patch("core.notifier.notifier.send_telegram_alert", return_value=True):
-            mock_dt.now.return_value = dt_midday
+            mock_dt.now.side_effect = _fake_now
             mock_dt.fromisoformat.side_effect = datetime.fromisoformat
             hf_due = asyncio.run(human_followup_tracker.check_and_notify_due_followups())
         self.assertEqual(hf_due["notified"], 1)
@@ -1452,12 +1454,15 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(len(tg_posts), 1)
         _RECENT_TG_HASHES.clear()
 
-        # Verify helpdesk auto-ticket shield (Zendesk/Freshdesk) suppresses fake hot leads & corporate domains beat freemail priority
-        from core.reply_agent import is_helpdesk_auto_ack
+        # Verify helpdesk auto-ticket shield (Zendesk/Freshdesk) & deterministic Out-of-Office guard
+        from core.reply_agent import is_helpdesk_auto_ack, is_out_of_office_reply
         from core.lead_replenisher import _score_lead_priority, is_clean_lead_email
         zd_body = "##- Please type your reply above this line -##\nYour request (69139) has been received and is being reviewed by our support staff."
+        ooo_body = "Hello,\n\nThank for your email. I am traveling for business this week returning to the office on Thursday December 17th."
         self.assertTrue(is_helpdesk_auto_ack(zd_body, from_email="support@indianamold.zendesk.com", subject="Re: quick q"))
         self.assertFalse(is_helpdesk_auto_ack("Yes please show us", from_email="liam@plumbing.com", subject="Re: quick q"))
+        self.assertTrue(is_out_of_office_reply(ooo_body, subject="Re: quick q"))
+        self.assertFalse(is_out_of_office_reply("Yes please show us", subject="Re: quick q"))
         self.assertGreater(_score_lead_priority("john@acmerest.com", "John Doe"), _score_lead_priority("acmerest@gmail.com", "John Doe"))
         self.assertFalse(is_clean_lead_email("tickets@acmerest.com", website_domain="acmerest.com"))
 

@@ -194,7 +194,7 @@ class LLMClient:
                                 ra = float(resp.headers.get("retry-after", "2.0") or 2.0)
                             except ValueError:
                                 ra = 2.0
-                            if "tokens per day" in body_low or "tpd" in body_low:
+                            if any(tok in body_low for tok in ("tokens per day", "tpd", "requests per day", "rpd")):
                                 m_reset = _re.search(r"try\s+again\s+in\s+(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", body_low)
                                 wait_tpd = ra
                                 if m_reset:
