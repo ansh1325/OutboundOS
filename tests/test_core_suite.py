@@ -1452,6 +1452,60 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(len(tg_posts), 1)
         _RECENT_TG_HASHES.clear()
 
+        # Verify helpdesk auto-ticket shield (Zendesk/Freshdesk) suppresses fake hot leads & corporate domains beat freemail priority
+        from core.reply_agent import is_helpdesk_auto_ack
+        from core.lead_replenisher import _score_lead_priority, is_clean_lead_email
+        zd_body = "##- Please type your reply above this line -##\nYour request (69139) has been received and is being reviewed by our support staff."
+        self.assertTrue(is_helpdesk_auto_ack(zd_body, from_email="support@indianamold.zendesk.com", subject="Re: quick q"))
+        self.assertFalse(is_helpdesk_auto_ack("Yes please show us", from_email="liam@plumbing.com", subject="Re: quick q"))
+        self.assertGreater(_score_lead_priority("john@acmerest.com", "John Doe"), _score_lead_priority("acmerest@gmail.com", "John Doe"))
+        self.assertFalse(is_clean_lead_email("tickets@acmerest.com", website_domain="acmerest.com"))
+
+        l_zd = save_lead(cid, {"company_name": "Indiana Mold Test", "email": "info@indianamoldtest.com"})
+        conn = get_connection()
+        conn.execute("UPDATE leads SET status = 'contacted', human_handoff = 0, assigned_account_id = ? WHERE id = ?", (acc_act, l_zd))
+        conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at, message_id) VALUES (?, ?, 'email', 'quick q - indiana', 'hi', 1, 'sent', CURRENT_TIMESTAMP, '<zd-1>')", (l_zd, acc_act))
+        conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status) VALUES (?, ?, 'email', 'Re: quick q - indiana', 'fu', 2, 'drafted')", (l_zd, acc_act))
+        conn.commit()
+        conn.close()
+
+        zd_msg = {
+            "mid": b"2",
+            "folder": "INBOX",
+            "from_email": "support@indianamoldtest.zendesk.com",
+            "from_name": "Indiana Mold Test",
+            "subject": "Re: quick q - indiana",
+            "body": zd_body,
+            "message_id": "<zd-ack-1>",
+            "in_reply_to": "<zd-1>",
+            "date": "Mon, 14 Dec 2026 11:00:00 +0000",
+        }
+        def _fake_exec_zd(executor, func, *args):
+            fut = asyncio.get_running_loop().create_future()
+            fut.set_result(([zd_msg], []) if getattr(func, "__name__", "") == "sync_fetch" else None)
+            return fut
+
+        hot_alerts = []
+        async def _track_hot(*a, **k):
+            hot_alerts.append(k)
+            return {"telegram_alert": True}
+
+        with patch("asyncio.BaseEventLoop.run_in_executor", side_effect=_fake_exec_zd), \
+             patch("core.notifier.notifier.dispatch_hot_lead_alert", side_effect=_track_hot):
+            zd_events = asyncio.run(imap_poller.poll_account({"id": acc_act, "email": "act1@testdom.com", "smtp_user": "act1@testdom.com", "smtp_host": "smtp.gmail.com", "smtp_password": "pw"}))
+
+        self.assertEqual(zd_events, [])
+        self.assertEqual(hot_alerts, [])
+        conn = get_connection()
+        zd_lead_row = dict(conn.execute("SELECT status, human_handoff FROM leads WHERE id = ?", (l_zd,)).fetchone())
+        zd_drafts = conn.execute("SELECT COUNT(*) FROM outreach WHERE lead_id = ? AND status = 'drafted'", (l_zd,)).fetchone()[0]
+        zd_pm = conn.execute("SELECT detected_intent FROM processed_inbox_messages WHERE message_id = '<zd-ack-1>'").fetchone()["detected_intent"]
+        conn.close()
+        self.assertEqual(zd_lead_row["status"], "completed_no_reply")
+        self.assertEqual(zd_lead_row["human_handoff"], 0)
+        self.assertEqual(zd_drafts, 0)
+        self.assertEqual(zd_pm, "AUTO_TICKET_ACK")
+
 
 if __name__ == "__main__":
     unittest.main()

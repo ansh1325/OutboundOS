@@ -69,6 +69,25 @@ POST_CLOSE_PASSIVE_PATTERNS = (
     r"\blet\s+us\s+know\s+if\s+anything\s+further\b",
 )
 
+HELPDESK_SENDER_DOMAINS = (
+    "zendesk.com",
+    "freshdesk.com",
+    "helpscout.net",
+    "intercom-mail.com",
+    "zohodesk.com",
+    "kayako.com",
+    "atlassian.net",
+)
+
+HELPDESK_AUTO_ACK_PATTERNS = (
+    r"please\s+type\s+your\s+reply\s+above\s+this\s+line",
+    r"\byour\s+request\s*\(\s*#?\d+\s*\)\s+has\s+been\s+received\b",
+    r"\bbeing\s+reviewed\s+by\s+our\s+support\s+(?:staff|team)\b",
+    r"\bticket\s*(?:id|#|number)\s*[:#]?\s*\d{3,}.*\b(?:received|created|logged|submitted|open)\b",
+    r"\bthis\s+email\s+is\s+a\s+service\s+from\b.*\b(?:zendesk|delivered\s+by)\b",
+    r"\b(?:do\s+not|please\s+don'?t)\s+reply\s+to\s+this\s+(?:automated|system)\s+(?:message|email|notification)\b",
+)
+
 AI_CLICHE_PATTERNS = (
     "i hear you—",
     "i hear you--",
@@ -127,6 +146,21 @@ def is_polite_decline_reply(raw_reply: str) -> bool:
     if "?" in fresh and re.search(r"\b(?:are\s+we|do\s+we|would|how|can|what)\b", fresh):
         return False
     return _matches_any(POLITE_DECLINE_PATTERNS, fresh)
+
+
+def is_helpdesk_auto_ack(raw_reply: str, from_email: str = "", subject: str = "") -> bool:
+    """Detects automated helpdesk/ticketing receipts (Zendesk, Freshdesk, Intercom, etc.) so they never create fake hot leads."""
+    from_low = (from_email or "").strip().lower()
+    dom = from_low.split("@", 1)[1] if "@" in from_low else ""
+    subj_low = (subject or "").strip().lower()
+    body_low = (raw_reply or "").strip().lower()
+    combined = f"{subj_low}\n{body_low}"
+    if any(re.search(pat, combined, re.IGNORECASE | re.DOTALL) for pat in HELPDESK_AUTO_ACK_PATTERNS):
+        return True
+    if dom and any(dom == hd or dom.endswith("." + hd) for hd in HELPDESK_SENDER_DOMAINS):
+        if any(tok in combined for tok in ("received", "ticket", "request", "support staff", "support team", "do not reply")):
+            return True
+    return False
 
 
 def _compute_reply_age_and_dt(reply_date: str):
@@ -552,6 +586,14 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                 "chosen_actions": ["NONE"],
                 "recommended_response": "",
                 "reasoning": "Deterministic opt-out or boundary phrase detected in prospect reply.",
+            }
+        elif is_helpdesk_auto_ack(reply_text, from_email=reply_from_email, subject=reply_subject):
+            analysis = {
+                "intent": "OUT_OF_OFFICE",
+                "is_hot_lead": False,
+                "chosen_actions": ["NONE"],
+                "recommended_response": "",
+                "reasoning": "Automated helpdesk / ticketing receipt detected (not a human prospect reply).",
             }
         elif is_wrong_recipient_reply(reply_text):
             analysis = {

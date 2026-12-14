@@ -58,6 +58,8 @@ def _score_lead_priority(email: str, decision_maker: str, pitch_angle: str = "",
     """Scores leads 0-100 so nimble independent shops and named decision-makers (shortest close line) are contacted FIRST."""
     score = 86.0
     em = (email or "").lower().strip()
+    dom = em.split("@", 1)[1] if "@" in em else ""
+    is_freemail = dom in FREE_EMAIL_DOMAINS
     if any(em.startswith(p) for p in BUREAUCRATIC_PREFIXES):
         score = 38.0
     elif any(em.startswith(p) for p in HIGH_BOUNCE_ROLE_PREFIXES):
@@ -65,7 +67,9 @@ def _score_lead_priority(email: str, decision_maker: str, pitch_angle: str = "",
     elif any(em.startswith(p) for p in GENERIC_ROLE_PREFIXES):
         score = 54.0
     else:
-        score += 12.0
+        score += 4.0 if is_freemail else 12.0
+    if is_freemail:
+        score -= 16.0
     if decision_maker and decision_maker.strip().lower() not in ("owner", "team", "unknown", "", "master plumber"):
         score += 4.0
     if pitch_angle:
@@ -639,7 +643,8 @@ def is_clean_lead_email(
     if (not allow_career_roles) and any(b in email_domain for b in ('servpro', 'puroclean', 'pauldavis', 'servicemaster', 'advantaclean', 'mrrooter', 'rooter2', 'restoration1', 'restorationone', 'firstonsite', 'blusky', 'rytech')):
         return False
     junk_prefixes = [
-        'sentry', 'wixpress', 'support@', 'privacy@', 'abuse@', 'noreply', 'no-reply',
+        'sentry', 'wixpress', 'support@', 'tickets@', 'ticket@', 'zendesk@', 'freshdesk@', 'helpscout@',
+        'privacy@', 'abuse@', 'noreply', 'no-reply',
         'mailer-daemon', 'donotreply', 'webmaster@', 'hostmaster@', 'admin@', 'helpdesk@',
         'billing@', 'postmaster@', 'marketing@', 'press@',
         'media@', 'feedback@', 'sales@', 'purchaseorder@', 'accounting@', 'invoices@',

@@ -1017,6 +1017,24 @@ class IMAPPoller:
                         loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
                     continue
 
+                from core.reply_agent import is_helpdesk_auto_ack
+                if is_helpdesk_auto_ack(reply.get("body", ""), from_email=from_email, subject=reply.get("subject", "")):
+                    cursor.execute(
+                        """
+                        INSERT OR IGNORE INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent)
+                        VALUES (?, ?, ?, ?, 'AUTO_TICKET_ACK')
+                        """,
+                        (account.get("id"), msg_id, from_email, reply["subject"]),
+                    )
+                    cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead["id"],))
+                    if (lead.get("status") or "").lower() not in ("hot_deal_in_progress", "meeting_booked", "call_booked", "won") and int(lead.get("human_handoff") or 0) == 0:
+                        cursor.execute("UPDATE leads SET status = 'completed_no_reply', human_handoff = 0 WHERE id = ?", (lead["id"],))
+                    conn.commit()
+                    if reply.get("folder") == "INBOX":
+                        loop.run_in_executor(None, _apply_imap_flags, user, pwd, imap_host, reply["mid"], "(\\Seen)")
+                    print(f"[IMAPPoller] 🎫 Helpdesk ticket auto-receipt suppressed cleanly for {lead.get('company_name')} ({from_email}).")
+                    continue
+
                 if int(lead.get("human_handoff") or 0) == 1:
                     cursor.execute(
                         """
