@@ -174,7 +174,19 @@ class SequenceManager:
         pool_pre = account_pool.get_pool_summary()
         active_cnt = max(1, sum(1 for a in pool_pre.get("accounts", []) if a.get("status") == "active"))
         rem_cap_pre = int(pool_pre.get("remaining_capacity", 0) or 0)
-        eff_cooldown = cooldown_seconds if cooldown_seconds is not None else self._compute_adaptive_cooldown_seconds(rem_cap_pre, active_cnt)
+        base_cd = self._compute_adaptive_cooldown_seconds(rem_cap_pre, active_cnt)
+        if cooldown_seconds is not None:
+            eff_cooldown = cooldown_seconds
+        else:
+            from zoneinfo import ZoneInfo as _ZI
+            pt_hr_c = datetime.now(_ZI("America/Los_Angeles")).hour
+            per_acc_rem = rem_cap_pre / max(1, active_cnt)
+            if pt_hr_c >= 14:
+                eff_cooldown = min(base_cd, 240)
+            elif per_acc_rem >= 12:
+                eff_cooldown = min(base_cd, 360)
+            else:
+                eff_cooldown = min(base_cd, 420)
         is_catchup = eff_cooldown < 180
 
         # Group by lead ID to find the highest completed step
@@ -523,7 +535,16 @@ class SequenceManager:
         pool_now = account_pool.get_pool_summary()
         active_cnt = max(1, sum(1 for a in pool_now.get("accounts", []) if a.get("status") == "active"))
         rem_cap_now = int(pool_now.get("remaining_capacity", 0) or 0)
-        eff_cooldown = self._compute_adaptive_cooldown_seconds(rem_cap_now, active_cnt)
+        base_cd_now = self._compute_adaptive_cooldown_seconds(rem_cap_now, active_cnt)
+        from zoneinfo import ZoneInfo as _ZI
+        pt_hr_now = datetime.now(_ZI("America/Los_Angeles")).hour
+        per_acc_now = rem_cap_now / max(1, active_cnt)
+        if pt_hr_now >= 14:
+            eff_cooldown = min(base_cd_now, 240)
+        elif per_acc_now >= 12:
+            eff_cooldown = min(base_cd_now, 360)
+        else:
+            eff_cooldown = min(base_cd_now, 420)
         is_catchup = eff_cooldown < 180
 
         # Step 1: Send due follow-ups first
@@ -749,7 +770,7 @@ class SequenceManager:
                 if wait_sec is None:
                     exhausted_pools.add(pool_key)
                     continue
-                if pool_key in waited_pools or wait_sec > 240:
+                if pool_key in waited_pools or wait_sec > 35:
                     held_cooldown += 1
                     held_pools.add(pool_key)
                     continue

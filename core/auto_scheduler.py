@@ -22,6 +22,7 @@ class AutoScheduler:
     def __init__(self):
         self._task: Optional[asyncio.Task] = None
         self._imap_task: Optional[asyncio.Task] = None
+        self._replenish_task: Optional[asyncio.Task] = None
         self._cycle_lock: asyncio.Lock = asyncio.Lock()
         self._is_active: bool = False
         self._check_interval_seconds: int = 900  # Retry every 15 mins while waiting for US hours
@@ -351,15 +352,15 @@ class AutoScheduler:
                     retry_secs = max(90, min(max_wait, eff_cd))
                 else:
                     retry_secs = 90
-                self._held_retry_until = now_local + timedelta(seconds=retry_secs)
+                self._held_retry_until = datetime.now() + timedelta(seconds=retry_secs)
                 print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Cooldown-queued: {held_cooldown}, Remaining capacity: {remaining_after}). Next wave in {retry_secs}s.")
             elif held_outside > 0 and remaining_after > 0:
                 # Prospects waiting for audience-custom peak reply windows or US business hours
-                self._held_retry_until = now_local + timedelta(minutes=10)
+                self._held_retry_until = datetime.now() + timedelta(minutes=10)
                 print(f"[AutoScheduler] {held_outside} prospect(s) held for audience peak reply windows (Remaining capacity: {remaining_after}). Retrying in 10 mins.")
             elif remaining_after > 0:
                 # Capacity remains today (e.g. replenisher reservoir ran thin); check again when replenish cooldown expires
-                self._held_retry_until = now_local + timedelta(minutes=12)
+                self._held_retry_until = datetime.now() + timedelta(minutes=12)
                 print(f"[AutoScheduler] Capacity remains today ({remaining_after}); retrying lead replenishment & dispatch in 12 mins.")
             else:
                 self._held_retry_until = None
@@ -464,7 +465,13 @@ class AutoScheduler:
                     print(f"[AutoScheduler] Peer warmup round completed: {warmup_res}")
                 except Exception as e:
                     print(f"[AutoScheduler] Warmup round warning: {e}")
-            await self._run_replenish_if_due(now_str)
+            from core.lead_replenisher import lead_replenisher
+            cids = self._get_active_campaign_ids()
+            min_buf = min((lead_replenisher.get_uncontacted_lead_count(cid) for cid in cids), default=0) if cids else 0
+            if min_buf < 15:
+                await self._run_replenish_if_due(now_str)
+            elif not self._replenish_task or self._replenish_task.done():
+                self._replenish_task = asyncio.create_task(self._run_replenish_if_due(now_str))
 
         if self._hours_since_state("last_reactivation_run", min_hours=2.0):
             try:

@@ -704,7 +704,7 @@ def _is_generic_brand(name: str) -> bool:
         return True
     if re.match(r"^\d+\s+", low) or sum(1 for c in low if c.isdigit()) >= 4 or re.search(r"\(\d{3}\)|\d{3}[-.\s]\d{3}", low):
         return True
-    if low in ("about us", "home", "contact", "contact us", "services", "iicrc", "same", "storm damage", "orlando office", "my blog", "just another wordpress site", "home page", "welcome"):
+    if low in ("about us", "home", "contact", "contact us", "services", "iicrc", "same", "storm damage", "orlando office", "my blog", "blog", "news", "article", "articles", "guide", "guides", "wiki", "just another wordpress site", "home page", "welcome"):
         return True
     if re.match(r"^[a-z .'-]+,\s*[a-z]{2}$", low):
         return True
@@ -1606,6 +1606,8 @@ class LeadReplenisher:
                     href_lower = href.lower()
                     if 'bing.com/aclick' in href_lower or 'googleadservices.com' in href_lower:
                         continue
+                    if any(seg in href_lower for seg in ('/blog/', '/blogs/', '/article/', '/articles/', '/news/', 'kin.com/')):
+                        continue
                     if _is_poisoned_host(href) or is_blocked_candidate_url(href, allow_global_orgs=allow_global):
                         continue
 
@@ -1615,7 +1617,7 @@ class LeadReplenisher:
 
                     clean_dom_no_tld = domain.split('.')[0]
                     clean_name = _clean_brand(title, clean_dom_no_tld)
-                    if len(clean_name) < 3:
+                    if len(clean_name) < 3 or _is_generic_brand(clean_name):
                         continue
 
                     # Extract any clean email directly visible in the SERP snippet as a fast hint

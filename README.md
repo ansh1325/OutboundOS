@@ -1,8 +1,8 @@
 # OutboundOS
 
-**Self-hosted multi-inbox outbound email, peer warmup, verification, and autonomous reply-handling system.**
+**Self-hosted multi-inbox outbound email, P2P warmup, deliverability verification, and autonomous reply-handling engine.**
 
-Built with Python, FastAPI, asyncio, and SQLite (WAL mode). Connect multiple sender accounts across Google Workspace/Gmail, Outlook/M365, Namecheap PrivateEmail, Zoho, or custom SMTP/IMAP; configure one or more LLM providers (Groq, Gemini, OpenAI, Anthropic, Zhipu GLM, OpenRouter, or local Ollama); define your ICP in `/chat`; and run continuously on a local workstation or Linux VPS (ARM64 / x86_64).
+Built with Python, FastAPI, asyncio, and SQLite (WAL mode). Supports multi-campaign inbox isolation (`general_b2b`, `job_search`, `missed_call_restoration`) across Google Workspace/Gmail, Outlook/M365, Namecheap PrivateEmail, Zoho, or custom SMTP/IMAP, backed by automatic multi-provider LLM failover (Groq, Gemini, OpenAI, Anthropic, Zhipu GLM, OpenRouter, or local Ollama) on a workstation or Linux VPS (ARM64 / x86_64).
 
 ---
 
@@ -72,18 +72,23 @@ flowchart TD
 
 ### Key Technical Capabilities
 
-- **1-on-1 Human Handoff & `[Gmail]/Sent Mail` Sync (`core/human_followup_tracker.py`, `core/imap_poller.py`):**
-  - Resolves cross-domain conversation threads using `In-Reply-To`/`References` headers and `processed_inbox_messages`, synchronizes manual replies sent directly inside Gmail (`HUMAN_GMAIL_SENT`), and updates `human_last_outbound_at` and `human_last_nudge_at`.
-  - Sets `human_handoff = 1` on demo/walkthrough requests, `MEETING_READY`, `ASYNC_DEAL_READY`, and CRM locks to halt automated sequences and reactivation sweeps. Fires spaced reminders (`+48h -> +72h -> +96h -> +120h -> +144h`, quiet-hour gated, capped at 5), then switches permanently to reply-only alerts.
-- **RFC 3464 Bounce Telemetry, SERP/Crawl Resilience & HealthGate (`core/imap_poller.py`, `core/delivery_recovery.py`, `core/lead_replenisher.py`, `core/hunter_engine.py`, `core/account_pool.py`):**
-  - Parses `X-Failed-Recipients`, `message/delivery-status`, `message/rfc822`, and raw SMTP diagnostic codes (`451`/`550`/`552`/`69585`) from MIME bounce reports and separates sender-side reputation blocks (`sender_blocked`), temporary deferrals (`4xx`/`552` OverQuota), transient DNS timeouts, dead domains (`NXDOMAIN`), and genuine recipient hard bounces (`550 5.1.1`).
-  - Protects innocent prospects on sender blocks by re-routing undone sends to healthy inboxes with fresh copy while tripping `HealthGate` warmup cooldowns on blocked sender accounts, and runs periodic website alternate-email rescue (`rescue_bounced_leads_batch`) for hard-bounced or full-mailbox leads on live domains.
-  - Filters relative SERP redirects (`/go/v1/`), supports throttled Yahoo organic `/RU=` extraction alongside `DDGS`, isolates per-host `asyncio.wait_for` crawl timeouts (`11s`), blocks SEO doorway domains, and prevents unprobed role addresses from receiving false `verified` scores when outbound Port 25 is blocked.
-  - Computes inbox bounce rates over `status IN ('sent', 'bounced')`, resets telemetry windows via `health_reset_at` on credential re-import, keeps `warmup_only` accounts in peer warmup rotation, holds follow-ups during 24h `warmup_only` rests to preserve thread integrity, and separates transient socket timeouts from credential lockouts.
-- **Calendly Booking Sync & Reactivation Guard (`core/imap_poller.py`, `core/reactivation_agent.py`, `app.py`):**
-  - Matches `notifications@calendly.com` and `calendar-notification@google.com` booking emails in IMAP (alongside HMAC-verified `POST /api/webhooks/calendly`), promotes matched leads to `meeting_booked`, cancels pending drafted touches, and excludes `meeting_booked` rows from reactivation sweeps.
-- **LLM Resilience, Lock-Free DB Scheduling & CRM (`core/llm_client.py`, `core/reply_agent.py`, `core/auto_scheduler.py`, `core/crm_engine.py`):**
-  - Passes structured `response_format` in `json_mode` (`max_tokens=2048` with clean fallback on `json_validate_failed`), respects Groq TPD retry headers, runs scheduler cycles outside blocking heartbeats, avoids holding SQLite locks across `asyncio.sleep` or network awaits, runs 12h `PRAGMA wal_checkpoint(TRUNCATE)` with rolling 5-day backups, and exposes `/crm` Kanban stages, thread replies, and DNS/SPF/DMARC diagnostics (`/api/hunter/verify-email`).
+- **Multi-Campaign Profile & Pool Isolation (`core/campaign_profile.py`, `core/targeting_chat.py`, `core/account_pool.py`):**
+  - Resolves per-campaign mode, sender persona, allowed touch count, and scoped account tags (`allowed_account_ids`, `account_tag`, `strict_inbox_isolation`), keeping agencies, custom B2B offers, and job/internship campaigns isolated across separate inboxes, copywriters, and timezones without cross-campaign bleed.
+  - Scales daily capacity linearly with fleet size using Health-Gated active-day ramps (28-day new, 14-day aged, 0-day flat), mandatory 12h new-inbox soak, rolling 7-day bounce/block `HealthGate` throttling (50% cut or 24h `warmup_only` rest), and automatic credential lockout detection (`auth_required`).
+- **RFC 3464 Bounce Telemetry, Reputation Shield & Pre-Send Guards (`core/imap_poller.py`, `core/delivery_recovery.py`, `core/sequence_manager.py`):**
+  - Parses `X-Failed-Recipients`, `message/delivery-status`, `message/rfc822`, and raw SMTP diagnostic codes (`4xx`/`5xx`/`69585`) from MIME DSN reports to classify `domain_dead` (`NXDOMAIN`), `soft_bounce_temp` (`451`/`552` OverQuota), `recipient_hard_bounce` (`550 5.1.1`), `recipient_policy_blocked` (`550 5.7.520` forwarding/Mimecast/Proofpoint/Barracuda blocks), and Gmail `69585` `sender_blocked` throttling.
+  - Immediately suppresses recipient-policy blocks (`suppression_list`), enforces a strict lifetime block cap (max 2 blocks across the entire lead before permanent quarantine), restricts hard-bounce rescue (`rescue_bounced_leads_batch`) to SMTP-`verified` addresses, and filters suppressed, previously bounced, or repeatedly blocked leads in pre-send Touch 1 and cadence SQL queries.
+- **Verification Pipeline & Scraping Hygiene (`core/hunter_engine.py`, `core/nominative_enricher.py`, `core/lead_replenisher.py`):**
+  - Performs DNS `MX` + RFC 7505 Null MX (`.`), `SPF`/`DMARC` TXT checks, catch-all detection, and `first.last@domain` SMTP `RCPT TO` probes, falling back cleanly with conservative `likely_valid` / `risky_unverified` caps when outbound Port 25 is firewalled (`has_spf`/`has_dmarc` required for unprobed domains).
+  - Filters doorway slugs, national franchises, blog/aggregator pages, automated role mailboxes (`alert@`, `schedule@`, `tickets@`, `zendesk@`), `%`-encoded addresses, and relative SERP redirects (`/go/v1/`, `/RU=`), while isolating per-host async crawls (`11s`).
+- **Non-Blocking Scheduler & Adaptive Wave Pacing (`core/auto_scheduler.py`, `core/sequence_manager.py`, `core/timezone_helper.py`):**
+  - Dispatches parallel staggered waves across active inboxes aligned with prospect local peak reply windows (`learned` + industry heuristics) while automatically shifting cooldown spacing (`240s–420s`) by remaining quota and time-to-close so daily volume finishes ahead of Pacific midnight or machine sleep.
+  - Offloads lead replenishment to non-blocking background asyncio tasks (`_replenish_task`) once minimum lead buffer is met so scraping never stalls active dispatch waves, anchors retry timers to wall-clock time, runs boot/sleep catch-up recovery, and performs 12h `PRAGMA wal_checkpoint(TRUNCATE)` with rolling 5-day SQLite backups.
+- **Deterministic Reply Shields, Human Handoff & `[Gmail]/Sent Mail` Sync (`core/reply_agent.py`, `core/imap_poller.py`, `core/human_followup_tracker.py`, `core/reactivation_agent.py`):**
+  - Applies deterministic pre-LLM guards for explicit opt-outs (`UNSUBSCRIBE`), helpdesk auto-ticket receipts (Zendesk/Freshdesk/HelpScout/Intercom `AUTO_TICKET_ACK`), Out-of-Office travel auto-responders (`OUT_OF_OFFICE`), wrong-person notices, and post-close courtesies before invoking LLM classification.
+  - Syncs manual replies sent directly from Gmail (`HUMAN_GMAIL_SENT`), locks `human_handoff = 1` cleanly, resets `human_followup_count` and alert dedup keys on fresh multi-turn `HUMAN_HANDOFF_INBOUND` replies, dispatches 5 spaced Telegram reminders (`48h -> 72h -> 96h -> 120h -> 144h`, quiet-hour gated), matches Calendly confirmations in IMAP + webhooks, and archives silent post-reactivation (`step=98`) threads after 7 days.
+- **Multi-Provider LLM Router & Alert Deduplication (`core/llm_client.py`, `core/notifier.py`, `core/crm_engine.py`):**
+  - Routes across GLM, Groq, OpenRouter, Gemini, OpenAI, Anthropic, and Ollama with `json_mode` fallback, automatic cooldown caching on Groq TPD/RPD `429` limits and `404` model errors, and key-/window-scoped Telegram alert deduplication (`dedup_key`, `dedup_hours`).
 
 ---
 
@@ -149,32 +154,36 @@ python -m unittest discover -s tests -v
 │   ├── followups.html              # Sequences, replies & inbox health monitor
 │   └── crm.html                    # Pipeline board, lead drawer & Hunter domain inspector
 ├── core/
+│   ├── campaign_profile.py         # Multi-campaign mode, persona & inbox scope resolver
+│   ├── planner.py                  # GTM campaign strategy & copy planner
 │   ├── targeting_chat.py           # Conversational ICP strategist
-│   ├── llm_client.py               # Multi-provider LLM client with automatic failover
+│   ├── llm_client.py               # Multi-provider LLM client with 429/404 failover cache
 │   ├── orchestrator.py             # High-level campaign coordinator
 │   ├── domain_onboarder.py         # Bulk domain importer, warmup math & .env helper
 │   ├── nominative_enricher.py      # Corporate email permutation & SMTP RCPT probing
 │   ├── hunter_engine.py            # DNS MX/SPF/DMARC checks & deliverability scoring
+│   ├── human_lead_finder.py        # Site contact extraction & decision-maker ranking
 │   ├── crm_engine.py               # Deal pipeline, thread drawer & Hunter queue bridge
 │   ├── account_pool.py             # Inbox rotation, 14d/28d ramp & HealthGate
-│   ├── auto_scheduler.py           # Autonomous cycle runner, boot catch-up & WAL backups
+│   ├── auto_scheduler.py           # Non-blocking cycle runner, boot catch-up & WAL backups
 │   ├── safe_mailer.py              # Paced SMTP dispatcher & suppression enforcement
-│   ├── delivery_recovery.py        # Failure classifier, sender-block rerouting & bounce rescue
+│   ├── delivery_recovery.py        # Failure classifier, lifetime block cap & bounce rescue
 │   ├── imap_poller.py              # IMAP listener, DSN bounce, Calendly & Sent Mail sync
 │   ├── peer_warmup_engine.py       # P2P warmup generator & spam/star sweeper
-│   ├── reply_agent.py              # Inbound classification, opt-out guard & AE closer
+│   ├── reply_agent.py              # Pre-LLM guards, intent classification & AE closer
+│   ├── prospect_actions.py         # Safe prospect-facing micro-actions & asset delivery
 │   ├── human_followup_tracker.py   # 5-touch spaced Telegram reminders for manual handoffs
 │   ├── ae_deal_room.py             # Objection playbooks & pre-call deal briefs
 │   ├── sales_qa_gate.py            # Pre-send 0-100 copy & hallucination QA gate
 │   ├── revops_intel.py             # Funnel telemetry & step attribution engine
-│   ├── sequence_manager.py         # 5-touch cadence & JIT follow-up dispatcher
-│   ├── reactivation_agent.py       # Stalled lead reactivation engine
+│   ├── sequence_manager.py         # 5-touch cadence & adaptive JIT wave dispatcher
+│   ├── reactivation_agent.py       # Stalled lead reactivation & 7d archival engine
 │   ├── lead_replenisher.py         # Multi-source discovery, filtering & buffer management
 │   ├── timezone_helper.py          # Regional & industry send-window enforcement
 │   ├── feedback_loop.py            # Campaign reply/bounce optimization analysis
 │   ├── power_manager.py            # Windows stay-awake guard (no-op on Linux)
 │   ├── clean_copywriter.py         # Adaptive plain-text email generator
-│   └── notifier.py                 # Telegram, Discord, ntfy.sh & email alerts
+│   └── notifier.py                 # Telegram (key-deduped), Discord, ntfy.sh & email alerts
 ├── scrapers/
 │   ├── lead_discovery.py           # Web SERP & OpenStreetMap lead discovery
 │   ├── intent_hunter.py            # Hiring-intent job board scraper

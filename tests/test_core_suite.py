@@ -1593,9 +1593,11 @@ class TestAutonomousGTMAgent(unittest.TestCase):
              patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_send), \
              patch("core.safe_mailer.safe_mailer.wait_human_delay", return_value=None), \
              patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_fake_poll):
-            asyncio.run(sequence_manager.run_daily_outreach_cycle())
+            res_cd = asyncio.run(sequence_manager.run_daily_outreach_cycle())
         self.assertNotIn("dead@zombco.com", sent_to)
         self.assertNotIn("owner@blockedco.com", sent_to)
+        self.assertLessEqual(res_cd["effective_cooldown_seconds"], 420)
+        self.assertTrue(_is_generic_brand("blog"))
 
 
 if __name__ == "__main__":
