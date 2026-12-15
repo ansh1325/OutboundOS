@@ -230,7 +230,7 @@ def score_email_confidence(
         return min(72, score), "risky_catch_all", signals
 
     # Strictly penalize high-bounce generic roles (empirical 46.7% contact@ bounce rate) when unprobed via SMTP
-    high_risk_roles = ("contact@", "inquiries@", "inquiry@", "admin@", "support@", "reception@", "booking@", "workorders@", "frontdesk@")
+    high_risk_roles = ("contact@", "inquiries@", "inquiry@", "admin@", "support@", "reception@", "booking@", "workorders@", "frontdesk@", "alert@", "alerts@", "schedule@", "dot@")
     if is_generic and smtp_state != "smtp_verified":
         if el.startswith(high_risk_roles):
             if on_site and domain_dns.get("has_spf") and domain_dns.get("has_dmarc") and domain_dns.get("provider") in ("Google Workspace", "Microsoft 365"):
@@ -248,6 +248,9 @@ def score_email_confidence(
     if on_site:
         score = 72 + (6 if domain_dns.get("has_spf") else 0) + (4 if domain_dns.get("has_dmarc") else 0) + (2 if not is_generic else 0)
         if smtp_state != "smtp_verified":
+            if not domain_dns.get("has_spf") and not domain_dns.get("has_dmarc"):
+                signals.append("Unprobed domain lacks both SPF & DMARC auth records")
+                return min(62, score - 10), "risky_unverified", signals
             # Never emit 'verified' without SMTP RCPT confirmation; unprobed on-site emails cap at likely_valid
             if is_generic:
                 score = min(74, score)

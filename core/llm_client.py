@@ -209,7 +209,10 @@ class LLMClient:
                             saw_rpm_limit = True
                             best_wait = max(best_wait, min(max(ra, 1.5), 12.0))
                             continue
-                        if resp.status_code not in (404, 503):
+                        if resp.status_code == 404:
+                            _GROQ_TPD_EXHAUSTED_UNTIL[model_name] = time.monotonic() + 3600.0
+                            continue
+                        if resp.status_code != 503:
                             break
                     if not saw_rpm_limit or round_idx == 1:
                         break

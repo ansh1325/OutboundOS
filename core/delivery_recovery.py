@@ -242,6 +242,34 @@ def classify_delivery_failure(error_or_dsn_text: str, via_imap: bool = False) ->
             "should_rescue_alt_email": True,
         }
 
+    # 4b. Recipient-side firewall/forwarding/policy rejections (never retry with another inbox)
+    is_google_sender_69585 = "69585" in low or any(tok in low for tok in ("spf", "dkim", "dmarc", "sender reputation", "poor reputation"))
+    is_recipient_policy_reject = any(
+        tok in low
+        for tok in (
+            "5.7.520",
+            "external forwarding",
+            "does not allow external forwarding",
+            "organization does not allow",
+            "client host rejected",
+            "service unavailable",
+            "rejected by recipient",
+            "recipient rejected",
+            "policy rejection",
+            "barracuda",
+            "proofpoint",
+            "mimecast",
+        )
+    ) or ((not is_google_sender_69585) and any(tok in low for tok in ("550 5.7", "554 5.7", "5.7.1")) and any(tok in low for tok in ("access denied", "not authorized", "rejected", "blocked", "denied")))
+    if is_recipient_policy_reject:
+        return {
+            "category": "recipient_hard_bounce",
+            "reason": "recipient_policy_blocked",
+            "retry_hours": 0,
+            "is_mailbox_full": False,
+            "should_rescue_alt_email": False,
+        }
+
     # 5. Sender reputation / policy / spam filter blocks (prospect mailbox IS valid)
     if any(
         tok in low
@@ -408,12 +436,12 @@ def handle_delivery_failure(
                     (account_id, diag, outreach_id),
                 )
             total_blocked = cur.execute(
-                "SELECT COUNT(*) AS c FROM outreach WHERE lead_id = ? AND sequence_step = ? AND status = 'blocked'",
-                (lead_id, step),
+                "SELECT COUNT(*) AS c FROM outreach WHERE lead_id = ? AND status = 'blocked'",
+                (lead_id,),
             ).fetchone()["c"]
 
             rerouted = False
-            if total_blocked < MAX_BLOCK_RETRIES_PER_STEP:
+            if total_blocked < MAX_BLOCK_RETRIES_PER_STEP and not is_email_suppressed(target_email or ""):
                 retry_expr = f"+{int(cls.get('retry_hours') or 4)} hours"
                 if prior_sent > 0 and step >= 2:
                     new_lead_status = "contacted"
@@ -465,6 +493,8 @@ def handle_delivery_failure(
                 _bump_recovery_counter("recovery_blocks_rerouted", 1, conn=conn)
             else:
                 new_lead_status = "completed_no_reply" if prior_sent > 0 else "blocked_delivery"
+                if target_email:
+                    add_to_suppression_list(target_email, reason="repeated_delivery_blocks", conn=conn)
                 cur.execute(
                     "UPDATE leads SET status = ?, assigned_account_id = NULL WHERE id = ?",
                     (new_lead_status, lead_id),
@@ -773,11 +803,11 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
                 continue
             c_stat = cand.get("status") or ""
             c_conf = int(cand.get("confidence") or 0)
-            c_src = cand.get("source") or ""
             sigs = " ".join(cand.get("signals") or []).lower()
-            if c_stat in ("verified", "likely_valid") and c_conf >= 65 and (
-                c_src == "website" or "smtp rcpt verified" in sigs or "smtp verified" in sigs
-            ):
+            is_smtp_confirmed = (
+                c_stat == "verified" or "smtp rcpt verified" in sigs or "smtp verified" in sigs
+            )
+            if c_conf >= 65 and is_smtp_confirmed:
                 chosen = cand
                 break
 

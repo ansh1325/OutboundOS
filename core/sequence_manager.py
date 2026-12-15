@@ -156,6 +156,9 @@ class SequenceManager:
             JOIN campaigns c ON l.campaign_id = c.id
             JOIN outreach o ON l.id = o.lead_id
             WHERE l.status = 'contacted' AND o.status = 'sent' AND c.status = 'active' AND COALESCE(l.human_handoff, 0) = 0
+              AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
+              AND NOT EXISTS (SELECT 1 FROM outreach o_b WHERE o_b.lead_id = l.id AND o_b.status = 'bounced')
+              AND (SELECT COUNT(*) FROM outreach o_blk WHERE o_blk.lead_id = l.id AND o_blk.status = 'blocked') < 2
             ORDER BY COALESCE(l.lead_score, 0) DESC, o.sequence_step DESC, o.sent_at DESC
             """)
             active_leads = [dict(r) for r in cursor.fetchall()]
@@ -548,6 +551,8 @@ class SequenceManager:
               AND (o.retry_after IS NULL OR o.retry_after <= CURRENT_TIMESTAMP)
               AND l.email != '' AND l.email IS NOT NULL
               AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
+              AND NOT EXISTS (SELECT 1 FROM outreach o_b WHERE o_b.lead_id = l.id AND o_b.status = 'bounced')
+              AND (SELECT COUNT(*) FROM outreach o_blk WHERE o_blk.lead_id = l.id AND o_blk.status = 'blocked') < 2
               AND c.status = 'active'
               AND COALESCE(l.human_handoff, 0) = 0
             ORDER BY l.lead_score DESC, l.id ASC

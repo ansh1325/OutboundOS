@@ -1511,6 +1511,92 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(zd_drafts, 0)
         self.assertEqual(zd_pm, "AUTO_TICKET_ACK")
 
+    def test_reputation_shield_blocks_bounces_and_bad_leads(self):
+        """Verify recipient policy blocks suppress immediately, lifetime block caps stop multi-step poisoning, unverified rescues don't re-bounce, and bad leads filter upfront."""
+        from core.delivery_recovery import classify_delivery_failure, handle_delivery_failure, rescue_bounced_leads_batch
+        from core.hunter_engine import score_email_confidence
+        from core.lead_replenisher import _is_generic_brand, is_clean_lead_email
+        from core.sequence_manager import sequence_manager
+
+        # 1. Recipient forwarding/firewall/policy errors never classify as reroutable sender_blocked
+        pol = classify_delivery_failure(
+            "Diagnostic-Code: smtp;550 5.7.520 Access denied, Your organization does not allow external forwarding."
+        )
+        self.assertEqual(pol["category"], "recipient_hard_bounce")
+        self.assertFalse(pol["should_rescue_alt_email"])
+
+        mm = classify_delivery_failure("550 5.7.1 Rejected by Mimecast security policy")
+        self.assertEqual(mm["category"], "recipient_hard_bounce")
+
+        # 2. Unprobed domains lacking both SPF and DMARC cap at risky_unverified; %20/alert@/BBB/1-800boardup rejected upfront
+        dns_no_auth = {"domain": "noauth.com", "mx_valid": True, "provider": "Custom", "has_spf": False, "has_dmarc": False}
+        conf_na, st_na, _ = score_email_confidence("john@noauth.com", dns_no_auth, on_site=True, smtp_state="unprobed")
+        self.assertEqual(st_na, "risky_unverified")
+        self.assertLessEqual(conf_na, 62)
+        self.assertFalse(is_clean_lead_email("%20info@fischerrestore.com"))
+        self.assertFalse(is_clean_lead_email("alert@bionic.com"))
+        self.assertFalse(is_clean_lead_email("info@1-800boardup.com"))
+        self.assertTrue(_is_generic_brand("Better Business Bureau Website Program"))
+
+        # 3. Lifetime block cap across steps stops multi-step retries & suppresses address
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Test', 'Offer', 'ICP', 'active')")
+        cid = cur.lastrowid
+        cur.execute("INSERT INTO email_accounts (email, smtp_user, smtp_password, status, is_warmup_enabled, created_at) VALUES ('s1@gmail.com', 's1@gmail.com', 'pw', 'active', 0, datetime('now', '-5 days'))")
+        acc1 = cur.lastrowid
+        cur.execute("INSERT INTO leads (campaign_id, company_name, website, email, status, assigned_account_id) VALUES (?, 'Blocked Co', 'https://blockedco.com', 'owner@blockedco.com', 'contacted', ?)", (cid, acc1))
+        lid_b = cur.lastrowid
+        # Historical step-1 block + current step-2 block => lifetime blocks = 2 => must stop & suppress!
+        cur.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status) VALUES (?, ?, 'email', 'q', 'b', 1, 'blocked')", (lid_b, acc1))
+        cur.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status) VALUES (?, ?, 'email', 'Re: q', 'b2', 2, 'sent')", (lid_b, acc1))
+        oid_b2 = cur.lastrowid
+
+        # Also seed a previously bounced lead still erroneously left in 'ready_for_outreach' + drafted step 1 -> sequence_manager must skip it
+        cur.execute("INSERT INTO leads (campaign_id, company_name, website, email, status) VALUES (?, 'Zomb Co', 'https://zombco.com', 'dead@zombco.com', 'ready_for_outreach')", (cid,))
+        lid_z = cur.lastrowid
+        cur.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status) VALUES (?, ?, 'email', 'q', 'hi', 1, 'bounced')", (lid_z, acc1))
+        cur.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status) VALUES (?, ?, 'email', 'q', 'hi2', 1, 'drafted')", (lid_z, acc1))
+
+        # Seed bounced lead whose domain only returns an unverified 'likely_valid' site email -> rescue must skip it
+        cur.execute("INSERT INTO leads (campaign_id, company_name, website, email, status) VALUES (?, 'Unver Rescue Co', 'https://unverrescue.com', 'old@unverrescue.com', 'bounced')", (cid,))
+        lid_r = cur.lastrowid
+        conn.commit()
+        conn.close()
+
+        res_blk = handle_delivery_failure(
+            lid_b, oid_b2, acc1, 2, "owner@blockedco.com",
+            "https://support.google.com/mail/answer/69585", via_imap=True
+        )
+        self.assertFalse(res_blk["rerouted"])
+        self.assertTrue(is_email_suppressed("owner@blockedco.com"))
+
+        async def _fake_sd(site, full_name=""):
+            return {
+                "domain": "unverrescue.com",
+                "mx_valid": True,
+                "emails": [{"email": "guess@unverrescue.com", "source": "website", "confidence": 80, "status": "likely_valid", "signals": []}],
+            }
+        with patch("core.hunter_engine.search_domain", side_effect=_fake_sd), \
+             patch("core.lead_replenisher.verify_mx_detailed", return_value={"valid": True, "state": "valid", "reason": "ok"}):
+            r_unver = asyncio.run(rescue_bounced_leads_batch(max_leads=5))
+        self.assertEqual(r_unver["rescued"], 0)
+
+        sent_to = []
+        async def _fake_send(to_email, **kw):
+            sent_to.append(to_email)
+            return {"success": True, "account_id": acc1, "message_id": "<x>"}
+        async def _fake_poll(*a, **k):
+            return {"new_replies_found": 0}
+        with patch("core.sequence_manager.evaluate_prospect_send_timing", return_value={"tier": 3, "in_window": True, "reason": "peak"}), \
+             patch("core.sequence_manager.should_hold_for_audience_peak", return_value=(False, "peak")), \
+             patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_send), \
+             patch("core.safe_mailer.safe_mailer.wait_human_delay", return_value=None), \
+             patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_fake_poll):
+            asyncio.run(sequence_manager.run_daily_outreach_cycle())
+        self.assertNotIn("dead@zombco.com", sent_to)
+        self.assertNotIn("owner@blockedco.com", sent_to)
+
 
 if __name__ == "__main__":
     unittest.main()

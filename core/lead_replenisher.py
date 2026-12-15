@@ -25,7 +25,8 @@ FREE_EMAIL_DOMAINS = {
 
 BLOCKED_DOMAINS = [
     'servpro', 'puroclean', 'pauldavis', 'servicemaster', '911restoration',
-    '1800waterdamage', 'restoration1', 'restorationone', 'advantaclean', 'mrrooter', 'rooter2',
+    '1800waterdamage', '1-800boardup', '1800boardup', 'boardup', 'hoopercorp',
+    'restoration1', 'restorationone', 'advantaclean', 'mrrooter', 'rooter2',
     'rainbowintl', 'belfor', 'blackmonmooring', 'rotorooter', 'firstonsite', 'blusky', 'rytech',
     'coit.com', 'atirestoration', 'cottongds', 'stanleysteemer', 'drymedic', 'steamatic', 'alacrity',
     'yelp.com', 'angi.com', 'thumbtack.com', 'bbb.org', 'homeadvisor', 'yellowpages', 'bing.com',
@@ -184,8 +185,9 @@ from scrapers.lead_discovery import (
 
 FRANCHISE_SKIP_TERMS = (
     "servpro", "puroclean", "paul davis", "servicemaster", "roto-rooter",
-    "911 restoration", "belfor", "1-800-water", "rainbow international",
-    "drymedic", "steamatic", "alacrity", "restoration 1",
+    "911 restoration", "belfor", "1-800-water", "1-800boardup", "1800boardup", "boardup",
+    "rainbow international", "drymedic", "steamatic", "alacrity", "restoration 1",
+    "better business bureau", "website program",
 )
 
 
@@ -601,7 +603,7 @@ def is_clean_lead_email(
 ) -> bool:
     """Rejects placeholder, template, spam-trap, and off-domain emails with mode-aware career/global support."""
     el = (email or "").lower().strip().rstrip(".,;:!?")
-    if not el or len(el) > 80 or "@" not in el:
+    if not el or len(el) > 80 or "@" not in el or "%" in el or any(c.isspace() for c in el):
         return False
     if any(el.endswith(ext) for ext in ('.png', '.jpg', '.jpeg', '.svg', '.webp', '.gif', '.css', '.js', '.pdf', '.avif', '.woff', '.woff2', '.ttf', '.eot', '.ico', '.json', '.xml', '.php', '.html', '.mjs', '.ts', '.map')):
         return False
@@ -644,6 +646,7 @@ def is_clean_lead_email(
         return False
     junk_prefixes = [
         'sentry', 'wixpress', 'support@', 'tickets@', 'ticket@', 'zendesk@', 'freshdesk@', 'helpscout@',
+        'alert@', 'alerts@', 'schedule@', 'dot@', 'host@', 'deepwaterhost@',
         'privacy@', 'abuse@', 'noreply', 'no-reply',
         'mailer-daemon', 'donotreply', 'webmaster@', 'hostmaster@', 'admin@', 'helpdesk@',
         'billing@', 'postmaster@', 'marketing@', 'press@',
@@ -714,7 +717,7 @@ def _is_generic_brand(name: str) -> bool:
     if low in ("request an", "get a", "learn more", "schedule now", "on site in under 1 hr"):
         return True
     return low.startswith(GENERIC_BRAND_TOKENS) or any(
-        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies", "request an", "my blog", "wordpress", "under 1 hr", "under an hour", "free estimate", "on site in", "concrete contractor")
+        tok in low for tok in ("iicrc", "global locator", "about us", "free local quote", "211info", "conservice", "wikipedia", "reddit", "quora", "restoreradar", " companies", "request an", "my blog", "wordpress", "under 1 hr", "under an hour", "free estimate", "on site in", "concrete contractor", "better business bureau", "website program")
     )
 
 
@@ -1670,8 +1673,6 @@ class LeadReplenisher:
                             ),
                             timeout=11.0,
                         )
-                        if not info.get('email') and snip_em and not info.get('rejected_icp') and info.get('reachable'):
-                            info['email'] = snip_em
                         return href, domain, clean_name, c_m, s_m, fl_m, info
                     except Exception:
                         return href, domain, clean_name, c_m, s_m, fl_m, {}
