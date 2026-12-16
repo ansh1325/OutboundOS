@@ -1599,6 +1599,89 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertLessEqual(res_cd["effective_cooldown_seconds"], 420)
         self.assertTrue(_is_generic_brand("blog"))
 
+    def test_hunter_redos_guard_and_multiphone_missed_call_delivery(self):
+        """Verify extract_emails_from_html stays sub-second on adversarial whitespace/dots and multi-phone missed-call intake alerts cleanly."""
+        import json
+        import tempfile
+        import time
+        from pathlib import Path
+        from core.hunter_engine import extract_emails_from_html
+
+        adversarial = (
+            "<div>" + (" " * 80 + "call at 10.20.30.40 " * 5 + "<span>foo</span>\n") * 250
+            + "Reach mike [at] testplumb [dot] com today.</div>"
+        )
+        t0 = time.monotonic()
+        emails = extract_emails_from_html(adversarial, domain_filter="testplumb.com")
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertIn("mike@testplumb.com", emails)
+
+        if not Path("service_delivery/emergency_intake_app.py").exists():
+            return
+
+        from fastapi.testclient import TestClient
+        import service_delivery.emergency_intake_app as intake_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_clients = Path(tmpdir) / "clients.json"
+            tmp_clients.write_text(
+                json.dumps(
+                    {
+                        "multi-shop": {
+                            "slug": "multi-shop",
+                            "company_name": "Multi Phone Plumbing",
+                            "contractor_cell": "+17065550101, (706) 555-0102",
+                            "email": "dispatch1@multishop.example, dispatch2@multishop.example",
+                            "status": "active",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            client_http = TestClient(intake_mod.app)
+            sms_sent = []
+            emails_sent = []
+
+            async def _fake_sms(to_num, body_txt, from_number=""):
+                sms_sent.append((to_num, body_txt))
+                return True
+
+            async def _fake_mail(to_email, **kw):
+                emails_sent.append(to_email)
+                return {"success": True}
+
+            intake_mod._RECENT_MISSED_CALL_SMS.clear()
+            with patch.object(intake_mod, "CLIENTS_FILE", tmp_clients), \
+                 patch.object(intake_mod, "_send_twilio_sms", side_effect=_fake_sms), \
+                 patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_mail):
+                # 1. Simul-ring TwiML emits both company phones
+                r_dial = client_http.post("/webhook/twilio/voice/multi-shop", data={"From": "+17065559999"})
+                self.assertEqual(r_dial.status_code, 200)
+                self.assertIn("<Number>+17065550101</Number>", r_dial.text)
+                self.assertIn("<Number>+17065550102</Number>", r_dial.text)
+
+                # 2. Direct conditional-forwarded missed-call mode texts caller once without <Dial> loop
+                r_miss = client_http.post("/webhook/twilio/voice/multi-shop?mode=missed", data={"From": "(706) 555-8888"})
+                self.assertEqual(r_miss.status_code, 200)
+                self.assertNotIn("<Dial", r_miss.text)
+                self.assertTrue(any(p == "(706) 555-8888" and "/intake/multi-shop" in b for p, b in sms_sent))
+
+                # 3. Form submission notifies ALL configured on-call phones and dispatch emails
+                sms_sent.clear()
+                r_sub = client_http.post(
+                    "/api/intake/submit/multi-shop",
+                    data={
+                        "phone": "(706) 555-8888",
+                        "address": "100 Main St, Athens, GA",
+                        "water_source": "Burst Pipe / Plumbing Leak",
+                    },
+                )
+                self.assertEqual(r_sub.status_code, 200)
+                sent_nums = [p for p, _ in sms_sent]
+                self.assertIn("+17065550101", sent_nums)
+                self.assertIn("(706) 555-0102", sent_nums)
+                self.assertEqual(sorted(emails_sent), ["dispatch1@multishop.example", "dispatch2@multishop.example"])
+
 
 if __name__ == "__main__":
     unittest.main()

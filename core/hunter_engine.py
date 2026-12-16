@@ -13,7 +13,10 @@ from core.nominative_enricher import (
 
 EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
 OBFUSCATED_AT_RE = re.compile(
-    r"([a-zA-Z0-9._%+\-]{2,40})\s*(?:\[at\]|\(at\)|\{at\}|\s+at\s+)\s*([a-zA-Z0-9.\-]+\s*(?:\[dot\]|\(dot\)|\.)\s*[a-zA-Z]{2,8})",
+    r"(?<![a-zA-Z0-9._%+\-])([a-zA-Z0-9._%+\-]{2,40})"
+    r"(?:\[at\]|\(at\)|\{at\}| (?:at|\[at\]|\(at\)|\{at\}) )"
+    r"([a-zA-Z0-9\-]{1,63}(?:(?:\.| ?\[dot\] ?| ?\(dot\) ?)[a-zA-Z0-9\-]{1,63}){0,3}"
+    r"(?:\.| ?\[dot\] ?| ?\(dot\) ?)[a-zA-Z]{2,8})\b",
     re.IGNORECASE,
 )
 
@@ -65,7 +68,9 @@ def extract_emails_from_html(html_text: str, domain_filter: str = "") -> List[st
     for raw_em in EMAIL_REGEX.findall(visible_html):
         found.append(raw_em.lower().strip())
 
-    for local_p, dom_p in OBFUSCATED_AT_RE.findall(re.sub(r"<[^>]+>", " ", visible_html)):
+    # Collapse whitespace before scanning obfuscated [at]/[dot] patterns to guarantee linear-time matching
+    plain_visible = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", visible_html))[:350_000]
+    for local_p, dom_p in OBFUSCATED_AT_RE.findall(plain_visible):
         clean_dom = re.sub(r"\s*(?:\[dot\]|\(dot\))\s*", ".", dom_p, flags=re.IGNORECASE).replace(" ", "")
         found.append(f"{local_p.strip()}@{clean_dom}".lower())
 
@@ -371,16 +376,24 @@ async def search_domain(domain_or_url: str, full_name: str = "") -> Dict[str, An
     from core.clean_copywriter import _safe_first_name
 
     seen_em: Set[str] = set()
-    for page_html in pages:
-        if not page_html:
-            continue
-        for em in extract_emails_from_html(page_html, domain_filter=domain):
-            if em not in seen_em:
-                seen_em.add(em)
-                site_emails_ordered.append(em)
-        jld = _extract_json_ld_details(page_html)
-        if jld.get("founder") and _safe_first_name(jld["founder"]):
-            discovered_names.append(jld["founder"])
+
+    def _parse_fetched_pages():
+        emails_acc: List[str] = []
+        names_acc: List[str] = []
+        seen_local: Set[str] = set()
+        for page_html in pages:
+            if not page_html:
+                continue
+            for em in extract_emails_from_html(page_html, domain_filter=domain):
+                if em not in seen_local:
+                    seen_local.add(em)
+                    emails_acc.append(em)
+            jld = _extract_json_ld_details(page_html)
+            if jld.get("founder") and _safe_first_name(jld["founder"]):
+                names_acc.append(jld["founder"])
+        return emails_acc, names_acc, seen_local
+
+    site_emails_ordered, discovered_names, seen_em = await loop.run_in_executor(None, _parse_fetched_pages)
 
     target_name = (full_name or (discovered_names[0] if discovered_names else "")).strip()
     pattern = infer_domain_pattern(site_emails_ordered, domain)
