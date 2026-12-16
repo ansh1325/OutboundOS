@@ -229,7 +229,9 @@ class SequenceManager:
         late_catchup_cad = now_pt_cad.hour >= 15
         scored_interleaved = []
         has_peak_fu_peers = False
-        for lead_id, latest in interleaved_leads:
+        for idx_yield, (lead_id, latest) in enumerate(interleaved_leads):
+            if idx_yield > 0 and idx_yield % 25 == 0:
+                await asyncio.sleep(0)
             from core.campaign_profile import resolve_campaign_profile
             prof_pre = resolve_campaign_profile(
                 campaign_id=latest.get("campaign_id"),
