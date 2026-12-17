@@ -1682,6 +1682,73 @@ class TestAutonomousGTMAgent(unittest.TestCase):
                 self.assertIn("(706) 555-0102", sent_nums)
                 self.assertEqual(sorted(emails_sent), ["dispatch1@multishop.example", "dispatch2@multishop.example"])
 
+    def test_peer_warmup_exact_reply_dedup_and_active_day_priority(self):
+        """Ensure peer warmup never infinitely re-replies to >48h threads, respects active Days 1-7, and picks reply-ready partners."""
+        from core.peer_warmup_engine import peer_warmup_engine
+
+        conn = get_connection()
+        cur = conn.cursor()
+        # Account A: created 25 calendar days ago, only 2 active sending days -> MUST still be in Days 1-7 priority!
+        cur.execute(
+            "INSERT INTO email_accounts (email, smtp_user, smtp_password, status, is_warmup_enabled, created_at, first_send_date) "
+            "VALUES ('newbie@example.com', 'newbie@example.com', '', 'active', 1, datetime('now', '-25 days'), date('now', '-25 days'))"
+        )
+        acc_new = cur.lastrowid
+        # Account B: aged receiver with existing capacity
+        cur.execute(
+            "INSERT INTO email_accounts (email, smtp_user, smtp_password, status, is_warmup_enabled, created_at) "
+            "VALUES ('aged_rx@example.com', 'aged_rx@example.com', '', 'active', 0, datetime('now', '-40 days'))"
+        )
+        acc_rx = cur.lastrowid
+        # Account C: capped today at 6 warmup sends -> round should pick B organically (lowest load < 6), even though Days 1-7 priority allows up to 15!
+        cur.execute(
+            "INSERT INTO email_accounts (email, smtp_user, smtp_password, status, is_warmup_enabled, created_at) "
+            "VALUES ('capped_rx@example.com', 'capped_rx@example.com', '', 'active', 0, datetime('now', '-40 days'))"
+        )
+        acc_capped = cur.lastrowid
+        for i in range(6):
+            cur.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, sent_at) "
+                "VALUES (NULL, ?, 'email', ?, 'b', 0, 'sent', 1, CURRENT_TIMESTAMP)",
+                (acc_capped, f"Re: topic {i}"),
+            )
+        conn.commit()
+        conn.close()
+
+        self.assertTrue(peer_warmup_engine.is_in_first_7_days("newbie@example.com"))
+
+        # Simulate B replying once to message_id '<msg-101@example.com>' -> second check must be blocked forever (even >48h later)
+        peer_warmup_engine._record_warmup_send(
+            acc_rx,
+            "Re: deck feedback",
+            "Looks great",
+            "newbie@example.com",
+            message_id="<rep-101@example.com>",
+            in_reply_to="<msg-101@example.com>",
+        )
+        self.assertTrue(
+            peer_warmup_engine._has_already_replied(acc_rx, "<msg-101@example.com>", "deck feedback")
+        )
+        # A brand-new email with a different Message-ID on a later day MUST still be eligible for 1 reply!
+        self.assertFalse(
+            peer_warmup_engine._has_already_replied(
+                acc_rx,
+                "<msg-999@example.com>",
+                "deck feedback",
+                msg_utc_str="2099-01-01 00:00:00",
+            )
+        )
+
+        # Round must pick 'aged_rx@example.com' (reply-ready) rather than 'capped_rx@example.com'
+        chosen = []
+        async def _fake_send(sender_acc, receiver_email, subject, body, in_reply_to=None):
+            chosen.append(receiver_email)
+            return True
+        with patch.object(peer_warmup_engine, "_send_warmup_email", side_effect=_fake_send):
+            res = asyncio.run(peer_warmup_engine.execute_p2p_warmup_round())
+        self.assertEqual(res["warmup_emails_sent"], 1)
+        self.assertEqual(chosen, ["aged_rx@example.com"])
+
 
 if __name__ == "__main__":
     unittest.main()

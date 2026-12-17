@@ -1,3 +1,4 @@
+import re
 import random
 import asyncio
 import smtplib
@@ -122,22 +123,38 @@ class PeerWarmupEngine:
 
     def is_in_first_7_days(self, account_or_email: Any) -> bool:
         """
-        Identifies whether an inbox is in its first 7 days (Mode 1: Pure Warmup).
-        Inboxes in this critical 7-day phase require a 100% reply rate from the peer pool.
+        Identifies whether an inbox is in its first 7 active sending days (Mode 1: Pure Warmup).
+        Uses active sending days (so offline/re-authed inboxes keep full 7-day priority reply protection).
         """
-        ref_date = None
+        acc = None
         if isinstance(account_or_email, str):
             conn = get_connection()
-            cursor = conn.cursor()
-            cursor.execute("SELECT first_send_date, created_at FROM email_accounts WHERE LOWER(email) = ?", (account_or_email.strip().lower(),))
-            row = cursor.fetchone()
-            conn.close()
-            if not row:
-                return False
-            ref_date = row["first_send_date"] or row["created_at"]
+            try:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT id, is_warmup_enabled, first_send_date, created_at FROM email_accounts WHERE LOWER(email) = ?",
+                    (account_or_email.strip().lower(),),
+                )
+                row = cursor.fetchone()
+                if row:
+                    acc = dict(row)
+            finally:
+                conn.close()
         elif isinstance(account_or_email, dict):
-            ref_date = account_or_email.get("first_send_date") or account_or_email.get("created_at")
+            acc = account_or_email
 
+        if not acc:
+            return False
+        mode = acc.get("is_warmup_enabled", 1)
+        if mode == 0:
+            return False
+        acc_id = acc.get("id")
+        if acc_id:
+            try:
+                return account_pool.get_account_active_days(int(acc_id)) <= 7
+            except Exception:
+                pass
+        ref_date = acc.get("first_send_date") or acc.get("created_at")
         if not ref_date:
             return True
         try:
@@ -229,7 +246,15 @@ class PeerWarmupEngine:
             partners = [a for a in all_active if a["id"] != sender["id"]]
             if not partners:
                 continue
-            receiver = random.choice(partners)
+            standard_ready = [
+                a for a in partners
+                if self.can_send_warmup_reply(a["id"])
+            ]
+            priority_ready = standard_ready or [
+                a for a in partners
+                if self.can_send_warmup_reply(a["id"], sender_email=sender["email"])
+            ]
+            receiver = random.choice(priority_ready or partners)
 
             topic = random.choice(WARMUP_TOPICS)
             rx_name = (receiver.get("display_name") or "there").split()[0]
@@ -270,7 +295,7 @@ class PeerWarmupEngine:
         from_name = sender_acc.get("display_name", "Team")
 
         if not smtp_user or not smtp_pass:
-            self._record_warmup_send(sender_acc["id"], subject, body, receiver_email)
+            self._record_warmup_send(sender_acc["id"], subject, body, receiver_email, in_reply_to=in_reply_to)
             return True
 
         server = None
@@ -309,7 +334,14 @@ class PeerWarmupEngine:
 
             await asyncio.get_running_loop().run_in_executor(None, _sync_warmup_send)
 
-            self._record_warmup_send(sender_acc["id"], subject, body, receiver_email, message_id=msg["Message-ID"])
+            self._record_warmup_send(
+                sender_acc["id"],
+                subject,
+                body,
+                receiver_email,
+                message_id=msg["Message-ID"],
+                in_reply_to=in_reply_to,
+            )
             print(f"[PeerWarmup] Sent peer email: {from_email} -> {receiver_email} ('{subject}')")
             return True
         except Exception as e:
@@ -351,21 +383,87 @@ class PeerWarmupEngine:
                     pass
             return False
 
-    def _record_warmup_send(self, account_id: int, subject: str, body: str, to_email: str, message_id: Optional[str] = None):
-        """Records warmup outreach record in SQLite."""
+    def _record_warmup_send(
+        self,
+        account_id: int,
+        subject: str,
+        body: str,
+        to_email: str,
+        message_id: Optional[str] = None,
+        in_reply_to: Optional[str] = None,
+    ):
+        """Records warmup outreach record in SQLite (storing in_reply_to Message-ID in angle_tag for 1-to-1 reply dedup)."""
+        reply_ref = (in_reply_to or "").strip().lower()[:240] or None
         conn = get_connection()
         try:
             cursor = conn.cursor()
             cursor.execute("""
-            INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, sent_at)
-            VALUES (NULL, ?, 'email', ?, ?, 0, 'sent', 1, ?, CURRENT_TIMESTAMP)
-            """, (account_id, subject, body, message_id))
+            INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, message_id, angle_tag, sent_at)
+            VALUES (NULL, ?, 'email', ?, ?, 0, 'sent', 1, ?, ?, CURRENT_TIMESTAMP)
+            """, (account_id, subject, body, message_id, reply_ref))
             cursor.execute("""
             UPDATE email_accounts 
             SET first_send_date = COALESCE(first_send_date, date('now')) 
             WHERE id = ?
             """, (account_id,))
             conn.commit()
+        finally:
+            conn.close()
+
+    def _has_already_replied(
+        self,
+        account_id: int,
+        message_id: Optional[str],
+        subject: str,
+        msg_utc_str: Optional[str] = None,
+    ) -> bool:
+        """Checks exact Message-ID reply reference first, then subject+date window so old threads never loop every 48h."""
+        clean_mid = (message_id or "").strip().lower()
+        clean_re_subj = f"re: {(subject or '').strip()}".lower()
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            if clean_mid:
+                cur.execute(
+                    """
+                    SELECT id FROM outreach
+                    WHERE account_id = ? AND COALESCE(is_warmup, 0) = 1
+                      AND LOWER(TRIM(COALESCE(angle_tag, ''))) = ?
+                    LIMIT 1
+                    """,
+                    (account_id, clean_mid),
+                )
+                if cur.fetchone():
+                    return True
+            if clean_re_subj != "re:":
+                since_sql = msg_utc_str or ""
+                if since_sql:
+                    cur.execute(
+                        """
+                        SELECT id FROM outreach
+                        WHERE account_id = ? AND COALESCE(is_warmup, 0) = 1
+                          AND status = 'sent'
+                          AND LOWER(TRIM(COALESCE(subject, ''))) = ?
+                          AND sent_at >= datetime(?, '-10 minutes')
+                        LIMIT 1
+                        """,
+                        (account_id, clean_re_subj, since_sql),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT id FROM outreach
+                        WHERE account_id = ? AND COALESCE(is_warmup, 0) = 1
+                          AND status = 'sent'
+                          AND LOWER(TRIM(COALESCE(subject, ''))) = ?
+                          AND sent_at >= datetime('now', '-14 days')
+                        LIMIT 1
+                        """,
+                        (account_id, clean_re_subj),
+                    )
+                if cur.fetchone():
+                    return True
+            return False
         finally:
             conn.close()
 
@@ -379,12 +477,14 @@ class PeerWarmupEngine:
     ):
         """
         Generates an authentic peer reply to an incoming warmup email (never replies to Re: threads).
-        Guarantees 100% reply rate for inboxes in Days 1-7 of pure warmup.
+        Honors 12h soak, 5.4.5 limits, and exact Message-ID dedup while guaranteeing Days 1-7 priority capacity.
         """
         clean_subj = (subject or "").strip()
         if clean_subj.lower().startswith("re:"):
             return
-        if not is_priority and not self.can_send_warmup_reply(receiver_acc["id"], sender_email=sender_email):
+        if not self.can_send_warmup_reply(receiver_acc["id"], sender_email=sender_email):
+            return
+        if self._has_already_replied(receiver_acc["id"], message_id, clean_subj):
             return
 
         reply_template = random.choice(WARMUP_TOPICS)["reply"]
@@ -412,9 +512,10 @@ class PeerWarmupEngine:
         conn = get_connection()
         cursor = conn.cursor()
         try:
-            cursor.execute("SELECT id, email, smtp_user, smtp_password, smtp_host, smtp_port, display_name FROM email_accounts WHERE status IN ('active', 'warmup_only')")
+            cursor.execute("SELECT id, email, smtp_user, smtp_password, smtp_host, smtp_port, display_name, is_warmup_enabled FROM email_accounts WHERE status IN ('active', 'warmup_only')")
             accounts = [dict(r) for r in cursor.fetchall()]
             all_peer_emails = set(a["email"].lower() for a in accounts)
+            peer_meta = {a["email"].lower(): a for a in accounts}
 
             if len(accounts) < 2:
                 return {"status": "insufficient_accounts", "starred_fixed": 0, "replies_sent": 0}
@@ -424,13 +525,15 @@ class PeerWarmupEngine:
             raw_candidates = []
 
             from core.imap_poller import imap_poller
+            since_str = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%d-%b-%Y")
+            sem = asyncio.Semaphore(5)
 
-            for acc in accounts:
+            async def _scan_account(acc: Dict[str, Any]):
                 email_addr = acc["email"]
                 user = acc.get("smtp_user")
                 pwd = acc.get("smtp_password")
                 if not user or not pwd:
-                    continue
+                    return 0, []
 
                 def _inspect_inbox():
                     local_starred = 0
@@ -441,63 +544,115 @@ class PeerWarmupEngine:
                         mail = imaplib.IMAP4_SSL(imap_host, 993, timeout=12)
                         mail.login(user, pwd)
 
-                        # 1. Spam Rescue
+                        # 1. Batched Spam Rescue (last 7 days only)
                         try:
                             res_spam = mail.select('"[Gmail]/Spam"')
                             if res_spam[0] == "OK":
-                                st_s, s_msgs = mail.uid("search", None, "ALL")
-                                if st_s == "OK" and s_msgs[0]:
-                                    for s_uid in s_msgs[0].split()[-10:]:
-                                        res_f, f_data = mail.uid("fetch", s_uid, "(BODY.PEEK[HEADER])")
-                                        if res_f == "OK" and f_data and isinstance(f_data[0], tuple):
-                                            s_msg = _email.message_from_bytes(f_data[0][1])
-                                            s_from = _email.utils.parseaddr(s_msg.get("From", ""))[1].lower()
-                                            if s_from in all_peer_emails:
-                                                mail.uid("COPY", s_uid, "INBOX")
-                                                mail.uid("STORE", s_uid, "+FLAGS", "(\\Deleted)")
-                                                print(f"[WarmupSweeper] 🚨 Rescued peer email {s_from} -> {email_addr} from Spam into INBOX")
-                                    mail.expunge()
+                                st_s, s_msgs = mail.uid("search", None, f'(SINCE "{since_str}")')
+                                if st_s == "OK" and s_msgs and s_msgs[0]:
+                                    s_uids = s_msgs[0].split()[-25:]
+                                    s_csv = b",".join(s_uids).decode("ascii", errors="ignore")
+                                    if s_csv:
+                                        res_f, f_data = mail.uid("fetch", s_csv, "(UID BODY.PEEK[HEADER.FIELDS (FROM)])")
+                                        if res_f == "OK" and f_data:
+                                            rescued_any = False
+                                            for item in f_data:
+                                                if not isinstance(item, tuple):
+                                                    continue
+                                                meta_b = item[0] if isinstance(item[0], bytes) else str(item[0]).encode("ascii", errors="ignore")
+                                                m_uid = re.search(rb"UID\s+(\d+)", meta_b)
+                                                if not m_uid:
+                                                    continue
+                                                s_msg = _email.message_from_bytes(item[1])
+                                                s_from = _email.utils.parseaddr(s_msg.get("From", ""))[1].lower()
+                                                if s_from in all_peer_emails and s_from != email_addr.lower():
+                                                    u_b = m_uid.group(1)
+                                                    mail.uid("COPY", u_b, "INBOX")
+                                                    mail.uid("STORE", u_b, "+FLAGS", "(\\Deleted)")
+                                                    rescued_any = True
+                                                    print(f"[WarmupSweeper] 🚨 Rescued peer email {s_from} -> {email_addr} from Spam into INBOX")
+                                            if rescued_any:
+                                                mail.expunge()
                         except Exception:
                             pass
 
-                        # 2. INBOX Star & Reply Verification (no SQLite calls on worker thread!)
+                        # 2. Fast Batched INBOX Star & Recent-Thread Verification (last 7 days in 1 search + 1 fetch)
                         res_inbox = mail.select("INBOX")
                         if res_inbox[0] != "OK":
                             return local_starred, found_threads
 
-                        for peer in all_peer_emails:
-                            if peer == email_addr.lower():
+                        st, msgs = mail.uid("search", None, f'(SINCE "{since_str}")')
+                        if st != "OK" or not msgs or not msgs[0]:
+                            return local_starred, found_threads
+
+                        uids = msgs[0].split()[-150:]
+                        uid_csv = b",".join(uids).decode("ascii", errors="ignore")
+                        if not uid_csv:
+                            return local_starred, found_threads
+
+                        rf, fdata = mail.uid(
+                            "fetch",
+                            uid_csv,
+                            "(UID FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT MESSAGE-ID IN-REPLY-TO FROM DATE)])",
+                        )
+                        if rf != "OK" or not fdata:
+                            return local_starred, found_threads
+
+                        uids_to_star = []
+                        for item in fdata:
+                            if not isinstance(item, tuple):
                                 continue
-                            st, msgs = mail.uid("search", None, f'(FROM "{peer}")')
-                            if st != "OK" or not msgs[0]:
+                            meta_b = item[0] if isinstance(item[0], bytes) else str(item[0]).encode("ascii", errors="ignore")
+                            m_uid = re.search(rb"UID\s+(\d+)", meta_b)
+                            if not m_uid:
+                                continue
+                            uid_b = m_uid.group(1)
+                            raw_flags = meta_b.decode("utf-8", errors="ignore")
+                            msg = _email.message_from_bytes(item[1])
+                            peer = _email.utils.parseaddr(msg.get("From", ""))[1].lower()
+                            if peer not in all_peer_emails or peer == email_addr.lower():
                                 continue
 
-                            for u in msgs[0].split()[-15:]:
-                                rf, fdata = mail.uid("fetch", u, "(FLAGS BODY.PEEK[HEADER.FIELDS (SUBJECT MESSAGE-ID IN-REPLY-TO FROM)])")
-                                if rf != "OK" or not fdata or not isinstance(fdata[0], tuple):
-                                    continue
+                            subj = (msg.get("Subject") or "").strip()
+                            msg_id = (msg.get("Message-ID") or "").strip()
+                            in_reply_to = (msg.get("In-Reply-To") or "").strip()
+                            date_hdr = (msg.get("Date") or "").strip()
 
-                                raw_flags = str(fdata[0][0])
-                                raw_header = fdata[0][1]
-                                msg = _email.message_from_bytes(raw_header)
-                                subj = (msg.get("Subject") or "").strip()
-                                msg_id = (msg.get("Message-ID") or "").strip()
-                                in_reply_to = (msg.get("In-Reply-To") or "").strip()
+                            if "\\Flagged" not in raw_flags or "\\Seen" not in raw_flags:
+                                uids_to_star.append(uid_b)
 
-                                if "\\Flagged" not in raw_flags or "\\Seen" not in raw_flags:
-                                    try:
-                                        mail.uid("store", u, "+FLAGS", "(\\Seen \\Flagged)")
-                                        local_starred += 1
-                                    except Exception:
-                                        pass
+                            msg_utc_str = None
+                            is_recent_msg = True
+                            if date_hdr:
+                                try:
+                                    dt_parsed = _email.utils.parsedate_to_datetime(date_hdr)
+                                    if dt_parsed.tzinfo is not None:
+                                        dt_utc = dt_parsed.astimezone(timezone.utc).replace(tzinfo=None)
+                                    else:
+                                        dt_utc = dt_parsed
+                                    msg_utc_str = dt_utc.strftime("%Y-%m-%d %H:%M:%S")
+                                    age_days = (datetime.now(timezone.utc).replace(tzinfo=None) - dt_utc).total_seconds() / 86400.0
+                                    if age_days > 7.0:
+                                        is_recent_msg = False
+                                except Exception:
+                                    pass
 
-                                if subj and not subj.lower().startswith("re:") and not in_reply_to:
-                                    found_threads.append({
-                                        "receiver_acc": acc,
-                                        "sender_email": peer,
-                                        "subject": subj.strip(),
-                                        "message_id": msg_id,
-                                    })
+                            if is_recent_msg and subj and not subj.lower().startswith("re:") and not in_reply_to:
+                                found_threads.append({
+                                    "receiver_acc": acc,
+                                    "sender_email": peer,
+                                    "subject": subj.strip(),
+                                    "message_id": msg_id,
+                                    "msg_utc_str": msg_utc_str,
+                                })
+
+                        if uids_to_star:
+                            try:
+                                star_csv = b",".join(uids_to_star).decode("ascii", errors="ignore")
+                                mail.uid("store", star_csv, "+FLAGS", "(\\Seen \\Flagged)")
+                                local_starred += len(uids_to_star)
+                            except Exception:
+                                pass
                     except Exception:
                         pass
                     finally:
@@ -511,13 +666,17 @@ class PeerWarmupEngine:
                                     pass
                     return local_starred, found_threads
 
-                loop = asyncio.get_running_loop()
-                local_starred, discovered = await loop.run_in_executor(None, _inspect_inbox)
+                async with sem:
+                    loop = asyncio.get_running_loop()
+                    return await loop.run_in_executor(None, _inspect_inbox)
+
+            scan_results = await asyncio.gather(*[_scan_account(acc) for acc in accounts])
+            for local_starred, discovered in scan_results:
                 starred_fixed += local_starred
                 if discovered:
                     raw_candidates.extend(discovered)
 
-            # Check DB strictly on event-loop thread; deduplicate by (receiver, peer/msgid) in the last 3 days instead of globally across months
+            # Check DB strictly on event-loop thread; deduplicate per exact Message-ID & email timestamp (zero 48h old-thread spam)
             unreplied_items = []
             seen_keys = set()
             for item in raw_candidates:
@@ -525,28 +684,29 @@ class PeerWarmupEngine:
                 key = (item["receiver_acc"]["id"], item["sender_email"].lower(), mid or item["subject"].lower())
                 if key in seen_keys:
                     continue
-                if mid:
-                    cursor.execute(
-                        "SELECT id FROM processed_inbox_messages WHERE account_id = ? AND LOWER(TRIM(message_id)) = ? LIMIT 1",
-                        (item["receiver_acc"]["id"], mid),
-                    )
-                    if cursor.fetchone():
-                        # Already processed once; check if peer sweeper has NOT sent a reply in the last 48h on this subject
-                        cursor.execute(
-                            "SELECT id FROM outreach WHERE account_id = ? AND is_warmup = 1 AND lower(subject) = ? AND sent_at >= datetime('now', '-48 hours') LIMIT 1",
-                            (item["receiver_acc"]["id"], f"re: {item['subject']}".lower()),
-                        )
-                        if cursor.fetchone():
-                            continue
-                else:
-                    cursor.execute(
-                        "SELECT id FROM outreach WHERE account_id = ? AND is_warmup = 1 AND lower(subject) = ? AND sent_at >= datetime('now', '-48 hours') LIMIT 1",
-                        (item["receiver_acc"]["id"], f"re: {item['subject']}".lower()),
-                    )
-                    if cursor.fetchone():
-                        continue
+                if self._has_already_replied(
+                    item["receiver_acc"]["id"],
+                    mid,
+                    item["subject"],
+                    msg_utc_str=item.get("msg_utc_str"),
+                ):
+                    continue
                 seen_keys.add(key)
                 unreplied_items.append(item)
+
+            # Prioritize newer Days 1-7 & actively warming senders BEFORE aged accounts so future accounts always get replied
+            def _sender_priority(it: Dict[str, Any]) -> tuple:
+                s_em = it["sender_email"].lower()
+                s_meta = peer_meta.get(s_em) or {}
+                if self.is_in_first_7_days(s_meta or s_em):
+                    tier = 0
+                elif s_meta.get("is_warmup_enabled", 1) in (1, 2):
+                    tier = 1
+                else:
+                    tier = 2
+                return (tier, -(s_meta.get("id") or 0))
+
+            unreplied_items.sort(key=_sender_priority)
 
             # Dispatch replies to any unreplied threads strictly within warmup caps and soak protections
             for item in unreplied_items:
