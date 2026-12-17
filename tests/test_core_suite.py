@@ -1177,10 +1177,10 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         l_b2b = save_lead(c_b2b, {"company_name": "NorthGrowth Co", "email": "alex@northgrowth.io", "location": "Austin, TX", "lead_score": 80.0})
         save_outreach(l_b2b, "email", "northgrowth workflow", "Hi Alex,\n\nWe help B2B agencies automate ops.\n\nWorth a quick example?\n\n- Sam", step=1)
 
-        # Age accounts past 12h soak and exhaust career account Quota today (30 sends) via synthetic sent rows
+        # Age accounts past 12h soak and exhaust career account Quota today (32 sends covers 30-32 variance) via synthetic sent rows
         conn = get_connection()
         conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-2 days') WHERE id IN (?, ?)", (acc_career, acc_b2b))
-        for _ in range(30):
+        for _ in range(32):
             conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', CURRENT_TIMESTAMP)", (l_job, acc_career))
         conn.commit()
         conn.close()
@@ -1748,6 +1748,138 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             res = asyncio.run(peer_warmup_engine.execute_p2p_warmup_round())
         self.assertEqual(res["warmup_emails_sent"], 1)
         self.assertEqual(chosen, ["aged_rx@example.com"])
+
+    def test_min30_warmed_capacity_and_buyer_intent_prioritization(self):
+        """Healthy aged/warmed accounts get 30-32/day; non-trade/doorway filters and upfront buyer-intent pass work."""
+        from datetime import datetime, timedelta, timezone
+        from core.lead_replenisher import (
+            _is_relevant_trade_site,
+            _score_lead_priority,
+            is_doorway_slug_str,
+            lead_replenisher,
+        )
+
+        conn = get_connection()
+        cur = conn.cursor()
+        # 1) Healthy aged account (is_warmup_enabled=0) with nominal daily_limit=30 -> >= 30 (30-32)
+        cur.execute(
+            """
+            INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, created_at)
+            VALUES ('aged30@example.com', 'Aged 30', 'aged30@example.com', 'pwd', 30, 0, 'active', '2026-01-01 00:00:00')
+            """
+        )
+        aged_id = cur.lastrowid
+
+        # 2) Matured fast-aged account (is_warmup_enabled=2, >14 active days) -> >= 30 (30-32)
+        cur.execute(
+            """
+            INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, created_at)
+            VALUES ('fast30@example.com', 'Fast 30', 'fast30@example.com', 'pwd', 30, 2, 'active', '2026-01-01 00:00:00')
+            """
+        )
+        fast_id = cur.lastrowid
+
+        # 3) Matured standard account (is_warmup_enabled=1, >28 active days, clean 7d) -> >= 30 (30-32)
+        cur.execute(
+            """
+            INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, created_at)
+            VALUES ('warm30@example.com', 'Warm 30', 'warm30@example.com', 'pwd', 30, 1, 'active', '2026-01-01 00:00:00')
+            """
+        )
+        warm_id = cur.lastrowid
+
+        from database import save_lead
+        cur.execute(
+            """
+            INSERT OR REPLACE INTO campaigns (id, name, offer_description, icp_description, target_location, status)
+            VALUES (7, '24/7 Revenue Rescue', 'Missed call capture', 'Water damage restoration', 'Athens, GA', 'active')
+            """
+        )
+        conn.commit()
+        dummy_lead_id = save_lead(7, {"company_name": "History Dummy", "email": "hist@dummy.example"})
+
+        now_utc = datetime.now(timezone.utc)
+        for acc_id, days in ((fast_id, 16), (warm_id, 30)):
+            for d in range(1, days + 1):
+                sent_ts = (now_utc - timedelta(days=d)).strftime("%Y-%m-%d %H:%M:%S")
+                cur.execute(
+                    "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', ?)",
+                    (dummy_lead_id, acc_id, sent_ts),
+                )
+        conn.commit()
+
+        cur.execute("SELECT * FROM email_accounts WHERE id IN (?, ?, ?)", (aged_id, fast_id, warm_id))
+        accounts = [dict(r) for r in cur.fetchall()]
+        conn.close()
+
+        for acc in accounts:
+            limit = account_pool.calculate_effective_limit(acc)
+            self.assertGreaterEqual(limit, 30, f"Expected >=30 for {acc['email']}, got {limit}")
+            self.assertLessEqual(limit, 32, f"Expected <=32 for {acc['email']}, got {limit}")
+
+        # Verify doorway & roofer exclusions and buyer-intent scoring prioritization
+        self.assertTrue(is_doorway_slug_str("sumppumprepairlafayette"))
+        self.assertFalse(
+            _is_relevant_trade_site(
+                "Moonshot Roofing provides residential roof repair, siding and gutters, and storm damage inspection services for homeowners.",
+                domain="moonshotroofing.com",
+                title="Moonshot Roofing",
+            )
+        )
+        high_intent_score = _score_lead_priority(
+            "tyler@fcrestore.com",
+            "Tyler Lee",
+            "Missed-call review friction during 24/7 emergency dispatch",
+            source="buying_signal",
+            phone="706-555-1234",
+        )
+        generic_score = _score_lead_priority("info@generic.com", "Owner", "", source="web_serp")
+        custom_no_intent = _score_lead_priority("dan@customrestoration.com", "Owner", "", source="web_serp")
+        self.assertGreater(high_intent_score, generic_score)
+        self.assertGreater(high_intent_score, custom_no_intent)
+
+        # Verify replenish_leads runs upfront buyer-intent hunting before metro SERP loops
+        async def _fake_buying_signals(*args, **kwargs):
+            return [
+                {
+                    "website": "https://acmerestorationga.com",
+                    "company_name": "Acme Restoration",
+                    "intent_signal": "24/7 emergency water extraction & missed-call response",
+                    "source": "buying_signal",
+                }
+            ]
+
+        async def _fake_empty(*args, **kwargs):
+            return []
+
+        async def _fake_fetch(url, *args, **kwargs):
+            return {
+                "reachable": True,
+                "rejected_icp": False,
+                "email": "tyler@acmerestorationga.com",
+                "email_on_site": True,
+                "decision_maker": "Tyler Reed",
+                "company_name": "Acme Restoration",
+                "phone": "706-555-0199",
+                "pitch_angle": "24/7 emergency dispatch",
+                "domain_pattern": "{first}@acmerestorationga.com",
+            }
+
+        async def _fake_t1(*args, **kwargs):
+            return {"subject": "quick question", "body": "Saw your 24/7 line in Athens.", "angle_tag": "missed_call"}
+
+        with patch("scrapers.buying_signal_hunter.hunt_buying_signal_leads", side_effect=_fake_buying_signals) as mock_bs, \
+             patch("scrapers.intent_hunter.hunt_hiring_intent_leads", side_effect=_fake_empty), \
+             patch("scrapers.social_bio_hunter.hunt_social_bio_leads", side_effect=_fake_empty), \
+             patch("scrapers.lead_discovery.search_osm_leads", side_effect=_fake_empty), \
+             patch("core.lead_replenisher._ddg_search", side_effect=_fake_empty), \
+             patch("core.lead_replenisher.fetch_site_details", side_effect=_fake_fetch), \
+             patch("core.hunter_engine.verify_email_sync", return_value={"valid": True, "mx_valid": True, "confidence": 96, "status": "verified", "high_bounce_risk": False}), \
+             patch("core.clean_copywriter.generate_dynamic_touch1", side_effect=_fake_t1):
+            res = asyncio.run(lead_replenisher.replenish_leads(campaign_id=7, target_count=1))
+
+        self.assertGreaterEqual(mock_bs.call_count, 1)
+        self.assertEqual(res["added"], 1)
 
 
 if __name__ == "__main__":

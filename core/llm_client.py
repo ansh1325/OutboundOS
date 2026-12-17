@@ -148,8 +148,8 @@ class LLMClient:
         candidate_models = []
         for m in (
             self.groq_model,
+            "openai/gpt-oss-120b",
             "openai/gpt-oss-20b",
-            "llama-3.3-70b-versatile",
             "qwen/qwen3.8-27b",
         ):
             if m and m not in candidate_models:

@@ -289,7 +289,7 @@ class AccountPoolManager:
         day_rng = random.Random(f"{account.get('id')}:{datetime.now(PACIFIC_TZ).date().isoformat()}")
 
         if warmup_mode == 0:
-            base_limit = max(10, min(max_limit, max_limit + day_rng.choice([-2, -1, 0])))
+            base_limit = max(30, max_limit)
         elif warmup_mode == 2:
             base_limit = next((cap for end, cap in self.FAST_AGED_SCHEDULE if days_active <= end), max_limit)
         else:
@@ -319,10 +319,20 @@ class AccountPoolManager:
             base_limit = min(base_limit, 25)
 
         if warmup_mode == 0:
-            return max(3, min(max_limit, base_limit))
+            if gate["warning"]:
+                return max(3, min(max_limit, base_limit))
+            # Healthy aged inboxes send at least 30/day (30-32 organic variance, well below Google's 50/day cap)
+            return max(30, min(max(32, max_limit), max_limit + day_rng.choice([0, 1, 2])))
 
         if base_limit == 0:
             return 0
+
+        is_fully_warmed = (
+            not gate["warning"]
+            and ((warmup_mode == 2 and days_active > 14) or (warmup_mode == 1 and days_active > 28 and health["clean_last_7d"]))
+        )
+        if is_fully_warmed:
+            return max(30, min(max(32, max_limit), max_limit + day_rng.choice([0, 1, 2])))
 
         daily_variance = day_rng.choice([-1, 0, 1])
         effective_limit = max(3, min(max_limit, base_limit + daily_variance))

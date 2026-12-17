@@ -36,8 +36,9 @@ async def hunt_buying_signal_leads(
 
     if is_restoration:
         queries = [
-            f'{clean_niche} {clean_loc} "24/7" OR "after hours" "contact"'.strip(),
-            f'"{clean_loc}" {clean_niche} "went to voicemail" OR "never called back"'.strip() if clean_loc else f'{clean_niche} "never called back" OR "went to voicemail"',
+            f'"{clean_loc}" {clean_niche} ("24/7 emergency" OR "after hours") ("contact" OR "owner")'.strip(),
+            f'"{clean_loc}" {clean_niche} ("went to voicemail" OR "never called back" OR "missed call")'.strip() if clean_loc else f'{clean_niche} "never called back" OR "went to voicemail"',
+            f'"{clean_loc}" ("burst pipe" OR "water mitigation") "family owned" "emergency"'.strip(),
         ]
     elif eff_mode == "job_search":
         queries = [

@@ -55,29 +55,45 @@ HIGH_BOUNCE_ROLE_PREFIXES = (
 BUREAUCRATIC_PREFIXES = ('custservice@', 'quotes@', 'reception@', 'inquiry@', 'support@')
 
 
-def _score_lead_priority(email: str, decision_maker: str, pitch_angle: str = "", source: str = "web_serp") -> float:
-    """Scores leads 0-100 so nimble independent shops and named decision-makers (shortest close line) are contacted FIRST."""
-    score = 86.0
+def _score_lead_priority(
+    email: str,
+    decision_maker: str,
+    pitch_angle: str = "",
+    source: str = "web_serp",
+    phone: str = "",
+) -> float:
+    """Scores leads 0-100 so nimble owners with high buyer intent (24/7 emergency, missed-call friction, hiring) are contacted FIRST."""
+    score = 80.0
     em = (email or "").lower().strip()
     dom = em.split("@", 1)[1] if "@" in em else ""
     is_freemail = dom in FREE_EMAIL_DOMAINS
     if any(em.startswith(p) for p in BUREAUCRATIC_PREFIXES):
-        score = 38.0
+        score = 36.0
     elif any(em.startswith(p) for p in HIGH_BOUNCE_ROLE_PREFIXES):
-        score = 44.0
+        score = 42.0
     elif any(em.startswith(p) for p in GENERIC_ROLE_PREFIXES):
-        score = 54.0
+        score = 52.0
     else:
-        score += 4.0 if is_freemail else 12.0
+        score += 6.0 if is_freemail else 14.0
     if is_freemail:
-        score -= 16.0
-    if decision_maker and decision_maker.strip().lower() not in ("owner", "team", "unknown", "", "master plumber"):
-        score += 4.0
-    if pitch_angle:
-        score += 4.0
-    if source == "hiring_intent":
+        score -= 14.0
+
+    dm_low = (decision_maker or "").strip().lower()
+    has_named_dm = bool(dm_low and dm_low not in ("owner", "team", "unknown", "", "master plumber", "hiring team"))
+    if has_named_dm:
         score += 6.0
-    elif source == "google_maps":
+
+    pa_low = (pitch_angle or "").lower()
+    if any(sig in pa_low for sig in ("missed-call", "voicemail", "never called back", "24/7", "after hours", "emergency dispatch")):
+        score += 8.0
+    elif pitch_angle:
+        score += 4.0
+
+    if source in ("buying_signal", "hiring_intent"):
+        score += 9.0
+    elif source in ("google_maps", "bbb_verified"):
+        score += 5.0
+    if phone:
         score += 3.0
     return max(30.0, min(100.0, score))
 
@@ -551,6 +567,7 @@ DOORWAY_EXACT_TOKENS = (
     "notyouraverage", "restorelocal", "repairnearme", "plumbingnearme",
     "plumbernearme", "expressplumber", "247plumber", "plumbers911",
     "firstcallplumbing", "waterdamagecall", "waterdamagea", "restorationpros",
+    "sumppump", "sump-pump", "waterextraction", "sewagecleanup",
 )
 DOORWAY_URL_PATH_FRAGMENTS = (
     "/location/", "/locations/", "/lp-", "/lp/", "/landing/", "/city/",
@@ -566,7 +583,7 @@ def is_doorway_slug_str(slug: str) -> bool:
         return False
     if any(tok in s for tok in DOORWAY_EXACT_TOKENS):
         return True
-    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service", "mold", "removal", "remediation", "mitigation", "repair", "waterproof", "experts", "rapid", "drain") if kw in s)
+    kw_hits = sum(1 for kw in ("water", "damage", "flood", "restoration", "cleanup", "plumbing", "pro", "service", "mold", "removal", "remediation", "mitigation", "repair", "waterproof", "experts", "rapid", "drain", "sump", "pump") if kw in s)
     return (len(s) >= 16 and kw_hits >= 2 and any(k in s for k in ("nearme", "local", "pros", "experts", "repair", "cleanup", "removal"))) or (len(s) >= 18 and kw_hits >= 3)
 
 
@@ -744,10 +761,11 @@ def _is_relevant_trade_site(site_text: str, domain: str = "", title: str = "") -
         "realtor", "real estate", "church", "restaurant", "beauty salon", "auto repair", "calidadent",
         "zipappointments", "appointment setting", "b2b appointment", "saas platform", "software platform",
         "marketing agency", "lead generation agency", "concrete contractor",
+        "roofing", "roofer", "siding and gutters", "solar panel", "lawn care", "tree service", "pest control",
     )
     if any(nt in blob for nt in non_trade):
-        core_hits = sum(1 for kw in ("water damage", "restoration", "mold remediation", "flood cleanup", "water mitigation") if kw in blob)
-        if core_hits < 2:
+        core_hits = sum(1 for kw in ("water damage", "water mitigation", "mold remediation", "flood cleanup", "water extraction", "sewage cleanup") if kw in blob)
+        if core_hits < 2 or "roof" in (title or domain).lower():
             return False
     return any(kw in blob for kw in WATER_TRADE_KEYWORDS)
 
@@ -1126,9 +1144,13 @@ async def fetch_site_details(
             is_restoration=require_water_icp,
         )
 
-    # Run LLM Intelligence whenever candidates + meaningful text exist so directories/agencies get filtered reliably
+    # Conserve LLM RPD strictly for ambiguous sites missing a named contact, personal email, or factual signal
     is_generic_email = (not details['email']) or details['email'].startswith(GENERIC_ROLE_PREFIXES)
-    need_llm_intel = bool(all_clean_candidates) and len(joined_all) >= 180
+    need_llm_intel = (
+        bool(all_clean_candidates)
+        and len(joined_all) >= 180
+        and (is_generic_email or not details['decision_maker'] or not details['pitch_angle'])
+    )
     if need_llm_intel and collected_text_chunks:
         try:
             intel = await asyncio.wait_for(
@@ -1395,6 +1417,204 @@ class LeadReplenisher:
         start_mono = time.monotonic()
         metro_budget_sec = min(240.0, max(75.0, float(target_count) * 1.5))
         metro_deadline = start_mono + metro_budget_sec
+
+        # 0. Hunt high-buyer-intent signals FIRST (24/7 operators, missed-call friction, active hiring, OSM)
+        #    Never let slow SERP loops starve buyer-intent channels past an elapsed-time cutoff.
+        async def _run_high_intent_pass():
+            extra_candidates: List[Dict[str, Any]] = []
+            hunt_niche = "water damage restoration" if is_water_damage else re.sub(
+                r"\([^)]*\)", "", (camp_icp or (camp_queries[0] if camp_queries else "restoration"))
+            ).strip()[:45]
+            if single_city_mode:
+                hunt_loc = camp_loc.replace(",", "").strip()
+            elif custom_metro_list and not is_water_damage:
+                c_hi, s_hi = combined_metros[metro_idx % len(combined_metros)]
+                hunt_loc = f"{c_hi} {s_hi}".strip()
+            elif combined_metros:
+                c_hi, s_hi = combined_metros[metro_idx % len(combined_metros)]
+                hunt_loc = f"{c_hi} {s_hi}".strip()
+            else:
+                hunt_loc = ""
+
+            rem_needed = max(8, min(32, int(target_count)))
+            hunter_coros = []
+            try:
+                from scrapers.buying_signal_hunter import hunt_buying_signal_leads
+                hunter_coros.append(hunt_buying_signal_leads(hunt_niche, hunt_loc, limit=rem_needed, mode=profile["mode"]))
+            except Exception as e:
+                print(f"[LeadReplenisher] BuyingSignalHunter notice: {e}")
+
+            if "hiring_intent" in discovery_channels:
+                try:
+                    from scrapers.intent_hunter import hunt_hiring_intent_leads
+                    role_kw = re.sub(r"\([^)]*\)", "", hiring_signal or hunt_niche).strip()[:40] or ("software engineer" if is_job_search else "water damage technician")
+                    hunter_coros.append(hunt_hiring_intent_leads(role_kw, hunt_loc, limit=max(6, rem_needed), mode=profile["mode"]))
+                except Exception as e:
+                    print(f"[LeadReplenisher] IntentHunter notice: {e}")
+
+            if "social_bio" in discovery_channels:
+                try:
+                    from scrapers.social_bio_hunter import hunt_social_bio_leads
+                    bio_kw = (camp_queries[0] if camp_queries else hunt_niche) or ("founder" if is_job_search else "business")
+                    hunter_coros.append(hunt_social_bio_leads(bio_kw, hunt_loc, limit=max(6, rem_needed), mode=profile["mode"]))
+                except Exception as e:
+                    print(f"[LeadReplenisher] SocialBioHunter notice: {e}")
+
+            if hunt_loc:
+                try:
+                    from scrapers.lead_discovery import search_osm_leads
+                    osm_city = re.sub(r",?\s+[A-Z]{2}$", "", hunt_loc).strip()
+                    hunter_coros.append(search_osm_leads(hunt_niche, osm_city, limit=8))
+                except Exception:
+                    pass
+
+            if not hunter_coros:
+                return
+            try:
+                hunter_batches = await asyncio.wait_for(
+                    asyncio.gather(*hunter_coros, return_exceptions=True),
+                    timeout=18.0,
+                )
+                for hb in hunter_batches:
+                    if isinstance(hb, list):
+                        extra_candidates.extend(hb)
+            except asyncio.TimeoutError:
+                print("[LeadReplenisher] Multi-channel hunters wrapped cleanly at 18s.")
+
+            need_crawl = []
+            seen_extra_doms = set()
+            for cand in extra_candidates:
+                site_url = _sanitize_website_url(cand.get("website") or "")
+                dom = site_url.replace("https://", "").replace("http://", "").split("/")[0].lower().removeprefix("www.")
+                if dom and (dom in existing_domains or dom in seen_extra_doms):
+                    continue
+                if site_url and (_is_poisoned_host(site_url) or is_blocked_candidate_url(site_url, allow_global_orgs=allow_global)):
+                    continue
+                if dom:
+                    seen_extra_doms.add(dom)
+                if site_url.startswith("http"):
+                    need_crawl.append((cand, dom, site_url))
+
+            ready_extra = []
+            if need_crawl:
+                extra_sem = asyncio.Semaphore(14)
+                async def _crawl_extra(entry):
+                    cand, dom, site_url = entry
+                    async with extra_sem:
+                        try:
+                            info = await asyncio.wait_for(
+                                fetch_site_details(
+                                    site_url,
+                                    require_water_icp=is_water_damage,
+                                    allow_career_roles=allow_career,
+                                    allow_global_tlds=allow_global,
+                                    icp_description=camp_icp,
+                                    campaign_mode=profile["mode"],
+                                ),
+                                timeout=11.0,
+                            )
+                            return cand, dom, info
+                        except Exception:
+                            return cand, dom, {}
+                ready_extra = await asyncio.gather(*[_crawl_extra(e) for e in need_crawl[:18]])
+
+            loop_hi = asyncio.get_running_loop()
+            fallback_loc = hunt_loc or "United States"
+            from core.hunter_engine import verify_email_sync
+            pre_extra = []
+            for cand, dom, s_info in ready_extra:
+                if s_info.get("rejected_icp") or (is_water_damage and not s_info.get("reachable")):
+                    continue
+                site_url = (cand.get("website") or "").strip()
+                direct_email = (s_info.get("email") or cand.get("email") or "").strip().lower()
+                email_was_on_site = bool(s_info.get("email_on_site")) and (direct_email == (s_info.get("email") or "").strip().lower())
+                dm_name = s_info.get("decision_maker") or ("Founder / Hiring Lead" if is_job_search else "Owner")
+                phone_val = s_info.get("phone") or ""
+                pitch_val = (cand.get("intent_signal") or cand.get("bio_snippet") or s_info.get("pitch_angle") or "")[:280]
+
+                if not direct_email or "@" not in direct_email:
+                    continue
+                if not is_clean_lead_email(direct_email, website_domain=dom, allow_career_roles=allow_career, allow_global_tlds=allow_global):
+                    continue
+                if direct_email in existing_emails or is_email_suppressed(direct_email):
+                    continue
+                email_dom = direct_email.split("@", 1)[1].strip().lower()
+                if email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains:
+                    continue
+
+                cname = (s_info.get("company_name") or cand.get("company_name") or "").strip()[:45]
+                if _is_generic_brand(cname):
+                    slug = (dom.split(".")[0] if dom else "").replace("-", " ").title()
+                    cname = slug if slug and not _is_generic_brand(slug) else ""
+                if len(cname) < 3 or _is_generic_brand(cname) or (not is_job_search and any(fr in cname.lower() for fr in FRANCHISE_SKIP_TERMS)):
+                    continue
+                pre_extra.append((cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname, email_was_on_site))
+
+            extra_verifications = await asyncio.gather(
+                *[
+                    loop_hi.run_in_executor(None, verify_email_sync, item[4], None, item[10], False, item[1])
+                    for item in pre_extra
+                ],
+                return_exceptions=True,
+            ) if pre_extra else []
+
+            from core.clean_copywriter import generate_dynamic_touch1
+            for item, h_ver in zip(pre_extra, extra_verifications):
+                if len(added_leads) >= target_count:
+                    break
+                if not isinstance(h_ver, dict):
+                    continue
+                cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname, _onsite = item
+                if direct_email in existing_emails or (email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains):
+                    continue
+                if not h_ver.get("mx_valid") or h_ver.get("status") in ("invalid", "risky_unverified") or h_ver.get("high_bounce_risk") or h_ver.get("confidence", 0) <= 0:
+                    continue
+
+                base_score = _score_lead_priority(direct_email, dm_name, pitch_val, source=cand.get("source") or "buying_signal", phone=phone_val)
+                if h_ver["confidence"] >= 85:
+                    base_score = min(100.0, base_score + 4.0)
+                elif h_ver["status"] == "risky_catch_all":
+                    base_score = max(10.0, base_score - 8.0)
+
+                lead_rec = {
+                    "company_name": cname,
+                    "location": fallback_loc,
+                    "city": fallback_loc.split(",")[0].strip(),
+                    "state": fallback_loc.split(",")[1].strip() if "," in fallback_loc else "",
+                    "website": site_url,
+                    "email": direct_email,
+                    "phone": phone_val,
+                    "decision_maker": dm_name,
+                    "site_signal": pitch_val,
+                    "email_confidence": h_ver.get("confidence", 0),
+                    "email_verification_status": h_ver.get("status", ""),
+                    "domain_pattern": s_info.get("domain_pattern", ""),
+                    "lead_score": round(base_score, 1),
+                }
+                lid = save_lead(campaign_id, lead_rec)
+                if dom:
+                    existing_domains.add(dom)
+                if email_dom not in FREE_EMAIL_DOMAINS:
+                    existing_domains.add(email_dom)
+                existing_emails.add(direct_email)
+
+                t1 = await generate_dynamic_touch1(
+                    company_name=cname,
+                    city=lead_rec["city"],
+                    decision_maker=dm_name,
+                    lead_idx=len(added_leads),
+                    offer=camp_offer or None,
+                    icp=camp_icp or None,
+                    pitch_angle=pitch_val or None,
+                    campaign_mode=profile["mode"],
+                    strategy_json=camp_strat_raw,
+                )
+                if save_outreach(lid, channel="email", subject=t1["subject"], body=t1["body"], step=1, angle_tag=t1.get("angle_tag")):
+                    added_leads.append(lead_rec)
+                    print(f"[LeadReplenisher] Multi-channel ({cand.get('source')}) verified & drafted: {cname} ({direct_email}) [score={lead_rec['lead_score']}]")
+
+        await _run_high_intent_pass()
+
         while len(added_leads) < target_count and attempts < max_attempts_per_cycle:
             if time.monotonic() >= metro_deadline:
                 print(f"[LeadReplenisher] Soft metro budget reached ({int(time.monotonic() - start_mono)}s); wrapping cleanly at metro_idx={metro_idx}.")
@@ -1681,7 +1901,7 @@ class LeadReplenisher:
 
             crawled_batch = []
             if candidate_sites:
-                crawled_batch = await asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:24]])
+                crawled_batch = await asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:36]])
 
             from core.hunter_engine import verify_email_sync
             pre_serp = []
@@ -1732,7 +1952,7 @@ class LeadReplenisher:
                 ):
                     continue
 
-                base_score = _score_lead_priority(email, dm, pitch_angle, source=meta.get("source") or "web_serp")
+                base_score = _score_lead_priority(email, dm, pitch_angle, source=meta.get("source") or "web_serp", phone=phone)
                 if h_ver["confidence"] >= 85:
                     base_score = min(100.0, base_score + 4.0)
                 elif h_ver["status"] == "risky_catch_all":
@@ -1808,199 +2028,6 @@ class LeadReplenisher:
 
         # Save next metro index for progressive coverage
         set_system_state("lead_replenish_metro_idx", str(metro_idx))
-
-        # Supplemental Multi-Channel Discovery: High-Intent Buying Signals, Hiring Intent & Social Bios
-        if len(added_leads) < target_count and time.monotonic() < start_mono + 85.0:
-            extra_candidates: List[Dict[str, Any]] = []
-            hunt_niche = "water damage restoration" if is_water_damage else re.sub(
-                r"\([^)]*\)", "", (camp_icp or (camp_queries[0] if camp_queries else "restoration"))
-            ).strip()[:45]
-            if single_city_mode:
-                hunt_loc = camp_loc.replace(",", "").strip()
-            elif metros_searched:
-                hunt_loc = metros_searched[0].replace(",", "").strip()
-            elif custom_metro_list:
-                hunt_loc = f"{custom_metro_list[0][0]} {custom_metro_list[0][1]}".strip()
-            else:
-                hunt_loc = ""
-
-            rem_needed = max(6, min(60, target_count - len(added_leads)))
-            hunter_coros = []
-            try:
-                from scrapers.buying_signal_hunter import hunt_buying_signal_leads
-                hunter_coros.append(hunt_buying_signal_leads(hunt_niche, hunt_loc, limit=rem_needed, mode=profile["mode"]))
-            except Exception as e:
-                print(f"[LeadReplenisher] BuyingSignalHunter notice: {e}")
-
-            if "hiring_intent" in discovery_channels:
-                try:
-                    from scrapers.intent_hunter import hunt_hiring_intent_leads
-                    role_kw = re.sub(r"\([^)]*\)", "", hiring_signal or hunt_niche).strip()[:40] or ("software engineer" if is_job_search else "operations")
-                    hunter_coros.append(hunt_hiring_intent_leads(role_kw, hunt_loc, limit=max(6, rem_needed), mode=profile["mode"]))
-                except Exception as e:
-                    print(f"[LeadReplenisher] IntentHunter notice: {e}")
-
-            if "social_bio" in discovery_channels:
-                try:
-                    from scrapers.social_bio_hunter import hunt_social_bio_leads
-                    bio_kw = (camp_queries[0] if camp_queries else hunt_niche) or ("founder" if is_job_search else "business")
-                    hunter_coros.append(hunt_social_bio_leads(bio_kw, hunt_loc, limit=max(6, rem_needed), mode=profile["mode"]))
-                except Exception as e:
-                    print(f"[LeadReplenisher] SocialBioHunter notice: {e}")
-
-            if hunt_loc:
-                try:
-                    from scrapers.lead_discovery import search_osm_leads
-                    osm_city = re.sub(r",?\s+[A-Z]{2}$", "", hunt_loc).strip()
-                    hunter_coros.append(search_osm_leads(hunt_niche, osm_city, limit=6))
-                except Exception:
-                    pass
-
-            if hunter_coros:
-                try:
-                    hunter_batches = await asyncio.wait_for(
-                        asyncio.gather(*hunter_coros, return_exceptions=True),
-                        timeout=16.0,
-                    )
-                    for hb in hunter_batches:
-                        if isinstance(hb, list):
-                            extra_candidates.extend(hb)
-                except asyncio.TimeoutError:
-                    print("[LeadReplenisher] Multi-channel hunters wrapped cleanly at 16s.")
-
-            # Filter unseen candidates and apply the same doorway/domain hygiene before crawling
-            need_crawl = []
-            ready_extra = []
-            seen_extra_doms = set()
-            for cand in extra_candidates:
-                site_url = _sanitize_website_url(cand.get("website") or "")
-                dom = site_url.replace("https://", "").replace("http://", "").split("/")[0].lower().removeprefix("www.")
-                if dom and (dom in existing_domains or dom in seen_extra_doms):
-                    continue
-                if site_url and (_is_poisoned_host(site_url) or is_blocked_candidate_url(site_url, allow_global_orgs=allow_global)):
-                    continue
-                if dom:
-                    seen_extra_doms.add(dom)
-                if site_url.startswith("http"):
-                    need_crawl.append((cand, dom, site_url))
-
-            if need_crawl and time.monotonic() < start_mono + min(270.0, max(100.0, float(target_count) * 1.75)):
-                extra_sem = asyncio.Semaphore(min(18, max(6, int(target_count) // 3)))
-                async def _crawl_extra(entry):
-                    cand, dom, site_url = entry
-                    async with extra_sem:
-                        try:
-                            info = await asyncio.wait_for(
-                                fetch_site_details(
-                                    site_url,
-                                    require_water_icp=is_water_damage,
-                                    allow_career_roles=allow_career,
-                                    allow_global_tlds=allow_global,
-                                    icp_description=camp_icp,
-                                    campaign_mode=profile["mode"],
-                                ),
-                                timeout=11.0,
-                            )
-                            return cand, dom, info
-                        except Exception:
-                            return cand, dom, {}
-                crawled_extra = await asyncio.gather(*[_crawl_extra(e) for e in need_crawl[:12]])
-                ready_extra.extend(crawled_extra)
-
-            loop = asyncio.get_running_loop()
-            fallback_loc = metros_searched[0] if metros_searched else (hunt_loc or "United States")
-            from core.hunter_engine import verify_email_sync
-            pre_extra = []
-            for cand, dom, s_info in ready_extra:
-                if s_info.get("rejected_icp") or (is_water_damage and not s_info.get("reachable")):
-                    continue
-                site_url = (cand.get("website") or "").strip()
-                direct_email = (s_info.get("email") or cand.get("email") or "").strip().lower()
-                email_was_on_site = bool(s_info.get("email_on_site")) and (direct_email == (s_info.get("email") or "").strip().lower())
-                dm_name = s_info.get("decision_maker") or ("Founder / Hiring Lead" if is_job_search else "Owner")
-                phone_val = s_info.get("phone") or ""
-                pitch_val = (cand.get("intent_signal") or cand.get("bio_snippet") or s_info.get("pitch_angle") or "")[:280]
-
-                if not direct_email or "@" not in direct_email:
-                    continue
-                if not is_clean_lead_email(direct_email, website_domain=dom, allow_career_roles=allow_career, allow_global_tlds=allow_global):
-                    continue
-                if direct_email in existing_emails or is_email_suppressed(direct_email):
-                    continue
-                email_dom = direct_email.split("@", 1)[1].strip().lower()
-                if email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains:
-                    continue
-
-                cname = (s_info.get("company_name") or cand.get("company_name") or "").strip()[:45]
-                if _is_generic_brand(cname):
-                    slug = (dom.split(".")[0] if dom else "").replace("-", " ").title()
-                    cname = slug if slug and not _is_generic_brand(slug) else ""
-                if len(cname) < 3 or _is_generic_brand(cname) or (not is_job_search and any(fr in cname.lower() for fr in FRANCHISE_SKIP_TERMS)):
-                    continue
-                pre_extra.append((cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname, email_was_on_site))
-
-            extra_verifications = await asyncio.gather(
-                *[
-                    loop.run_in_executor(None, verify_email_sync, item[4], None, item[10], False, item[1])
-                    for item in pre_extra
-                ],
-                return_exceptions=True,
-            ) if pre_extra else []
-
-            for item, h_ver in zip(pre_extra, extra_verifications):
-                if len(added_leads) >= target_count or time.monotonic() >= start_mono + 112.0:
-                    break
-                if not isinstance(h_ver, dict):
-                    continue
-                cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname, _onsite = item
-                if direct_email in existing_emails or (email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains):
-                    continue
-                if not h_ver.get("mx_valid") or h_ver.get("status") in ("invalid", "risky_unverified") or h_ver.get("high_bounce_risk") or h_ver.get("confidence", 0) <= 0:
-                    continue
-
-                base_score = _score_lead_priority(direct_email, dm_name, pitch_val, source=cand.get("source") or "web_serp")
-                if h_ver["confidence"] >= 85:
-                    base_score = min(100.0, base_score + 4.0)
-                elif h_ver["status"] == "risky_catch_all":
-                    base_score = max(10.0, base_score - 8.0)
-
-                lead_rec = {
-                    "company_name": cname,
-                    "location": fallback_loc,
-                    "city": fallback_loc.split(",")[0].strip(),
-                    "state": fallback_loc.split(",")[1].strip() if "," in fallback_loc else "",
-                    "website": site_url,
-                    "email": direct_email,
-                    "phone": phone_val,
-                    "decision_maker": dm_name,
-                    "site_signal": pitch_val,
-                    "email_confidence": h_ver.get("confidence", 0),
-                    "email_verification_status": h_ver.get("status", ""),
-                    "domain_pattern": s_info.get("domain_pattern", ""),
-                    "lead_score": round(base_score, 1),
-                }
-                lid = save_lead(campaign_id, lead_rec)
-                if dom:
-                    existing_domains.add(dom)
-                if email_dom not in FREE_EMAIL_DOMAINS:
-                    existing_domains.add(email_dom)
-                existing_emails.add(direct_email)
-
-                from core.clean_copywriter import generate_dynamic_touch1
-                t1 = await generate_dynamic_touch1(
-                    company_name=cname,
-                    city=lead_rec["city"],
-                    decision_maker=dm_name,
-                    lead_idx=len(added_leads),
-                    offer=camp_offer or None,
-                    icp=camp_icp or None,
-                    pitch_angle=pitch_val or None,
-                    campaign_mode=profile["mode"],
-                    strategy_json=camp_strat_raw,
-                )
-                if save_outreach(lid, channel="email", subject=t1["subject"], body=t1["body"], step=1, angle_tag=t1.get("angle_tag")):
-                    added_leads.append(lead_rec)
-                    print(f"[LeadReplenisher] Multi-channel ({cand.get('source')}) verified & drafted: {cname} ({direct_email})")
 
         if added_leads:
             print(f"[LeadReplenisher] Successfully replenished {len(added_leads)} leads across: {', '.join(metros_searched)}")
