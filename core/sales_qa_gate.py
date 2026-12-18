@@ -131,6 +131,8 @@ BAD_GREETING_TOKENS = (
 FAKE_EVENT_REGEX = re.compile(
     r"(?:"
     r"\b(?:saw|noticed|after|with|following|during|about|tackled)\b.{0,50}\b(?:recent|last\s+week|downtown|20\d{2}|river\s+road)\b.{0,40}\b(?:flood|flooding|storm|cleanup|response)\b"
+    r"|\b(?:saw|noticed|tracked|caught|watched)\b.{0,55}\b(?:flood|flooding|storm|pipe|burst|leak|water\s+damage)\b.{0,45}\b(?:last\s+week|yesterday|this\s+week|recently|over\s+the\s+weekend)\b"
+    r"|\b(?:noticed|saw)\s+[a-z0-9 &.\-]{2,40}\s+offers\s+[a-z0-9 &.\-]{2,40}\s+provides\b"
     r"|\brecent\s+(?:[a-z]+\s+){0,3}(?:flood|flooding|storm|water\s+response)\b"
     r"|\bflood(?:ing)?\s+(?:in|that\s+hit)\s+[a-z]{3,}\b"
     r"|\b(?:storm|flooding)\s+that\s+flooded\b"

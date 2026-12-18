@@ -2843,6 +2843,108 @@ class TestAutonomousGTMAgent(unittest.TestCase):
 
         asyncio.run(_run_bg_cb())
 
+    def test_repeat_block_72h_quarantine_and_fake_flood_touch1_shield(self):
+        """Verify 7d rolling 69585 repeat offenders get 72h rest, healthy accounts outrank degraded ones, fake post-noun floods trigger Touch-1 regeneration, and unverified empty orphans are skipped."""
+        from core.account_pool import account_pool
+        from core.sales_qa_gate import sales_qa_gate
+        from core.sequence_manager import sequence_manager
+        from database import add_email_account, get_connection, save_campaign, save_lead, save_outreach
+
+        cid = save_campaign("Water Rescue", "24/7 intake", "Water damage restoration", "Norwalk, CT")
+        bad_id = add_email_account("flagged@testpool.io", "flagged@testpool.io", "pw", name="Ansh", is_warmup=0)
+        good_id = add_email_account("clean@testpool.io", "clean@testpool.io", "pw", name="Ansh", is_warmup=0)
+
+        dummy_lid = save_lead(cid, {"company_name": "Dummy Target", "email": "owner@dummytarget.com", "location": "Norwalk, CT"})
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-30 days'), health_reset_at = datetime('now', '-2 hours') WHERE id IN (?, ?)", (bad_id, good_id))
+        # Seed 3 older 69585 blocks before health_reset_at + 1 new block after health_reset_at (4 total in 7d)
+        for offset in ("-4 days", "-3 days", "-2 days"):
+            conn.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, error_message, sent_at) VALUES (?, ?, 'email', 'q', 'b', 1, 'blocked', '69585 rejected', datetime('now', ?))",
+                (dummy_lid, bad_id, offset),
+            )
+        conn.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, error_message, sent_at) VALUES (?, ?, 'email', 'q', 'b', 1, 'blocked', '69585 rejected', datetime('now', '-10 minutes'))",
+            (dummy_lid, bad_id),
+        )
+        conn.commit()
+        conn.close()
+
+        # 1. Repeat 69585 offender gets 72h warmup rest even though blocks after health_reset_at == 1
+        gate = account_pool.evaluate_health_gate({"id": bad_id, "email": "flagged@testpool.io", "status": "active"})
+        self.assertTrue(gate["critical"])
+        self.assertTrue(gate["tripped_cooldown"])
+        self.assertGreaterEqual(gate["health"]["blocks_7d_rolling"], 4)
+        conn = get_connection()
+        row_bad = conn.execute("SELECT status, last_error_message FROM email_accounts WHERE id = ?", (bad_id,)).fetchone()
+        # Verify healthy account ALWAYS beats a warning/degraded active account
+        conn.execute("UPDATE email_accounts SET status = 'active', health_status = 'degraded', cooldown_until = NULL WHERE id = ?", (bad_id,))
+        conn.execute("UPDATE email_accounts SET last_sent_at = datetime('now', '-1 hours') WHERE id = ?", (good_id,))
+        conn.commit()
+        conn.close()
+        self.assertEqual(row_bad["status"], "warmup_only")
+        self.assertIn("72h", row_bad["last_error_message"])
+        picked = account_pool.get_next_available_account(min_cooldown_seconds=0)
+        self.assertEqual(picked["id"], good_id)
+
+        # Verify repeat offender with 4+ rolling blocks resumes in soft 'degraded' (50% throttled) state rather than full 30/day
+        conn = get_connection()
+        conn.execute(
+            "UPDATE email_accounts SET status = 'warmup_only', cooldown_until = datetime('now', '-5 minutes') WHERE id = ?",
+            (bad_id,),
+        )
+        conn.commit()
+        conn.close()
+        resumed_list = account_pool.check_and_resume_cooldown_accounts()
+        self.assertIn("flagged@testpool.io", resumed_list)
+        conn = get_connection()
+        res_acc = dict(conn.execute("SELECT status, health_status, daily_limit, is_warmup_enabled FROM email_accounts WHERE id = ?", (bad_id,)).fetchone())
+        conn.execute("UPDATE email_accounts SET status = 'warmup_only' WHERE id = ?", (bad_id,))
+        conn.commit()
+        conn.close()
+        self.assertEqual(res_acc["health_status"], "degraded")
+
+        # 2. Fake post-noun flood claim + duplicated company-verb slop fail SalesQAGate
+        qa_fake = sales_qa_gate.grade_email(
+            "norwalk after hours",
+            "Hi Caleb,\n\nI saw Riverside Restoration handling a Norwalk flood last week and noticed you miss calls.\n\n- Ansh",
+            step=1,
+        )
+        self.assertFalse(qa_fake["passed"])
+        qa_dup = sales_qa_gate.grade_email(
+            "classone",
+            "Hi Michael,\n\nNoticed ClassONE offers classone provides fire and water restoration services in PA.\n\n- Ansh",
+            step=1,
+        )
+        self.assertFalse(qa_dup["passed"])
+
+        # 3. SequenceManager blocks empty unverified legacy orphan (Tan & Taz) AND regenerates & sends fake-flood Touch 1 in same wave
+        orphan_lid = save_lead(cid, {"company_name": "Tan & Taz", "email": "info@tandtaz.com", "location": "Tucson, AZ", "email_verification_status": "", "email_confidence": 0})
+        save_outreach(orphan_lid, "email", "question", "", step=1)
+        flood_lid = save_lead(cid, {"company_name": "Riverside Restoration Inc.", "email": "caleb@riversiderestore.com", "decision_maker": "Caleb Wright", "location": "Norwalk, CT", "email_verification_status": "likely_valid", "email_confidence": 82, "site_signal": "24/7 emergency advertised without instant chat/SMS widget on site"})
+        save_outreach(flood_lid, "email", "norwalk after hours", "Hi Caleb,\n\nI saw Riverside Restoration handling a Norwalk flood last week and thought I would reach out.\n\n- Ansh", step=1)
+
+        async def _no_sleep(*a, **kw):
+            return None
+        with patch("core.imap_poller.imap_poller.poll_all_accounts", return_value={"new_replies_found": 0}), \
+             patch("core.sequence_manager.asyncio.sleep", side_effect=_no_sleep), \
+             patch("core.sequence_manager.should_hold_for_audience_peak", return_value=(False, "ok")), \
+             patch("core.safe_mailer.safe_mailer.is_within_business_hours", return_value=(True, "ok")), \
+             patch("core.clean_copywriter.llm.generate_json", return_value={}), \
+             patch("core.safe_mailer.safe_mailer.send_plain_email", return_value={"success": True, "account_id": good_id, "message_id": "<ok-flood@testpool.io>"}) as mock_send:
+            asyncio.run(sequence_manager.run_daily_outreach_cycle())
+
+        sent_to = [c.kwargs.get("to_email") for c in mock_send.call_args_list]
+        self.assertNotIn("info@tandtaz.com", sent_to)
+        self.assertIn("caleb@riversiderestore.com", sent_to)
+        sent_body = next(c.kwargs.get("body", "") for c in mock_send.call_args_list if c.kwargs.get("to_email") == "caleb@riversiderestore.com").lower()
+        self.assertNotIn("last week", sent_body)
+
+        conn = get_connection()
+        orp_row = conn.execute("SELECT status FROM leads WHERE id = ?", (orphan_lid,)).fetchone()
+        conn.close()
+        self.assertEqual(orp_row["status"], "skipped_low_quality")
+
 
 if __name__ == "__main__":
     unittest.main()

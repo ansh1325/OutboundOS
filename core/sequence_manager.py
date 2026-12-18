@@ -669,6 +669,8 @@ class SequenceManager:
             v_stat_v = (lead_rec.get("email_verification_status") or "").strip().lower()
             if v_stat_v in ("invalid", "risky_unverified", "mx_only", "risky_catch_all"):
                 return False
+            if (not (lead_rec.get("body") or "").strip()) and (not v_stat_v) and em_v.startswith(GENERIC_ROLE_PREFIXES):
+                return False
             if (not prof_rec["allow_career_roles"]) and v_stat_v and v_stat_v != "verified":
                 if em_v.startswith(GENERIC_ROLE_PREFIXES) and int(lead_rec.get("email_confidence") or 0) < 68:
                     return False
@@ -898,12 +900,8 @@ class SequenceManager:
             )
             if not qa_report.get("passed"):
                 print(f"[SalesQAGate] 🛑 Blocked Touch 1 for {lead['company_name']}: {qa_report.get('issues')}")
-                if lead.get("action_taken") == "QA_RETRY_1":
-                    _exec_new_write([
-                        ("UPDATE leads SET status = 'skipped_low_quality' WHERE id = ?", (lead["id"],)),
-                        ("UPDATE outreach SET status = 'cancelled', error_message = ? WHERE id = ?", (str(qa_report.get("issues", []))[:180], lead["outreach_id"])),
-                    ])
-                else:
+                regen_ok = False
+                if lead.get("action_taken") != "QA_RETRY_1":
                     try:
                         from core.clean_copywriter import generate_dynamic_touch1
                         regen = await generate_dynamic_touch1(
@@ -917,13 +915,32 @@ class SequenceManager:
                             campaign_mode=prof_new["mode"],
                             strategy_json=lead.get("strategy_json"),
                         )
-                        _exec_new_write([(
-                            "UPDATE outreach SET subject = ?, body = ?, action_taken = 'QA_RETRY_1' WHERE id = ?",
-                            (regen["subject"], regen["body"], lead["outreach_id"]),
-                        )])
+                        if regen and regen.get("body"):
+                            r_subj, r_body, r_rep = await sales_qa_gate.ensure_send_ready(
+                                regen.get("subject") or lead["subject"],
+                                regen["body"],
+                                step=1,
+                                company_name=lead["company_name"],
+                                sender_name=prof_new["sender_name"],
+                                mode=prof_new["mode"],
+                                offer=prof_new["offer"],
+                                icp=prof_new["icp"],
+                            )
+                            if r_rep.get("passed"):
+                                _exec_new_write([(
+                                    "UPDATE outreach SET subject = ?, body = ?, action_taken = 'READY_FRESH' WHERE id = ?",
+                                    (r_subj, r_body, lead["outreach_id"]),
+                                )])
+                                qa_subj, qa_body = r_subj, r_body
+                                regen_ok = True
                     except Exception:
                         pass
-                continue
+                if not regen_ok:
+                    _exec_new_write([
+                        ("UPDATE leads SET status = 'skipped_low_quality' WHERE id = ?", (lead["id"],)),
+                        ("UPDATE outreach SET status = 'cancelled', error_message = ? WHERE id = ?", (str(qa_report.get("issues", []))[:180], lead["outreach_id"])),
+                    ])
+                    continue
             lead["subject"], lead["body"] = qa_subj, qa_body
 
             print(f"[DailyCycle] Queueing Day 1 email to {lead['company_name']} via {account['email']}...")

@@ -77,10 +77,11 @@ class AccountPoolManager:
 
             cursor.execute("""
             SELECT 
-                SUM(CASE WHEN status IN ('sent', 'bounced', 'blocked') THEN 1 ELSE 0 END) as total_sent_7d,
-                SUM(CASE WHEN status = 'bounced' THEN 1 ELSE 0 END) as bounces_7d,
-                SUM(CASE WHEN status = 'bounced' AND COALESCE(sent_at, created_at) >= datetime('now', '-48 hours') THEN 1 ELSE 0 END) as bounces_48h,
-                SUM(CASE WHEN status = 'blocked'
+                SUM(CASE WHEN COALESCE(sent_at, created_at) >= MAX(datetime('now', '-7 days'), ?) AND status IN ('sent', 'bounced', 'blocked') THEN 1 ELSE 0 END) as total_sent_7d,
+                SUM(CASE WHEN COALESCE(sent_at, created_at) >= MAX(datetime('now', '-7 days'), ?) AND status = 'bounced' THEN 1 ELSE 0 END) as bounces_7d,
+                SUM(CASE WHEN COALESCE(sent_at, created_at) >= MAX(datetime('now', '-7 days'), ?) AND status = 'bounced' AND COALESCE(sent_at, created_at) >= datetime('now', '-48 hours') THEN 1 ELSE 0 END) as bounces_48h,
+                SUM(CASE WHEN COALESCE(sent_at, created_at) >= MAX(datetime('now', '-7 days'), ?) AND (
+                      status = 'blocked'
                       OR (status = 'failed' AND (
                           LOWER(COALESCE(error_message, '')) LIKE '%block%'
                           OR LOWER(COALESCE(error_message, '')) LIKE '%69585%'
@@ -89,7 +90,7 @@ class AccountPoolManager:
                           OR LOWER(COALESCE(error_message, '')) LIKE '%spam%'
                           OR LOWER(COALESCE(error_message, '')) LIKE '%rejected%'
                           OR LOWER(COALESCE(error_message, '')) LIKE '%denied%'
-                      )) THEN 1 ELSE 0 END) as blocks_7d,
+                      ))) THEN 1 ELSE 0 END) as blocks_7d,
                 SUM(CASE WHEN COALESCE(sent_at, created_at) >= datetime('now', '-48 hours') AND (
                           status = 'blocked'
                           OR (status = 'failed' AND (
@@ -100,13 +101,23 @@ class AccountPoolManager:
                               OR LOWER(COALESCE(error_message, '')) LIKE '%spam%'
                               OR LOWER(COALESCE(error_message, '')) LIKE '%rejected%'
                               OR LOWER(COALESCE(error_message, '')) LIKE '%denied%'
-                          ))) THEN 1 ELSE 0 END) as blocks_48h
+                          ))) THEN 1 ELSE 0 END) as blocks_48h,
+                SUM(CASE WHEN status = 'blocked'
+                      OR (status = 'failed' AND (
+                          LOWER(COALESCE(error_message, '')) LIKE '%block%'
+                          OR LOWER(COALESCE(error_message, '')) LIKE '%69585%'
+                          OR LOWER(COALESCE(error_message, '')) LIKE '%5.7.%'
+                          OR LOWER(COALESCE(error_message, '')) LIKE '%554%'
+                          OR LOWER(COALESCE(error_message, '')) LIKE '%spam%'
+                          OR LOWER(COALESCE(error_message, '')) LIKE '%rejected%'
+                          OR LOWER(COALESCE(error_message, '')) LIKE '%denied%'
+                      )) THEN 1 ELSE 0 END) as blocks_7d_rolling
             FROM outreach
             WHERE account_id = ?
               AND COALESCE(is_warmup, 0) = 0
               AND status IN ('sent', 'bounced', 'blocked', 'failed')
-              AND COALESCE(sent_at, created_at) >= MAX(datetime('now', '-7 days'), ?)
-            """, (account_id, reset_at))
+              AND COALESCE(sent_at, created_at) >= datetime('now', '-7 days')
+            """, (reset_at, reset_at, reset_at, reset_at, account_id))
             row = cursor.fetchone()
         finally:
             conn.close()
@@ -116,13 +127,15 @@ class AccountPoolManager:
         blocks = row["blocks_7d"] if row and row["blocks_7d"] else 0
         bounces_48h = row["bounces_48h"] if row and row["bounces_48h"] else 0
         blocks_48h = row["blocks_48h"] if row and row["blocks_48h"] else 0
+        blocks_rolling = row["blocks_7d_rolling"] if row and row["blocks_7d_rolling"] else 0
         bounce_rate = (bounces / total) if total > 0 else 0.0
-        clean_last_7d = (bounces == 0 and blocks == 0)
+        clean_last_7d = (bounces == 0 and blocks == 0 and blocks_rolling < 4)
 
         return {
             "total_sent_7d": total,
             "bounces_7d": bounces,
             "blocks_7d": blocks,
+            "blocks_7d_rolling": blocks_rolling,
             "bounces_48h": bounces_48h,
             "blocks_48h": blocks_48h,
             "bounce_rate_7d": bounce_rate,
@@ -130,37 +143,43 @@ class AccountPoolManager:
         }
 
     def evaluate_health_gate(self, account: Dict[str, Any]) -> Dict[str, Any]:
-        """Evaluates HealthGate thresholds and transitions degraded/blocked accounts into 24h warmup rest cleanly."""
+        """Evaluates HealthGate thresholds and transitions degraded/blocked accounts into 24h-72h warmup rest cleanly."""
         health = self.get_account_health_metrics(account["id"])
         total_sent = health.get("total_sent_7d", 0)
         bounces = health.get("bounces_7d", 0)
         blocks = health.get("blocks_7d", 0)
+        blocks_rolling = health.get("blocks_7d_rolling", 0)
         recent_issues = (health.get("bounces_48h", 0) > 0) or (health.get("blocks_48h", 0) > 0)
 
         critical_bounce = (bounces >= 3) if total_sent < 20 else (health["bounce_rate_7d"] > 0.08 and bounces >= 3)
         warning_bounce = (bounces >= 2) if total_sent < 20 else (health["bounce_rate_7d"] > 0.03)
-        is_critical = (blocks >= 2) or critical_bounce
-        is_warning = (not is_critical) and (warning_bounce or blocks == 1)
+        repeat_block_offender = (blocks_rolling >= 4) and ((health.get("blocks_48h", 0) > 0) or blocks >= 1)
+        is_critical = (blocks >= 2) or critical_bounce or repeat_block_offender
+        is_warning = (not is_critical) and (warning_bounce or blocks == 1 or blocks_rolling >= 4)
 
         tripped_cooldown = False
         if is_critical and account.get("status") != "warmup_only":
+            cooldown_hours = 72 if repeat_block_offender else 24
             print(
                 f"[HealthGate] 🚨 Account {account['email']} in critical state "
-                f"(Blocks: {blocks}, Bounces: {bounces}, Total: {total_sent}). "
-                f"Auto-transitioning to 24h warmup cooldown to protect domain reputation."
+                f"(Blocks: {blocks}, 7d Rolling Blocks: {blocks_rolling}, Bounces: {bounces}, Total: {total_sent}). "
+                f"Auto-transitioning to {cooldown_hours}h warmup cooldown to protect domain reputation."
             )
             conn = get_connection()
             try:
                 cursor = conn.cursor()
                 cursor.execute(
-                    """UPDATE email_accounts 
+                    f"""UPDATE email_accounts 
                        SET status = 'warmup_only', 
-                           cooldown_until = datetime('now', '+24 hours'), 
+                           cooldown_until = datetime('now', '+{cooldown_hours} hours'), 
                            health_status = 'degraded',
-                           last_error_message = 'Auto-rehabilitating by Health Gate: 24h warmup rest to protect domain reputation', 
+                           last_error_message = ?, 
                            last_error_at = CURRENT_TIMESTAMP 
                        WHERE id = ?""",
-                    (account["id"],),
+                    (
+                        f"Auto-rehabilitating by Health Gate: {cooldown_hours}h warmup rest to protect domain reputation",
+                        account["id"],
+                    ),
                 )
                 conn.commit()
             finally:
@@ -181,7 +200,7 @@ class AccountPoolManager:
                 conn.close()
             account["health_status"] = "degraded"
             self.invalidate_cache()
-        elif (not is_critical) and (not recent_issues) and account.get("health_status") == "degraded" and account.get("status") == "active":
+        elif (not is_critical) and (not recent_issues) and (blocks_rolling < 4) and account.get("health_status") == "degraded" and account.get("status") == "active":
             conn = get_connection()
             try:
                 conn.execute(
@@ -409,17 +428,33 @@ class AccountPoolManager:
         for r in expired:
             acc_id = r["id"]
             acc_email = r["email"]
+            blk_row = cursor.execute("""
+                SELECT COUNT(*) as cnt FROM outreach
+                WHERE account_id = ?
+                  AND COALESCE(is_warmup, 0) = 0
+                  AND COALESCE(sent_at, created_at) >= datetime('now', '-7 days')
+                  AND (status = 'blocked' OR (status = 'failed' AND (
+                      LOWER(COALESCE(error_message, '')) LIKE '%block%'
+                      OR LOWER(COALESCE(error_message, '')) LIKE '%69585%'
+                      OR LOWER(COALESCE(error_message, '')) LIKE '%5.7.%'
+                      OR LOWER(COALESCE(error_message, '')) LIKE '%554%'
+                      OR LOWER(COALESCE(error_message, '')) LIKE '%spam%'
+                  )))
+            """, (acc_id,)).fetchone()
+            rolling_blks = int(blk_row["cnt"] if blk_row and blk_row["cnt"] else 0)
+            resumed_health = "degraded" if rolling_blks >= 4 else "healthy"
             cursor.execute("""
             UPDATE email_accounts 
             SET status = 'active', 
                 cooldown_until = NULL, 
                 health_reset_at = CURRENT_TIMESTAMP,
-                health_status = 'healthy',
+                health_status = ?,
                 last_error_message = NULL
             WHERE id = ?
-            """, (acc_id,))
+            """, (resumed_health, acc_id))
             resumed.append(acc_email)
-            print(f"[AccountPool] 🔄 Cooldown elapsed for {acc_email}. Automatically restored to ACTIVE sending pool!")
+            mode_note = " (soft 50% ramp: repeat-block recovery)" if resumed_health == "degraded" else ""
+            print(f"[AccountPool] 🔄 Cooldown elapsed for {acc_email}. Automatically restored to ACTIVE sending pool{mode_note}!")
         if resumed:
             conn.commit()
             self.invalidate_cache()
@@ -684,13 +719,20 @@ class AccountPoolManager:
             if prefer_custom_domain:
                 ready_accounts.sort(
                     key=lambda a: (
+                        1 if a.get("health_status") == "degraded" else 0,
                         0 if self.is_custom_domain_email(a.get("email", "")) else 1,
                         a["sent_today"],
                         a.get("last_sent_at") or "",
                     )
                 )
             else:
-                ready_accounts.sort(key=lambda a: (a["sent_today"], a.get("last_sent_at") or ""))
+                ready_accounts.sort(
+                    key=lambda a: (
+                        1 if a.get("health_status") == "degraded" else 0,
+                        a["sent_today"],
+                        a.get("last_sent_at") or "",
+                    )
+                )
             return ready_accounts[0]
 
         return None
