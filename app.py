@@ -192,6 +192,35 @@ async def get_telegram_dot_memory():
     from database import get_dot_memories
     return {"memories": get_dot_memories(limit=50)}
 
+class ApolloSetupRequest(BaseModel):
+    apollo_api_key: Optional[str] = None
+    hunter_api_key: Optional[str] = None
+    anymailfinder_api_key: Optional[str] = None
+
+@app.get("/api/apollo/status")
+async def get_apollo_status():
+    """Returns built-in 'Own Apollo' waterfall capabilities and optional external key status."""
+    from core.apollo_engine import apollo_engine
+    return apollo_engine.get_capabilities()
+
+@app.post("/api/setup/apollo")
+async def save_apollo_setup(req: ApolloSetupRequest):
+    """Stores optional Apollo.io / Hunter.io / AnymailFinder API keys cleanly into runtime & SQLite state."""
+    from database import set_system_state
+    from core.apollo_engine import apollo_engine
+    if req.apollo_api_key is not None:
+        val = req.apollo_api_key.strip()
+        settings.APOLLO_API_KEY = val
+        set_system_state("apollo_api_key", val)
+    if req.hunter_api_key is not None:
+        val = req.hunter_api_key.strip()
+        settings.HUNTER_API_KEY = val
+        set_system_state("hunter_api_key", val)
+    if req.anymailfinder_api_key is not None:
+        val = req.anymailfinder_api_key.strip()
+        settings.ANYMAILFINDER_API_KEY = val
+    return {"success": True, "capabilities": apollo_engine.get_capabilities()}
+
 @app.post("/api/scheduler/trigger")
 async def trigger_scheduler_cycle():
     """Manually triggers the outreach cycle immediately in background."""
@@ -1118,8 +1147,8 @@ async def serve_activation_page(slug: str, company: str = "", city: str = ""):
       <p class="text-xs text-slate-400 mt-1">Serving {safe_city} • Runs behind your existing dispatch number with zero app installs for techs.</p>
     </div>
     <div class="p-4 rounded-2xl bg-slate-950 border border-slate-800 text-xs space-y-1.5 text-slate-300">
-      <div>✅ <strong class="text-white">$497 One-Time Setup + $99/mo</strong> (Month-to-Month, zero annual contract)</div>
-      <div>✅ <strong class="text-emerald-400">30-Day Unconditional Money-Back Guarantee</strong> — pay nothing if it misses the mark</div>
+      <div>✅ <strong class="text-emerald-400">7-Day Free Trial on Your Phone</strong> — test it live before paying anything</div>
+      <div>✅ <strong class="text-white">$97/mo Only If You Keep It</strong> (Month-to-Month, zero annual contract or setup lock-in)</div>
       <div>✅ Instant missed-call SMS + homeowner damage photo intake forwarded straight to your cell</div>
     </div>
     <form method="post" action="/api/activate/{safe_slug}" class="space-y-3 text-sm">

@@ -192,12 +192,46 @@ class TelegramDotAgent:
             "• /replies — Check latest replies & hot deals\n"
             "• /poll — Poll all connected Gmail inboxes right now\n"
             "• /goals — View active & completed Dot tasks\n"
+            "• /apollo — Built-in Apollo lead engine & enricher status\n"
+            "• /setapollo <api_key> — Plug in optional Apollo.io key securely\n"
             "• /remember <rule> — Save a standing preference\n"
             "• /new_campaign <niche | location | offer> — Plan & approve a new campaign\n"
             "• /reply <email_or_company> | <text> — Draft & approve an email reply\n"
             "• /setpass <id_or_email> <app_password> — Update Gmail App Password & resume\n"
             "• /pause or /resume — Toggle safety kill switch (asks confirmation)"
         )
+
+    def build_apollo_status_text(self) -> str:
+        """Reports built-in $0 Own-Apollo capabilities and external Apollo/Hunter/AMF keys."""
+        from core.apollo_engine import apollo_engine
+        caps = apollo_engine.get_capabilities()
+        return (
+            "🚀 Built-in Apollo Engine Status\n"
+            f"• Built-in Free Waterfall: {'ON' if caps['built_in_free_apollo'] else 'OFF'}\n"
+            f"• Playwright 403/JS Rescue: {'Ready' if caps['playwright_js_browser_extract'] else 'Unavailable'}\n"
+            f"• Port-25 Live SMTP Probing: {caps['port_25_smtp_probing']}\n"
+            f"• Apollo.io API Key: {'Connected' if caps['apollo_api_configured'] else 'Optional (not set)'}\n"
+            f"• Hunter.io API Key: {'Connected' if caps['hunter_configured'] else 'Optional (not set)'}\n"
+            f"• AnymailFinder Key: {'Connected' if caps['anymailfinder_configured'] else 'Optional (not set)'}\n\n"
+            "Commands:\n"
+            "• /find 30 <niche/city> — Hunt & enrich verified decision-makers now\n"
+            "• /setapollo <api_key> — Plug in an optional Apollo.io API key directly"
+        )
+
+    async def _handle_set_apollo_key(self, chat_id: str, raw_key: str, message_id: Optional[int]) -> None:
+        """Stores an optional Apollo API key cleanly and deletes the plaintext message in chat."""
+        if message_id is not None:
+            try:
+                await self._api_call("deleteMessage", {"chat_id": str(chat_id), "message_id": int(message_id)})
+            except Exception:
+                pass
+        key = (raw_key or "").strip()
+        if len(key) < 8:
+            await self.send_message(chat_id, "Usage: /setapollo <your_apollo_api_key>")
+            return
+        settings.APOLLO_API_KEY = key
+        set_system_state("apollo_api_key", key)
+        await self.send_message(chat_id, "✅ Apollo.io API key connected cleanly into OutboundOS!")
 
     def build_status_text(self) -> str:
         """Builds a concise, verified snapshot directly from AutoScheduler + SQLite."""
@@ -764,6 +798,9 @@ class TelegramDotAgent:
         if re.search(r"\b(goals|tasks|memory|what do you remember)\b", low):
             await self.send_message(chat_id, self.build_goals_and_memory_text())
             return
+        if "apollo" in low:
+            await self.send_message(chat_id, self.build_apollo_status_text())
+            return
         if low.startswith(("remember ", "note ", "always ", "never ")):
             key = f"rule_{uuid.uuid4().hex[:6]}"
             set_dot_memory(key, text)
@@ -861,6 +898,10 @@ class TelegramDotAgent:
             await self.send_message(chat_id, f"📬 Inbox Poll Done:\n{json.dumps(res, indent=2)}")
         elif low in ("/goals", "/memory"):
             await self.send_message(chat_id, self.build_goals_and_memory_text())
+        elif low == "/apollo":
+            await self.send_message(chat_id, self.build_apollo_status_text())
+        elif low.startswith("/setapollo "):
+            await self._handle_set_apollo_key(chat_id, text[len("/setapollo "):], message_id=message_id)
         elif low.startswith("/remember "):
             rule = text[len("/remember "):].strip()
             if rule:

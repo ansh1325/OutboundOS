@@ -1105,30 +1105,31 @@ async def fetch_site_details(
                         if dm and not details['decision_maker']:
                             details['decision_maker'] = dm
                         if len(collected_text_chunks) < 3:
-                            no_script = re.sub(r"<(?:script|style|head)\b[^>]*>.*?</(?:script|style|head)>|<!--.*?-->", " ", resp.text, flags=re.IGNORECASE | re.DOTALL)
+                            title_m = re.search(r"<title[^>]*>(.*?)</title>", resp.text, re.IGNORECASE | re.DOTALL)
+                            meta_m = re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']', resp.text, re.IGNORECASE | re.DOTALL)
+                            head_hint = " ".join(
+                                re.sub(r"\s+", " ", m.group(1)).strip()
+                                for m in (title_m, meta_m)
+                                if m and m.group(1)
+                            ).strip()
+                            no_script = re.sub(r"<(?:script|style|noscript|head)\b[^>]*>.*?</(?:script|style|noscript|head)>|<!--.*?-->", " ", resp.text, flags=re.IGNORECASE | re.DOTALL)
                             txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", no_script)).strip()
-                            if txt:
-                                collected_text_chunks.append(txt[:750])
+                            combined_txt = f"{head_hint} {txt}".strip()
+                            if combined_txt:
+                                collected_text_chunks.append(combined_txt[:3500])
                         return True
                 except Exception:
                     pass
                 return False
 
             home_ok = await _get_and_extract(candidate_urls[0])
-            joined_home = " ".join(collected_text_chunks)
-            if require_water_icp and len(joined_home) >= 140 and not _is_relevant_trade_site(joined_home, domain=site_host):
-                details['email'] = ''
-                details['email_on_site'] = False
-                details['rejected_icp'] = True
-                return details
-
             has_personal = bool(details['email']) and not details['email'].startswith(GENERIC_ROLE_PREFIXES)
             if home_ok:
                 if (not has_personal or not details['decision_maker']) and len(candidate_urls) > 1:
                     await asyncio.gather(*[_get_and_extract(u) for u in candidate_urls[1:6]], return_exceptions=True)
             elif len(candidate_urls) > 1:
-                # Homepage timed out/403/404: probe only /contact instead of firing 9 wasted requests
-                await _get_and_extract(candidate_urls[1])
+                # Homepage timed out/403/404: probe only /contact and /contact-us instead of firing 9 wasted requests
+                await asyncio.gather(*[_get_and_extract(u) for u in candidate_urls[1:3]], return_exceptions=True)
     except Exception:
         pass
 
@@ -1138,6 +1139,27 @@ async def fetch_site_details(
         details['email_on_site'] = False
         details['rejected_icp'] = True
         return details
+
+    # Built-in Apollo/Nominative waterfall: if DM extracted on-site without email, resolve via Apollo/Hunter/SMTP-RCPT/AMF
+    if (not details['email']) and details['decision_maker'] and site_host:
+        try:
+            from core.apollo_engine import apollo_engine
+            enr = await asyncio.wait_for(
+                apollo_engine.enrich_person_email(site_host, details['decision_maker'], details.get('company_name') or ''),
+                timeout=6.0,
+            )
+            if enr.get("email") and is_clean_lead_email(
+                enr["email"],
+                website_domain=site_host,
+                allow_career_roles=allow_career_roles,
+                allow_global_tlds=allow_global_tlds,
+            ):
+                details['email'] = enr["email"]
+                details['email_on_site'] = True
+                if enr.get("decision_maker") and not details['decision_maker']:
+                    details['decision_maker'] = enr["decision_maker"]
+        except Exception:
+            pass
 
     if not details.get("pitch_angle"):
         details["pitch_angle"] = _extract_factual_site_signal(
@@ -1471,6 +1493,13 @@ class LeadReplenisher:
                 except Exception:
                     pass
 
+            try:
+                from core.apollo_engine import apollo_engine
+                if apollo_engine.apollo_key:
+                    hunter_coros.append(apollo_engine.search_apollo_leads(camp_icp or hunt_niche, hunt_loc, limit=rem_needed))
+            except Exception as e:
+                print(f"[LeadReplenisher] ApolloEngine notice: {e}")
+
             if not hunter_coros:
                 return
             try:
@@ -1485,20 +1514,31 @@ class LeadReplenisher:
                 print("[LeadReplenisher] Multi-channel hunters wrapped cleanly at 11s.")
 
             need_crawl = []
+            ready_extra = []
             seen_extra_doms = set()
             for cand in extra_candidates:
                 site_url = _sanitize_website_url(cand.get("website") or "")
-                dom = site_url.replace("https://", "").replace("http://", "").split("/")[0].lower().removeprefix("www.")
+                dom = (cand.get("domain") or site_url.replace("https://", "").replace("http://", "").split("/")[0]).lower().removeprefix("www.")
                 if dom and (dom in existing_domains or dom in seen_extra_doms):
                     continue
                 if site_url and (_is_poisoned_host(site_url) or is_blocked_candidate_url(site_url, allow_global_orgs=allow_global)):
                     continue
                 if dom:
                     seen_extra_doms.add(dom)
-                if site_url.startswith("http"):
+                if cand.get("source") == "apollo_api" and cand.get("email") and "@" in cand.get("email", ""):
+                    ready_extra.append((cand, dom, {
+                        "reachable": True,
+                        "rejected_icp": False,
+                        "email": cand["email"],
+                        "email_on_site": True,
+                        "decision_maker": cand.get("decision_maker") or "Owner",
+                        "company_name": cand.get("company_name") or "",
+                        "phone": cand.get("phone") or "",
+                        "pitch_angle": cand.get("intent_signal") or "",
+                    }))
+                elif site_url.startswith("http"):
                     need_crawl.append((cand, dom, site_url))
 
-            ready_extra = []
             if need_crawl:
                 extra_sem = asyncio.Semaphore(14)
                 async def _crawl_extra(entry):
@@ -1519,7 +1559,7 @@ class LeadReplenisher:
                             return cand, dom, info
                         except Exception:
                             return cand, dom, {}
-                ready_extra = await asyncio.gather(*[_crawl_extra(e) for e in need_crawl[:18]])
+                ready_extra.extend(await asyncio.gather(*[_crawl_extra(e) for e in need_crawl[:18]]))
 
             loop_hi = asyncio.get_running_loop()
             fallback_loc = hunt_loc or "United States"
@@ -1617,6 +1657,7 @@ class LeadReplenisher:
                     print(f"[LeadReplenisher] Multi-channel ({cand.get('source')}) verified & drafted: {cname} ({direct_email}) [score={lead_rec['lead_score']}]")
 
         await _run_high_intent_pass()
+        serp_dead_streak = 0
 
         while len(added_leads) < target_count and attempts < max_attempts_per_cycle:
             if time.monotonic() >= metro_deadline:
@@ -1782,27 +1823,42 @@ class LeadReplenisher:
                     return res_q
 
             use_maps = is_water_damage or (not is_job_search and "google_maps" in discovery_channels and camp_loc.lower() not in ("remote", "global", "worldwide"))
+            serp_coros = [] if (use_maps and serp_dead_streak >= 2) else [_throttled_search(q) for _, _, _, q in search_entries]
             if use_maps:
                 maps_timeout = min(65.0, max(35.0, float(len(maps_queries) * 8)))
-                search_batches, maps_candidates = await asyncio.gather(
-                    asyncio.gather(*[_throttled_search(q) for _, _, _, q in search_entries], return_exceptions=True),
-                    search_google_maps_contractors(
+                if serp_coros:
+                    search_batches, maps_candidates = await asyncio.gather(
+                        asyncio.gather(*serp_coros, return_exceptions=True),
+                        search_google_maps_contractors(
+                            maps_queries,
+                            existing_domains=existing_domains,
+                            max_total=min(80, max(30, int(target_count))),
+                            timeout_sec=maps_timeout,
+                            allow_global_tlds=allow_global,
+                            require_water_icp=is_water_damage,
+                        ),
+                        return_exceptions=True,
+                    )
+                else:
+                    search_batches = []
+                    maps_candidates = await search_google_maps_contractors(
                         maps_queries,
                         existing_domains=existing_domains,
                         max_total=min(80, max(30, int(target_count))),
                         timeout_sec=maps_timeout,
                         allow_global_tlds=allow_global,
                         require_water_icp=is_water_damage,
-                    ),
-                    return_exceptions=True,
-                )
+                    )
             else:
-                search_batches = await asyncio.gather(*[_throttled_search(q) for _, _, _, q in search_entries], return_exceptions=True)
+                search_batches = await asyncio.gather(*serp_coros, return_exceptions=True) if serp_coros else []
                 maps_candidates = []
             if not isinstance(search_batches, list):
                 search_batches = []
             if not isinstance(maps_candidates, list):
                 maps_candidates = []
+            if serp_coros:
+                any_serp_hits = any(isinstance(b, list) and len(b) > 0 for b in search_batches)
+                serp_dead_streak = 0 if any_serp_hits else (serp_dead_streak + 1)
 
             candidate_sites = []
             candidate_meta: Dict[str, Dict[str, Any]] = {}
@@ -1939,6 +1995,60 @@ class LeadReplenisher:
             crawled_batch = []
             if candidate_sites:
                 crawled_batch = await asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:56]])
+
+            # Own-Apollo Chromium rescue for 403-blocked or JS-rendered sites that returned no static email
+            pw_rescue_urls = [
+                href
+                for href, domain, _cn, _c, _s, _fl, s_info in crawled_batch
+                if not s_info.get("rejected_icp")
+                and (not s_info.get("reachable") or not (s_info.get("email") or "").strip())
+            ][:12]
+            if pw_rescue_urls and time.monotonic() < metro_deadline - 10.0:
+                try:
+                    from core.apollo_engine import apollo_engine
+                    pw_map = await apollo_engine.playwright_extract_contacts_batch(
+                        pw_rescue_urls,
+                        require_water_icp=is_water_damage,
+                        allow_career_roles=allow_career,
+                        allow_global_tlds=allow_global,
+                        timeout_sec=26.0,
+                    )
+                    updated_batch = []
+                    for entry in crawled_batch:
+                        href, domain, clean_name, city, state, full_loc, site_info = entry
+                        pw_rec = pw_map.get(href)
+                        if pw_rec and pw_rec.get("reachable"):
+                            site_info = dict(site_info or {})
+                            site_info["reachable"] = True
+                            if pw_rec.get("email") and not site_info.get("email"):
+                                site_info["email"] = pw_rec["email"]
+                                site_info["email_on_site"] = True
+                            if pw_rec.get("phone") and not site_info.get("phone"):
+                                site_info["phone"] = pw_rec["phone"]
+                            if pw_rec.get("decision_maker") and not site_info.get("decision_maker"):
+                                site_info["decision_maker"] = pw_rec["decision_maker"]
+                            if pw_rec.get("company_name") and not site_info.get("company_name"):
+                                site_info["company_name"] = pw_rec["company_name"]
+                            if is_water_damage and pw_rec.get("text") and len(pw_rec["text"]) >= 140:
+                                if not _is_relevant_trade_site(pw_rec["text"], domain=domain, title=pw_rec.get("company_name") or clean_name):
+                                    site_info["email"] = ""
+                                    site_info["email_on_site"] = False
+                                    site_info["rejected_icp"] = True
+                        if (not site_info.get("rejected_icp")) and (not site_info.get("email")) and site_info.get("decision_maker"):
+                            try:
+                                enr = await asyncio.wait_for(
+                                    apollo_engine.enrich_person_email(domain, site_info["decision_maker"], clean_name),
+                                    timeout=5.0,
+                                )
+                                if enr.get("email"):
+                                    site_info["email"] = enr["email"]
+                                    site_info["email_on_site"] = True
+                            except Exception:
+                                pass
+                        updated_batch.append((href, domain, clean_name, city, state, full_loc, site_info))
+                    crawled_batch = updated_batch
+                except Exception as pw_exc:
+                    print(f"[LeadReplenisher] Playwright rescue batch notice: {pw_exc}")
 
             from core.hunter_engine import verify_email_sync
             pre_serp = []
