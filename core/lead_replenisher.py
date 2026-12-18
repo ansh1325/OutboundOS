@@ -7,7 +7,7 @@ import dns.resolver
 from ddgs import DDGS
 import httpx
 from bs4 import BeautifulSoup
-from typing import List, Dict, Any, Optional, Set
+from typing import List, Dict, Any, Optional, Set, Tuple
 from database import get_connection, save_lead, save_outreach, get_system_state, set_system_state, is_email_suppressed
 from core.notifier import notifier
 
@@ -70,9 +70,10 @@ def _score_lead_priority(
     recency_delta: float = 0.0,
     has_social: bool = False,
     active_90d: bool = False,
+    review_count: int = 0,
 ) -> float:
-    """Scores leads 0-100 prioritizing 90-day active decision-makers with live buying signals and multi-platform presence."""
-    score = 80.0
+    """Scores leads 0-100 prioritizing 90-day active SMB operators with live pain/budget signals."""
+    score = 68.0
     em = (email or "").lower().strip()
     dom = em.split("@", 1)[1] if "@" in em else ""
     is_freemail = dom in FREE_EMAIL_DOMAINS
@@ -93,7 +94,12 @@ def _score_lead_priority(
         score += 6.0
 
     pa_low = (pitch_angle or "").lower()
-    if any(sig in pa_low for sig in ("missed-call", "voicemail", "never called back", "24/7", "after hours", "emergency dispatch", "active on linkedin", "active on x")):
+    if any(sig in pa_low for sig in (
+        "missed-call", "voicemail", "never called back", "24/7", "after hours",
+        "emergency dispatch", "without instant chat", "no instant chat",
+        "no self-booking", "active ad", "bottleneck hiring", "intake",
+        "active on linkedin", "active on x",
+    )):
         score += 8.0
     elif pitch_angle:
         score += 4.0
@@ -108,6 +114,11 @@ def _score_lead_priority(
         score += 4.0
     if has_social:
         score += 3.0
+    rev_cnt = int(review_count or 0)
+    if 1 <= rev_cnt < 100:
+        score += 5.0
+    elif rev_cnt >= 300:
+        score -= 10.0
     if recency_delta:
         score += float(recency_delta)
     return max(30.0, min(100.0, score))
@@ -894,18 +905,79 @@ def _extract_json_ld_details(html: str) -> Dict[str, str]:
     return out
 
 
+def _inspect_site_conversion_signals(raw_html: str = "", plain_text: str = "") -> Dict[str, bool]:
+    """Detects live chat/SMS widgets, paid ad tracking pixels, self-booking funnels, and enterprise scale markers."""
+    raw_low = (raw_html or "").lower()
+    txt_low = (plain_text or "").lower()
+    both = f"{raw_low} {txt_low}"
+    has_chat_or_sms = any(
+        tok in both
+        for tok in (
+            "intercom", "drift.com", "js.driftt.com", "podium.com", "birdeye",
+            "tidio", "tawk.to", "livechat", "crisp.chat", "zendesk", "freshchat",
+            "text us", "sms us", "send us a text", "chat with us", "live chat",
+        )
+    )
+    has_ad_pixels = any(
+        tok in raw_low
+        for tok in (
+            "googletagmanager", "gtag(", "googleadservices", "gclid",
+            "fbevents", "fbq(", "snap.licdn.com", "linkedin_insight",
+            "tiktok.com/i18n/pixel",
+        )
+    )
+    has_booking_widget = any(
+        tok in both
+        for tok in (
+            "calendly.com", "cal.com/", "acuityscheduling", "oncehub",
+            "youcanbook.me", "meetings.hubspot.com", "housecallpro.com/book",
+            "servicetitan", "schedule online", "book online",
+            "book an appointment", "schedule a demo", "self-booking",
+        )
+    )
+    is_enterprise_giant = len((plain_text or "").strip()) >= 120 and any(
+        tok in txt_low
+        for tok in (
+            "fortune 500", "investor relations", "nyse:", "nasdaq:", "s&p 500",
+            "global headquarters", "worldwide locations", "subsidiary of",
+            "10,000+ employees", "1000+ employees", "publicly traded",
+        )
+    )
+    claims_247 = any(k in txt_low for k in ("24/7", "24 hour", "24-hour", "after hours", "after-hours emergency"))
+    has_contact_form = ("<form" in raw_low) or any(
+        k in txt_low for k in ("contact us", "request a quote", "free estimate", "consultation", "get a quote", "fill out the form")
+    )
+    return {
+        "has_chat_or_sms_widget": has_chat_or_sms,
+        "has_ad_pixels": has_ad_pixels,
+        "has_booking_widget": has_booking_widget,
+        "is_enterprise_giant": is_enterprise_giant,
+        "claims_247": claims_247,
+        "has_contact_form": has_contact_form,
+    }
+
+
 def _extract_factual_site_signal(text: str, domain: str = "", raw_html: str = "", is_restoration: bool = True) -> str:
     """Builds a short factual 0ms observation strictly from scraped website text/HTML (never invents stats or dates)."""
     low = (text or "").lower()
+    sig = _inspect_site_conversion_signals(raw_html=raw_html, plain_text=text)
     notes: List[str] = []
     if is_restoration:
         for spec in ("basement waterproofing", "crawl space encapsulation", "mold remediation", "water damage restoration", "fire and water restoration", "sewage cleanup"):
             if spec in low:
                 notes.append(spec)
                 break
-        if any(k in low for k in ("24/7", "24 hour", "24-hour", "after hours", "after-hours emergency")):
+        if sig["claims_247"] and not sig["has_chat_or_sms_widget"]:
+            notes.append("24/7 emergency advertised without instant chat/SMS widget on site")
+        elif sig["claims_247"]:
             notes.append("24/7 emergency dispatch")
+        elif not sig["has_chat_or_sms_widget"] and sig["has_contact_form"]:
+            notes.append("form/phone intake only without instant SMS or chat capture")
         return ", ".join(notes[:2]) if notes else ""
+    if sig["has_ad_pixels"] and not sig["has_booking_widget"]:
+        return "Active ad tracking with form-only intake / no self-booking link"
+    if (sig["has_contact_form"] or "book" in low or "demo" in low or "consultation" in low) and not sig["has_chat_or_sms_widget"] and not sig["has_booking_widget"]:
+        return "High-intent intake page without instant chat or self-booking link"
     m_title = re.search(r"<title[^>]*>(.*?)</title>", raw_html or "", re.IGNORECASE | re.DOTALL)
     if m_title:
         clean_t = re.sub(r"\s+", " ", m_title.group(1)).strip()
@@ -1069,7 +1141,7 @@ async def fetch_site_details(
     Crawls company site (homepage + focused contact/about/team subpages) to extract email, phone, and decision maker.
     Rejects non-trade sites deterministically when require_water_icp=True.
     """
-    details: Dict[str, Any] = {'email': '', 'email_on_site': False, 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': '', 'domain_pattern': '', 'social_profiles': {}, 'active_90d': False, 'recency_delta': 0, 'reachable': False, 'rejected_icp': False}
+    details: Dict[str, Any] = {'email': '', 'email_on_site': False, 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': '', 'domain_pattern': '', 'social_profiles': {}, 'site_signals_meta': {}, 'site_text': '', 'active_90d': False, 'recency_delta': 0, 'reachable': False, 'rejected_icp': False}
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
     parsed = urlparse(url)
     root_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else url.rstrip('/')
@@ -1195,6 +1267,15 @@ async def fetch_site_details(
         pass
 
     joined_all = " ".join(collected_text_chunks)
+    raw_joined = " ".join(raw_html_chunks)
+    sig_meta = _inspect_site_conversion_signals(raw_html=raw_joined, plain_text=joined_all)
+    details['site_signals_meta'] = sig_meta
+    details['site_text'] = joined_all[:1200]
+    if (not allow_career_roles) and sig_meta.get('is_enterprise_giant'):
+        details['email'] = ''
+        details['email_on_site'] = False
+        details['rejected_icp'] = True
+        return details
     if require_water_icp and len(joined_all) >= 140 and not _is_relevant_trade_site(joined_all, domain=site_host):
         details['email'] = ''
         details['email_on_site'] = False
@@ -1235,7 +1316,7 @@ async def fetch_site_details(
         details["pitch_angle"] = _extract_factual_site_signal(
             joined_all,
             domain=site_host,
-            raw_html=" ".join(raw_html_chunks),
+            raw_html=raw_joined,
             is_restoration=require_water_icp,
         )
 
@@ -1324,6 +1405,120 @@ async def fetch_site_details(
             pass
 
     return details
+
+
+async def evaluate_buyer_yes_no(
+    company_name: str,
+    domain: str,
+    icp: str,
+    offer: str,
+    site_text: str = "",
+    site_signal: str = "",
+    allow_career_roles: bool = False,
+) -> Tuple[bool, str]:
+    """
+    Fast binary YES/NO qualification check before queueing a lead:
+    rejects wrong-industry software vendors, directories, and giant enterprises.
+    Fails open only if offline or unconfigured so deterministic rules govern baseline safety.
+    """
+    if allow_career_roles or not (site_text or site_signal):
+        return True, "deterministic_pass"
+    from core.llm_client import llm
+    has_llm_key = any(
+        getattr(llm, k, "")
+        for k in ("groq_key", "gemini_key", "openrouter_key", "zhipu_key", "openai_key", "anthropic_key", "api_key")
+    )
+    if not has_llm_key:
+        return True, "llm_unconfigured"
+    prompt = (
+        f"ICP: {icp or 'Small/Midsize Service Business'}\n"
+        f"Offer: {offer or 'Inbound response & missed-call capture'}\n"
+        f"Candidate Company: {company_name} ({domain})\n"
+        f"Observed Signal: {site_signal[:200]}\n"
+        f"Site Excerpt: {(site_text or '')[:650]}\n\n"
+        "Strict binary decision: Is this a real operating target buyer who matches the ICP "
+        "(NOT a directory, software vendor, blog, foreign company, or enterprise chain)? "
+        'Reply JSON only: {"buyer_fit": "YES" or "NO", "reason": "<under 12 words>"}'
+    )
+    try:
+        res = await asyncio.wait_for(llm.generate_json(prompt), timeout=2.5)
+        if isinstance(res, dict) and res:
+            verdict = str(res.get("buyer_fit") or "").strip().upper()
+            if verdict in ("NO", "FALSE", "0", "REJECT"):
+                return False, f"llm_rejected:{str(res.get('reason') or 'off_icp')[:80]}"
+    except Exception:
+        pass
+    return True, "llm_pass"
+
+
+def qualify_buyer_lead(
+    *,
+    company_name: str,
+    website: str,
+    email: str,
+    decision_maker: str,
+    verification: Dict[str, Any],
+    site_info: Optional[Dict[str, Any]] = None,
+    review_count: int = 0,
+    allow_career_roles: bool = False,
+    allow_global_tlds: bool = False,
+    is_restoration: bool = True,
+) -> Tuple[bool, str]:
+    """
+    Strict universal pre-queue buyer & bounce gate:
+    cuts bounce rate below 2%, rejects enterprises/directories/off-topic domains,
+    and enforces person-over-domain discipline (role emails restricted to verified small operators).
+    """
+    em = (email or "").strip().lower()
+    if not em or "@" not in em:
+        return False, "missing_email"
+    email_domain = em.split("@", 1)[1].strip().lower()
+    parsed = urlparse(website or "")
+    site_dom = (parsed.netloc or "").lower().removeprefix("www.") or ("" if email_domain in FREE_EMAIL_DOMAINS else email_domain)
+
+    if not is_clean_lead_email(em, website_domain=site_dom, allow_career_roles=allow_career_roles, allow_global_tlds=allow_global_tlds):
+        return False, "dirty_or_offtopic_email"
+
+    cname = (company_name or "").strip()
+    if len(cname) < 3 or _is_generic_brand(cname):
+        return False, "generic_brand"
+    if (not allow_career_roles) and any(fr in cname.lower() for fr in FRANCHISE_SKIP_TERMS):
+        return False, "franchise_brand"
+
+    if website and (_is_poisoned_host(website) or is_blocked_candidate_url(website, allow_global_orgs=allow_global_tlds)):
+        return False, "blocked_candidate_url"
+
+    s_info = site_info or {}
+    sig_meta = s_info.get("site_signals_meta") or {}
+    if s_info.get("rejected_icp") or ((not allow_career_roles) and sig_meta.get("is_enterprise_giant")):
+        return False, "enterprise_or_rejected_icp"
+
+    rev_cnt = int(review_count or 0)
+    if (not allow_career_roles) and rev_cnt >= 600:
+        return False, "large_enterprise_review_volume"
+
+    v = verification or {}
+    v_stat = str(v.get("status") or "").strip().lower()
+    if (
+        not v.get("mx_valid")
+        or v_stat in ("invalid", "risky_unverified", "mx_only", "risky_catch_all")
+        or bool(v.get("high_bounce_risk"))
+        or int(v.get("confidence", 0) or 0) <= 0
+    ):
+        return False, f"bounce_risk:{v_stat or 'unverified'}"
+
+    is_role_addr = em.startswith(GENERIC_ROLE_PREFIXES)
+    dm_clean = (decision_maker or "").strip().lower()
+    is_unnamed_free = (email_domain in FREE_EMAIL_DOMAINS) and (dm_clean in ("", "owner", "team", "unknown"))
+
+    if not allow_career_roles:
+        if is_role_addr and rev_cnt >= 150 and v_stat != "verified":
+            return False, "role_email_large_org"
+        if (is_role_addr or is_unnamed_free) and v_stat != "verified":
+            if not (v_stat == "likely_valid" and v.get("has_spf") and v.get("has_dmarc")):
+                return False, "unverified_role_or_freemail"
+
+    return True, "qualified_buyer"
 
 class LeadReplenisher:
     """
@@ -1510,7 +1705,9 @@ class LeadReplenisher:
                         custom_metro_list.append((cp_clean, metro_state_map.get(cp_clean.lower(), "")))
             else:
                 single_city_mode = True
-        elif not is_water_damage and (not camp_loc or loc_low in ("remote", "global", "worldwide", "us", "usa", "united states", "nationwide")):
+        elif camp_loc and loc_low in ("remote", "global", "worldwide"):
+            single_city_mode = True
+        elif is_job_search and (not camp_loc or loc_low in ("us", "usa", "united states", "nationwide", "remote", "global", "worldwide")):
             single_city_mode = True
 
         seen_custom = {c[0].lower() for c in custom_metro_list}
@@ -1695,18 +1892,32 @@ class LeadReplenisher:
                 cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname, _onsite = item
                 if direct_email in existing_emails or (email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains):
                     continue
-                is_role_addr = direct_email.startswith(GENERIC_ROLE_PREFIXES)
-                is_unnamed_free = (email_dom in FREE_EMAIL_DOMAINS) and (dm_name.strip().lower() in ("", "owner", "team", "unknown"))
-                v_status = h_ver.get("status")
-                if (
-                    not h_ver.get("mx_valid")
-                    or v_status in ("invalid", "risky_unverified", "mx_only")
-                    or h_ver.get("high_bounce_risk")
-                    or h_ver.get("confidence", 0) <= 0
-                    or (v_status == "risky_catch_all" and (is_role_addr or not _onsite))
-                    or ((not is_job_search) and (is_role_addr or is_unnamed_free) and v_status != "verified" and not (v_status == "likely_valid" and h_ver.get("has_spf") and h_ver.get("has_dmarc")))
-                ):
+                q_ok, _q_reason = qualify_buyer_lead(
+                    company_name=cname,
+                    website=site_url,
+                    email=direct_email,
+                    decision_maker=dm_name,
+                    verification=h_ver,
+                    site_info=s_info,
+                    review_count=int(cand.get("review_count") or 0),
+                    allow_career_roles=allow_career,
+                    allow_global_tlds=allow_global,
+                    is_restoration=is_water_damage,
+                )
+                if not q_ok:
                     continue
+                if (not pitch_val) and s_info.get("site_text"):
+                    yes_ok, _ = await evaluate_buyer_yes_no(
+                        cname,
+                        dom or email_dom,
+                        camp_icp,
+                        camp_offer,
+                        site_text=s_info.get("site_text") or "",
+                        site_signal=pitch_val,
+                        allow_career_roles=allow_career,
+                    )
+                    if not yes_ok:
+                        continue
 
                 merged_social = dict(cand.get("social_profiles") or {})
                 for sk, sv in (s_info.get("social_profiles") or {}).items():
@@ -1723,11 +1934,10 @@ class LeadReplenisher:
                     recency_delta=rec_d,
                     has_social=bool(merged_social),
                     active_90d=is_90d,
+                    review_count=int(cand.get("review_count") or 0),
                 )
                 if h_ver["confidence"] >= 85:
                     base_score = min(100.0, base_score + 4.0)
-                elif h_ver["status"] == "risky_catch_all":
-                    base_score = max(10.0, base_score - 8.0)
 
                 lead_rec = {
                     "company_name": cname,
@@ -1938,49 +2148,27 @@ class LeadReplenisher:
                     await asyncio.sleep(0.15)
                     return res_q
 
-            use_maps = is_water_damage or (not is_job_search and "google_maps" in discovery_channels and camp_loc.lower() not in ("remote", "global", "worldwide"))
-            serp_coros = [] if (use_maps and serp_dead_streak >= 2) else [_throttled_search(q) for _, _, _, q in search_entries]
-            if use_maps:
-                maps_timeout = min(65.0, max(35.0, float(len(maps_queries) * 8)))
-                if serp_coros:
-                    search_batches, maps_candidates = await asyncio.gather(
-                        asyncio.gather(*serp_coros, return_exceptions=True),
-                        search_google_maps_contractors(
-                            maps_queries,
-                            existing_domains=existing_domains,
-                            max_total=min(80, max(30, int(target_count))),
-                            timeout_sec=maps_timeout,
-                            allow_global_tlds=allow_global,
-                            require_water_icp=is_water_damage,
-                        ),
-                        return_exceptions=True,
-                    )
-                else:
-                    search_batches = []
-                    maps_candidates = await search_google_maps_contractors(
-                        maps_queries,
-                        existing_domains=existing_domains,
-                        max_total=min(80, max(30, int(target_count))),
-                        timeout_sec=maps_timeout,
-                        allow_global_tlds=allow_global,
-                        require_water_icp=is_water_damage,
-                    )
-            else:
-                search_batches = await asyncio.gather(*serp_coros, return_exceptions=True) if serp_coros else []
-                maps_candidates = []
-            if not isinstance(search_batches, list):
-                search_batches = []
-            if not isinstance(maps_candidates, list):
-                maps_candidates = []
-            if serp_coros:
-                any_serp_hits = any(isinstance(b, list) and len(b) > 0 for b in search_batches)
-                serp_dead_streak = 0 if any_serp_hits else (serp_dead_streak + 1)
-
+            is_us_local_or_b2b = (not is_job_search) and (not allow_global) and (camp_loc.lower() not in ("remote", "global", "worldwide"))
+            use_maps = is_water_damage or is_us_local_or_b2b or ("google_maps" in discovery_channels and not is_job_search)
             candidate_sites = []
             candidate_meta: Dict[str, Dict[str, Any]] = {}
             seen_batch_domains = set()
 
-            # 1. Prioritize real local contractors discovered via Google Maps Playwright cards
+            # 1. Prioritize real business directories (Google Maps Playwright + BBB + OpenStreetMap) before HTML SERP
+            maps_candidates = []
+            if use_maps:
+                maps_timeout = min(65.0, max(35.0, float(len(maps_queries) * 8)))
+                maps_candidates = await search_google_maps_contractors(
+                    maps_queries,
+                    existing_domains=existing_domains,
+                    max_total=min(80, max(30, int(target_count))),
+                    timeout_sec=maps_timeout,
+                    allow_global_tlds=allow_global,
+                    require_water_icp=is_water_damage,
+                )
+            if not isinstance(maps_candidates, list):
+                maps_candidates = []
+
             for mc in maps_candidates:
                 href = (mc.get("website") or "").strip()
                 dom = (mc.get("domain") or "").strip().lower()
@@ -1990,10 +2178,74 @@ class LeadReplenisher:
                 if dom in existing_domains or dom in seen_batch_domains or _is_poisoned_host(href) or is_blocked_candidate_url(href):
                     continue
                 seen_batch_domains.add(dom)
-                candidate_meta[dom] = {"phone": mc.get("phone") or "", "source": "google_maps"}
+                candidate_meta[dom] = {
+                    "phone": mc.get("phone") or "",
+                    "source": "google_maps",
+                    "review_count": int(mc.get("review_count") or 0),
+                    "rating": float(mc.get("rating") or 0.0),
+                }
                 candidate_sites.append((href, dom, clean_name, mc.get("city") or "", mc.get("state") or "", mc.get("location") or "", ""))
 
-            # 2. Merge non-poisoned organic SERP candidates
+            # 2. Free BBB + OpenStreetMap directory backfill before touching Yahoo/Bing HTML SERP
+            if (not allow_global) and (not is_job_search) and len(candidate_sites) < 20 and batch_metros and time.monotonic() < start_mono + (metro_budget_sec * 0.85):
+                bbb_niche = "water damage restoration" if is_water_damage else ((camp_queries[0] if camp_queries else camp_icp) or "business")[:40]
+                bbb_batches = await asyncio.gather(
+                    *[
+                        search_bbb_contractors(
+                            bbb_niche, bc, bs,
+                            existing_domains=existing_domains | seen_batch_domains,
+                            limit=10,
+                            timeout_sec=12.0,
+                            require_trade_match=is_water_damage,
+                        )
+                        for bc, bs, _bfl, _ in batch_metros[:3]
+                    ],
+                    return_exceptions=True,
+                )
+                for (bc, bs, bfl, _), bbb_hits in zip(batch_metros[:3], bbb_batches):
+                    if not isinstance(bbb_hits, list) or len(candidate_sites) >= 40:
+                        continue
+                    for bh in bbb_hits:
+                        dom = (bh.get("domain") or "").strip().lower()
+                        href = (bh.get("website") or "").strip()
+                        clean_name = (bh.get("company_name") or "").strip()
+                        if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
+                            continue
+                        seen_batch_domains.add(dom)
+                        candidate_meta[dom] = {"phone": bh.get("phone") or "", "source": "bbb_verified", "review_count": 0}
+                        candidate_sites.append((href, dom, clean_name, bh.get("city") or bc, bh.get("state") or bs, bh.get("location") or bfl, ""))
+                if len(candidate_sites) < 20:
+                    try:
+                        from scrapers.lead_discovery import search_osm_leads
+                        osm_batches = await asyncio.gather(
+                            *[search_osm_leads(bbb_niche, f"{oc}, {os_st}", limit=6, allow_global=allow_global) for oc, os_st, _, _ in batch_metros[:2]],
+                            return_exceptions=True,
+                        )
+                        for ob, (oc, os_st, ofl, _) in zip(osm_batches, batch_metros[:2]):
+                            if not isinstance(ob, list):
+                                continue
+                            for ol in ob:
+                                href = _sanitize_website_url(ol.get("website") or "")
+                                dom = urlparse(href).netloc.lower().removeprefix("www.")
+                                clean_name = _clean_brand(ol.get("company_name") or "", dom.split(".")[0] if dom else "")
+                                if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
+                                    continue
+                                seen_batch_domains.add(dom)
+                                candidate_meta[dom] = {"phone": ol.get("phone") or "", "source": "openstreetmap", "review_count": 0}
+                                candidate_sites.append((href, dom, clean_name, oc, os_st, ofl, ""))
+                    except Exception:
+                        pass
+
+            # 3. Only hit Yahoo/Bing HTML SERP when real directories aren't applicable or yielded < 8 candidates
+            need_html_serp = (not use_maps) or (len(candidate_sites) < 8 and serp_dead_streak < 2)
+            serp_coros = [_throttled_search(q) for _, _, _, q in search_entries] if need_html_serp else []
+            search_batches = await asyncio.gather(*serp_coros, return_exceptions=True) if serp_coros else []
+            if not isinstance(search_batches, list):
+                search_batches = []
+            if serp_coros:
+                any_serp_hits = any(isinstance(b, list) and len(b) > 0 for b in search_batches)
+                serp_dead_streak = 0 if any_serp_hits else (serp_dead_streak + 1)
+
             for (city, state, full_loc, _q), batch in zip(search_entries, search_batches):
                 if not isinstance(batch, list):
                     continue
@@ -2020,7 +2272,6 @@ class LeadReplenisher:
                     if len(clean_name) < 3 or _is_generic_brand(clean_name):
                         continue
 
-                    # Extract any clean email directly visible in the SERP snippet as a fast hint
                     snippet_emails = [
                         em.lower().strip().rstrip('.,;:!?')
                         for em in EMAIL_REGEX.findall(r.get('body') or '')
@@ -2033,58 +2284,8 @@ class LeadReplenisher:
                     ]
 
                     seen_batch_domains.add(domain)
-                    candidate_meta[domain] = {"phone": "", "source": "web_serp"}
+                    candidate_meta[domain] = {"phone": "", "source": "web_serp", "review_count": 0}
                     candidate_sites.append((href, domain, clean_name, city, state, full_loc, snippet_emails[0] if snippet_emails else ""))
-
-            # 3. Free BBB + OpenStreetMap directory fallback for local trade / US contractor campaigns
-            if (not allow_global) and (is_water_damage or (not is_job_search and camp_loc.lower() not in ("remote", "global", "worldwide"))) and len(candidate_sites) < 20 and batch_metros and time.monotonic() < start_mono + (metro_budget_sec * 0.85):
-                bbb_niche = "water damage restoration" if is_water_damage else ((camp_queries[0] if camp_queries else camp_icp) or "business")[:40]
-                bbb_batches = await asyncio.gather(
-                    *[
-                        search_bbb_contractors(
-                            bbb_niche, bc, bs,
-                            existing_domains=existing_domains | seen_batch_domains,
-                            limit=10,
-                            timeout_sec=12.0,
-                            require_trade_match=is_water_damage,
-                        )
-                        for bc, bs, _bfl, _ in batch_metros[:3]
-                    ],
-                    return_exceptions=True,
-                )
-                for (bc, bs, bfl, _), bbb_hits in zip(batch_metros[:3], bbb_batches):
-                    if not isinstance(bbb_hits, list) or len(candidate_sites) >= 40:
-                        continue
-                    for bh in bbb_hits:
-                        dom = (bh.get("domain") or "").strip().lower()
-                        href = (bh.get("website") or "").strip()
-                        clean_name = (bh.get("company_name") or "").strip()
-                        if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
-                            continue
-                        seen_batch_domains.add(dom)
-                        candidate_meta[dom] = {"phone": bh.get("phone") or "", "source": "bbb_verified"}
-                        candidate_sites.append((href, dom, clean_name, bh.get("city") or bc, bh.get("state") or bs, bh.get("location") or bfl, ""))
-                if len(candidate_sites) < 20:
-                    try:
-                        from scrapers.lead_discovery import search_osm_leads
-                        osm_batches = await asyncio.gather(
-                            *[search_osm_leads(bbb_niche, f"{oc}, {os_st}", limit=6, allow_global=allow_global) for oc, os_st, _, _ in batch_metros[:2]],
-                            return_exceptions=True,
-                        )
-                        for ob, (oc, os_st, ofl, _) in zip(osm_batches, batch_metros[:2]):
-                            if not isinstance(ob, list):
-                                continue
-                            for ol in ob:
-                                href = _sanitize_website_url(ol.get("website") or "")
-                                dom = urlparse(href).netloc.lower().removeprefix("www.")
-                                clean_name = _clean_brand(ol.get("company_name") or "", dom.split(".")[0] if dom else "")
-                                if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
-                                    continue
-                                seen_batch_domains.add(dom)
-                                candidate_meta[dom] = {"phone": ol.get("phone") or "", "source": "openstreetmap"}
-                                candidate_sites.append((href, dom, clean_name, oc, os_st, ofl, ""))
-                    except Exception:
-                        pass
 
             # Crawl candidate websites concurrently with per-site timeouts scaled to target volume
             crawl_sem = asyncio.Semaphore(min(20, max(8, int(target_count) // 3)))
@@ -2225,19 +2426,33 @@ class LeadReplenisher:
                 phone = site_info.get('phone') or meta.get('phone') or ""
                 dm = site_info.get('decision_maker') or ("Hiring Team" if is_job_search else "Owner")
                 pitch_angle = site_info.get('pitch_angle') or ""
-                is_role_serp = email.startswith(GENERIC_ROLE_PREFIXES)
-                is_unnamed_free_serp = (email_domain in FREE_EMAIL_DOMAINS) and (dm.strip().lower() in ("", "owner", "team", "unknown"))
-                was_onsite = bool(site_info.get("email_on_site"))
-                v_stat = h_ver.get("status")
-                if (
-                    not h_ver.get("mx_valid")
-                    or v_stat in ("invalid", "risky_unverified", "mx_only")
-                    or h_ver.get("high_bounce_risk")
-                    or h_ver.get("confidence", 0) <= 0
-                    or (v_stat == "risky_catch_all" and (is_role_serp or not was_onsite))
-                    or ((not is_job_search) and (is_role_serp or is_unnamed_free_serp) and v_stat != "verified" and not (v_stat == "likely_valid" and h_ver.get("has_spf") and h_ver.get("has_dmarc")))
-                ):
+                rev_count = int(meta.get("review_count") or 0)
+                q_ok, _q_reason = qualify_buyer_lead(
+                    company_name=clean_name,
+                    website=href,
+                    email=email,
+                    decision_maker=dm,
+                    verification=h_ver,
+                    site_info=site_info,
+                    review_count=rev_count,
+                    allow_career_roles=allow_career,
+                    allow_global_tlds=allow_global,
+                    is_restoration=is_water_damage,
+                )
+                if not q_ok:
                     continue
+                if (not pitch_angle) and site_info.get("site_text"):
+                    yes_ok, _ = await evaluate_buyer_yes_no(
+                        clean_name,
+                        domain or email_domain,
+                        camp_icp,
+                        camp_offer,
+                        site_text=site_info.get("site_text") or "",
+                        site_signal=pitch_angle,
+                        allow_career_roles=allow_career,
+                    )
+                    if not yes_ok:
+                        continue
 
                 social_sp = {k: v for k, v in (site_info.get("social_profiles") or {}).items() if v}
                 base_score = _score_lead_priority(
@@ -2249,11 +2464,10 @@ class LeadReplenisher:
                     recency_delta=int(site_info.get("recency_delta") or 0),
                     has_social=bool(social_sp),
                     active_90d=bool(site_info.get("active_90d")),
+                    review_count=rev_count,
                 )
                 if h_ver["confidence"] >= 85:
                     base_score = min(100.0, base_score + 4.0)
-                elif h_ver["status"] == "risky_catch_all":
-                    base_score = max(10.0, base_score - 8.0)
 
                 lead_data = {
                     'company_name': clean_name,

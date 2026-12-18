@@ -18,6 +18,8 @@ EXCLUDED_HOSTS = {
     "walmart.com", "amazon.com", "costco.com", "target.com", "wayfair.com",
     "zipappointments.com", "calendly.com", "zendesk.com", "freshdesk.com",
     "hubspot.com", "salesforce.com", "servicetitan.com", "housecallpro.com", "jobber.com",
+    "sec.gov", "wikipedia.org", "bloomberg.com", "reuters.com", "forbes.com",
+    "crunchbase.com", "g2.com", "capterra.com",
 }
 
 
@@ -57,7 +59,8 @@ async def hunt_buying_signal_leads(
         ]
     else:
         queries = [
-            f'{clean_niche} {clean_loc} "pricing" OR "book a demo" OR "contact us"'.strip(),
+            f'{clean_niche} {clean_loc} ("pricing" OR "book a demo" OR "schedule consultation" OR "request a quote")'.strip(),
+            f'{clean_niche} {clean_loc} ("intake coordinator" OR "receptionist" OR "SDR") "hiring"'.strip(),
             f'{clean_niche} {clean_loc} "case study" OR "clients" OR "about us"'.strip(),
         ]
 
@@ -103,7 +106,12 @@ async def hunt_buying_signal_leads(
             elif eff_mode == "job_search":
                 sig_type = "Active engineering/team growth" if any(k in sn_low for k in ("hiring", "engineer", "careers", "intern")) else "Active product team"
             else:
-                sig_type = "Active growth / demo funnel" if any(k in sn_low for k in ("demo", "pricing", "clients", "book")) else f"Active ICP signal ({clean_niche[:24]})"
+                if any(k in sn_low for k in ("intake", "receptionist", "sdr", "coordinator", "hiring")):
+                    sig_type = "Intake / sales team bottleneck"
+                elif any(k in sn_low for k in ("demo", "pricing", "consultation", "quote", "clients", "book")):
+                    sig_type = "Active growth / conversion funnel"
+                else:
+                    sig_type = f"Active ICP signal ({clean_niche[:24]})"
 
             discovered.append({
                 "company_name": company_hint,

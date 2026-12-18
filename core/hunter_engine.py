@@ -310,7 +310,7 @@ def verify_email_sync(
         "mx_valid": bool(dns_info.get("mx_valid")),
         "high_bounce_risk": (
             status in ("invalid", "risky_unverified", "mx_only")
-            or (status == "risky_catch_all" and ((not on_site) or el.startswith(GENERIC_ROLE_PREFIXES)))
+            or (status == "risky_catch_all" and ((not on_site) or el.startswith(GENERIC_ROLE_PREFIXES) or conf < 72))
         ),
         "provider": dns_info.get("provider", "None"),
         "has_spf": bool(dns_info.get("has_spf")),
