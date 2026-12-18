@@ -420,6 +420,31 @@ class SequenceManager:
                 c_r = get_connection()
                 try:
                     cur_r = c_r.cursor()
+                    # Ironclad pre-send inbound reply guard: never send Touch 2-5 if any reply/auto-ack landed!
+                    l_chk = cur_r.execute(
+                        "SELECT status, COALESCE(human_handoff, 0) AS hh, LOWER(TRIM(email)) AS em FROM leads WHERE id = ? LIMIT 1",
+                        (lead_id,),
+                    ).fetchone()
+                    has_inbound = cur_r.execute(
+                        """
+                        SELECT 1 FROM outreach
+                        WHERE lead_id = ? AND (status = 'replied' OR sequence_step = 99)
+                        LIMIT 1
+                        """,
+                        (lead_id,),
+                    ).fetchone()
+                    has_proc_msg = (
+                        cur_r.execute(
+                            "SELECT 1 FROM processed_inbox_messages WHERE LOWER(TRIM(sender_email)) = ? LIMIT 1",
+                            (l_chk["em"],),
+                        ).fetchone()
+                        if (l_chk and l_chk["em"])
+                        else None
+                    )
+                    if (not l_chk) or (l_chk["status"] != "contacted") or int(l_chk["hh"] or 0) != 0 or has_inbound or has_proc_msg:
+                        cur_r.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
+                        c_r.commit()
+                        continue
                     draft_row = cur_r.execute(
                         "SELECT * FROM outreach WHERE lead_id = ? AND sequence_step = ? AND status = 'drafted' ORDER BY id DESC LIMIT 1",
                         (lead_id, next_step),
@@ -465,12 +490,14 @@ class SequenceManager:
                             held_cooldown += 1
                             continue
                     if not use_pref_acc:
+                        prefer_custom = float(latest.get("lead_score") or 0) >= 80.0
                         cand_acc = account_pool.get_next_available_account(
                             min_cooldown_seconds=eff_cooldown,
                             exclude_account_ids=excluded_acc_ids | cad_wave_accs,
                             allowed_account_ids=prof_cad["allowed_account_ids"],
                             account_tag=prof_cad["account_tag"],
                             allow_shared_fallback=allow_shared_c,
+                            prefer_custom_domain=prefer_custom,
                         )
                         if not cand_acc and cad_wave:
                             await _flush_cad_wave(has_more=True)
@@ -480,6 +507,7 @@ class SequenceManager:
                                 allowed_account_ids=prof_cad["allowed_account_ids"],
                                 account_tag=prof_cad["account_tag"],
                                 allow_shared_fallback=allow_shared_c,
+                                prefer_custom_domain=prefer_custom,
                             )
                         if not cand_acc:
                             held_cooldown += 1
@@ -548,6 +576,10 @@ class SequenceManager:
         else:
             eff_cooldown = min(base_cd_now, 420)
         is_catchup = eff_cooldown < 180
+
+        # Step 0: Poll inbound replies FIRST so replied/auto-acked leads cancel follow-ups before Touch 2-5 sends
+        from core.imap_poller import imap_poller
+        pre_poll_res = await imap_poller.poll_all_accounts(skip_if_recent_seconds=60.0)
 
         # Step 1: Send due follow-ups first
         followup_results = await self.process_active_cadence(cooldown_seconds=eff_cooldown)
@@ -745,12 +777,14 @@ class SequenceManager:
             from core.delivery_recovery import get_blocked_account_ids_for_lead
             excluded_accs = get_blocked_account_ids_for_lead(lead["id"], sequence_step=1)
 
+            prefer_custom_t1 = float(lead.get("lead_score") or 0) >= 80.0
             account = account_pool.get_next_available_account(
                 min_cooldown_seconds=eff_cooldown,
                 exclude_account_ids=excluded_accs | t1_wave_accs,
                 allowed_account_ids=prof_new["allowed_account_ids"],
                 account_tag=prof_new["account_tag"],
                 allow_shared_fallback=allow_shared,
+                prefer_custom_domain=prefer_custom_t1,
             )
             if not account and t1_wave:
                 await _flush_t1_wave(has_more=True)
@@ -760,6 +794,7 @@ class SequenceManager:
                     allowed_account_ids=prof_new["allowed_account_ids"],
                     account_tag=prof_new["account_tag"],
                     allow_shared_fallback=allow_shared,
+                    prefer_custom_domain=prefer_custom_t1,
                 )
             if not account:
                 wait_sec = account_pool.get_min_wait_for_available_account(
@@ -786,6 +821,7 @@ class SequenceManager:
                     allowed_account_ids=prof_new["allowed_account_ids"],
                     account_tag=prof_new["account_tag"],
                     allow_shared_fallback=allow_shared,
+                    prefer_custom_domain=prefer_custom_t1,
                 )
                 if not account:
                     held_cooldown += 1
@@ -866,9 +902,9 @@ class SequenceManager:
 
         await _flush_t1_wave(has_more=False)
 
-        # Step 3: Run inbox reply poll (skip if background 2.5m listener just polled)
-        from core.imap_poller import imap_poller
+        # Step 3: Run end-of-cycle inbox reply poll (skip if Step 0 just polled)
         poll_res = await imap_poller.poll_all_accounts(skip_if_recent_seconds=60.0)
+        total_replies_detected = int(pre_poll_res.get("new_replies_found", 0) or 0) + int(poll_res.get("new_replies_found", 0) or 0)
 
         summary = account_pool.get_pool_summary()
 
@@ -880,7 +916,7 @@ class SequenceManager:
             "total_sent_today": summary.get("total_sent_today", followups_sent + new_leads_sent),
             "remaining_daily_capacity": summary.get("remaining_capacity", 0),
             "effective_cooldown_seconds": eff_cooldown,
-            "replies_detected": poll_res.get("new_replies_found", 0),
+            "replies_detected": total_replies_detected,
             "accounts_in_pool": summary.get("total_accounts", 0)
         }
 

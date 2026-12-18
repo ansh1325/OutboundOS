@@ -122,12 +122,12 @@ class AEDealRoom:
             ])
             objection_handlers = json.dumps({
                 "Answering Service": "Backup strictly on missed/overflow calls; captures address + photo promptly.",
-                "Pricing": "Anchor to 1 rescued water-loss job. Flexible baseline: $497 setup + $99/mo per line.",
-                "Free Trial Ask": "No unpaid live accounts—offer free preview sample + 30-day money-back guarantee & month-to-month opt-out.",
+                "Pricing": "7-day free trial on their company phone, then $97/mo only if they keep it (no contract).",
+                "Free Trial Ask": "Try it completely free for 7 days on your phone; only pay $97/mo if you keep it.",
                 "Post-Close Onboarding": "Verify live call forwarding test on Day 1 immediately after close to ensure active usage.",
             })
-            pricing_rec = "Baseline: $497 setup + $99/mo per line (full 30-day money-back guarantee + month-to-month opt-out, zero annual contract)."
-            budget_tier = "Growth ($1k-$5k LTV)"
+            pricing_rec = "7-day free trial on your phone, then $97/mo only if you keep it (month-to-month, zero contract)."
+            budget_tier = "Growth ($1k+ LTV / $97/mo)"
             demo_cue_url = f"http://127.0.0.1:8000/demo?{urlencode({'company': company, 'city': location})}"
 
         conn = get_connection()

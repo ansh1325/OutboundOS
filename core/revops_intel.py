@@ -3,6 +3,21 @@ from database import get_connection
 from core.account_pool import account_pool
 
 
+_REAL_HUMAN_POSITIVE_SQL = (
+    "l.status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'won') "
+    "AND NOT EXISTS ("
+    "SELECT 1 FROM processed_inbox_messages pm "
+    "WHERE LOWER(TRIM(pm.sender_email)) = LOWER(TRIM(l.email)) "
+    "AND COALESCE(pm.detected_intent, '') IN ('AUTO_TICKET_ACK', 'AUTO_FORM_ACK', 'OUT_OF_OFFICE')"
+    ") "
+    "AND NOT EXISTS ("
+    "SELECT 1 FROM outreach o_ack "
+    "WHERE o_ack.lead_id = l.id AND o_ack.sequence_step = 99 "
+    "AND COALESCE(o_ack.action_taken, '') IN ('AUTO_TICKET_ACK', 'AUTO_FORM_ACK', 'OUT_OF_OFFICE')"
+    ")"
+)
+
+
 class RevOpsIntelligence:
     """
     CRO & Revenue Operations Intelligence Engine:
@@ -118,12 +133,12 @@ class RevOpsIntelligence:
             """, params)
             top_subjects = [dict(r) for r in cursor.fetchall()]
 
-            # 4b. Multi-Armed Bandit Angle Attribution
+            # 4b. Multi-Armed Bandit Angle Attribution (verified human replies only, excluding form auto-acks)
             cursor.execute(f"""
             SELECT
                 o.angle_tag,
                 COUNT(*) AS sends,
-                SUM(CASE WHEN l.status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'won') THEN 1 ELSE 0 END) AS replies,
+                SUM(CASE WHEN {_REAL_HUMAN_POSITIVE_SQL} THEN 1 ELSE 0 END) AS replies,
                 SUM(CASE WHEN l.status = 'unsubscribed' THEN 1 ELSE 0 END) AS opt_outs
             FROM outreach o
             JOIN leads l ON o.lead_id = l.id
@@ -158,14 +173,19 @@ class RevOpsIntelligence:
             recommendations.append("Tier-A decision-maker buffer is low (<10): run lead replenishment to target personal owner emails.")
         if pool_summary.get("degraded_accounts", 0) > 0:
             recommendations.append(f"{pool_summary['degraded_accounts']} inbox(es) degraded: review /api/accounts/dns-health and keep warmup active.")
+        if pool_summary.get("custom_domain_accounts", 0) == 0 and pool_summary.get("total_accounts", 0) > 0:
+            recommendations.append("All active senders use freemail addresses: add Workspace/custom business domains with SPF/DKIM/DMARC to lift B2B buyer trust.")
+        retired_angles = self.get_retired_angles(min_sends=50, campaign_id=campaign_id)
+        if retired_angles:
+            recommendations.append(f"Auto-retired {len(retired_angles)} zero-reply angle(s) after >=50 sends: {', '.join(retired_angles[:4])}.")
         if not recommendations:
             recommendations.append("Pipeline, deliverability, and inbox pacing are operating within target CRO thresholds.")
 
         won_deals = f_row.get("won_deals") or 0
         reverse_funnel_goal = {
             "target_monthly_usd": 1000,
-            "baseline_month1_per_client_usd": 596,
-            "clients_needed_for_goal": 2,
+            "baseline_month1_per_client_usd": 97,
+            "clients_needed_for_goal": 11,
             "won_deals_current": won_deals,
             "empirical_contacted": total_contacted,
             "empirical_replies": total_replied,
@@ -186,16 +206,16 @@ class RevOpsIntelligence:
         }
 
     def get_winning_angle(self, min_replies: int = 2) -> Optional[str]:
-        """Returns highest-converting angle_tag once empirical replies reach statistical floor."""
+        """Returns highest-converting angle_tag once real human positive replies reach statistical floor."""
         conn = None
         try:
             conn = get_connection()
             cur = conn.cursor()
-            cur.execute("""
+            cur.execute(f"""
             SELECT
                 o.angle_tag,
                 COUNT(*) AS sends,
-                SUM(CASE WHEN l.status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'won') THEN 1 ELSE 0 END) AS replies
+                SUM(CASE WHEN {_REAL_HUMAN_POSITIVE_SQL} THEN 1 ELSE 0 END) AS replies
             FROM outreach o
             JOIN leads l ON o.lead_id = l.id
             WHERE COALESCE(o.is_warmup, 0) = 0
@@ -211,6 +231,40 @@ class RevOpsIntelligence:
             return row["angle_tag"] if row else None
         except Exception:
             return None
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def get_retired_angles(self, min_sends: int = 50, campaign_id: Optional[int] = None) -> List[str]:
+        """Retires dead angles with >= min_sends Touch-1 dispatches and zero verified positive human replies."""
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            camp_sql = "AND l.campaign_id = ?" if campaign_id is not None else ""
+            params: List[Any] = []
+            if campaign_id is not None:
+                params.append(campaign_id)
+            params.append(int(min_sends))
+            cur.execute(f"""
+            SELECT
+                o.angle_tag,
+                COUNT(*) AS sends,
+                SUM(CASE WHEN {_REAL_HUMAN_POSITIVE_SQL} THEN 1 ELSE 0 END) AS human_pos
+            FROM outreach o
+            JOIN leads l ON o.lead_id = l.id
+            WHERE COALESCE(o.is_warmup, 0) = 0
+              AND o.sequence_step = 1
+              AND o.status = 'sent'
+              AND o.angle_tag IS NOT NULL AND o.angle_tag != ''
+              {camp_sql}
+            GROUP BY o.angle_tag
+            HAVING sends >= ? AND COALESCE(human_pos, 0) = 0
+            ORDER BY sends DESC
+            """, params)
+            return [str(r["angle_tag"]) for r in cur.fetchall() if r["angle_tag"]]
+        except Exception:
+            return []
         finally:
             if conn is not None:
                 conn.close()

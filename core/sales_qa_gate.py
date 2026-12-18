@@ -174,6 +174,11 @@ PLACEHOLDER_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
+FAKE_TEMPLATE_OPENER_RE = re.compile(
+    r"\b(?:saw|noticed)\s+.{2,45}?\s+(?:handles|offers|provides)\s+.{2,65}?\s+in\s+[A-Z][a-z]+",
+    re.IGNORECASE,
+)
+
 
 class SalesQAGate:
     """
@@ -217,6 +222,9 @@ class SalesQAGate:
                 score -= 50
         if FAKE_EVENT_REGEX.search(txt):
             issues.append("hallucination:fake_event_or_broken_copy")
+            score -= 55
+        if FAKE_TEMPLATE_OPENER_RE.search(txt):
+            issues.append("hallucination:fake_template_opener")
             score -= 55
         for j in JARGON_PHRASES:
             if j in low_all:
@@ -284,6 +292,13 @@ class SalesQAGate:
         txt = re.sub(r"\[First\s*Name\]|\{first_name\}|\[Name\]|\{name\}", "there", txt, flags=re.IGNORECASE)
         txt = re.sub(r"\[Your\s*Name\]|\{sender_name\}", eff_sender, txt, flags=re.IGNORECASE)
 
+        # Remove generic fake mail-merge template openers ('Saw X handles Y in City.')
+        txt = re.sub(
+            r"\b(?:Saw|Noticed)\s+[^.\n]{2,55}?\s+(?:handles|offers|provides)\s+[^.\n]{2,70}?\s+in\s+[A-Z][a-zA-Z\s]{2,25}\.\s*",
+            "",
+            txt,
+            flags=re.IGNORECASE,
+        )
         # Remove raw URLs in cold body & normalize AI unicode dashes + exclamation marks
         txt = re.sub(r"https?://\S+", "", txt).strip()
         txt = txt.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")

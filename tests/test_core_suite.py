@@ -2178,6 +2178,116 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         finally:
             settings.APOLLO_API_KEY = orig_apollo
 
+    def test_conversion_play_custom_domains_proof_copy_and_reply_suppression(self):
+        """Verify custom domain priority, mail-merge ban, 0-reply angle retirement, form-ack filter, 7d/$97 preview delivery, and strict cadence suppression."""
+        from core.clean_copywriter import generate_dynamic_touch1
+        from core.sales_qa_gate import sales_qa_gate
+        from core.revops_intel import revops_intel
+        from core.reply_agent import is_helpdesk_auto_ack, reply_agent
+        from core.sequence_manager import sequence_manager
+        from database import add_email_account, save_campaign, save_lead, save_outreach
+
+        # 1. Custom business domain prioritized over freemail when prefer_custom_domain=True
+        gmail_id = add_email_account("sender@gmail.com", "sender@gmail.com", "pw", "smtp.gmail.com", 587, "A", is_warmup=0, daily_limit=30)
+        custom_id = add_email_account("ansh@rescueops.io", "ansh@rescueops.io", "pw", "smtp.gmail.com", 587, "Ansh", is_warmup=0, daily_limit=30)
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-2 days') WHERE id IN (?, ?)", (gmail_id, custom_id))
+        conn.commit()
+        conn.close()
+        account_pool.invalidate_cache()
+
+        pool_summary = account_pool.get_pool_summary()
+        self.assertEqual(pool_summary["custom_domain_accounts"], 1)
+        self.assertEqual(pool_summary["freemail_accounts"], 1)
+        picked = account_pool.get_next_available_account(min_cooldown_seconds=0, prefer_custom_domain=True)
+        self.assertEqual(picked["id"], custom_id)
+
+        # 2. Mail-merge opener banned in SalesQAGate and never emitted by generate_dynamic_touch1 fallbacks
+        bad_qa = sales_qa_gate.grade_email(
+            "dallas dispatch",
+            "Hey Acme Restoration team,\n\nSaw Acme Restoration handles mold remediation in Dallas. Want a call?\n\n- Ansh",
+            step=1,
+        )
+        self.assertFalse(bad_qa["passed"])
+        self.assertTrue(any("fake_template_opener" in i for i in bad_qa["issues"]))
+
+        with patch("core.clean_copywriter.llm.generate_json", side_effect=RuntimeError("offline")):
+            t1 = asyncio.run(
+                generate_dynamic_touch1(
+                    company_name="Acme Restoration",
+                    city="Dallas, TX",
+                    decision_maker="Tyler Lee",
+                    pitch_angle="The company operates 24/7 fire damage restoration services in Dallas",
+                )
+            )
+        self.assertNotIn("saw acme restoration handles", t1["body"].lower())
+        self.assertIn("preview", t1["body"].lower())
+        self.assertIn("phone", t1["body"].lower())
+
+        # 3. Form auto-acknowledgment ("Message From ...") detected deterministically; dead angle (>=50 sends, 0 human positives) retired
+        self.assertTrue(is_helpdesk_auto_ack("", from_email="service@3brestoration.com", subject="Re: Message From 3B Restoration Properties Re: dispatch"))
+        self.assertFalse(is_helpdesk_auto_ack("Yes please send the preview link", from_email="owner@acme.com", subject="Re: acme preview"))
+
+        cid = save_campaign("Water Damage Rescue", "24/7 missed-call intake", "Water Damage Restoration", "Dallas, TX", '{"campaign_mode":"missed_call_restoration"}')
+        conn = get_connection()
+        cur = conn.cursor()
+        for idx in range(50):
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, email, status) VALUES (?, ?, ?, ?)",
+                (cid, f"DeadCo {idx}", f"lead{idx}@deadco{idx}.com", "hot_deal_in_progress" if idx == 0 else "contacted"),
+            )
+            lid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, angle_tag, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', 0, 'live_preview_page', CURRENT_TIMESTAMP)",
+                (lid, custom_id),
+            )
+            if idx == 0:
+                cur.execute(
+                    "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, action_taken, sent_at) VALUES (?, ?, 'email', 'Re: Message From DeadCo 0', '', 99, 'replied', 0, 'AUTO_FORM_ACK', CURRENT_TIMESTAMP)",
+                    (lid, custom_id),
+                )
+        conn.commit()
+        conn.close()
+
+        retired = revops_intel.get_retired_angles(min_sends=50, campaign_id=cid)
+        self.assertIn("live_preview_page", retired)
+
+        with patch("core.clean_copywriter.llm.generate_json", side_effect=RuntimeError("offline")):
+            t1_next = asyncio.run(generate_dynamic_touch1(company_name="Next Dry Co", city="Austin, TX", lead_idx=0))
+        self.assertNotEqual(t1_next["angle_tag"], "live_preview_page")
+
+        # 4. Pre-send cadence inbound suppression stops follow-ups if processed_inbox_messages or step=99 exists
+        lid_replied = save_lead(cid, {"company_name": "Quiet Reply Co", "email": "owner@quietreply.com", "location": "Dallas, TX", "phone": "(214) 555-0144"})
+        save_outreach(lid_replied, "email", "quiet reply preview", "Built a preview page - want the link?", step=1)
+        conn = get_connection()
+        conn.execute("UPDATE leads SET status = 'contacted', assigned_account_id = ? WHERE id = ?", (custom_id, lid_replied))
+        conn.execute("UPDATE outreach SET status = 'sent', account_id = ?, sent_at = datetime('now', '-5 days') WHERE lead_id = ? AND sequence_step = 1", (custom_id, lid_replied))
+        conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status) VALUES (?, ?, 'email', 'Re: quiet reply', 'Followup draft', 2, 'drafted')", (lid_replied, custom_id))
+        conn.execute("INSERT INTO processed_inbox_messages (account_id, message_id, sender_email, subject, detected_intent) VALUES (?, '<inbound-1>', 'owner@quietreply.com', 'Re: quiet reply', 'QUESTION')", (custom_id,))
+        conn.commit()
+        conn.close()
+
+        with patch("core.safe_mailer.safe_mailer.send_plain_email") as mock_send:
+            cad_res = asyncio.run(sequence_manager.process_active_cadence(cooldown_seconds=0))
+        mock_send.assert_not_called()
+        self.assertEqual(cad_res["followups_sent"], 0)
+
+        # 5. Affirmative reply to preview offer executes BOTH video + custom branded preview and notifies with phone
+        orig_demo_url = settings.DEMO_VIDEO_URL
+        settings.DEMO_VIDEO_URL = "https://www.loom.com/share/a6b0bf21350648dd910175b672adcf8f"
+        try:
+            with patch("core.reply_agent.llm.generate_json", side_effect=[
+                {"intent": "QUESTION", "is_hot_lead": True, "chosen_actions": ["ATTACH_DEMO_VIDEO", "BUILD_CUSTOM_INTAKE_MOCKUP"], "recommended_response": "Sending link.", "reasoning": "Said yes"},
+                {"recommended_response": "Hi there,\n\nHere is your custom preview file along with the walkthrough clip (https://www.loom.com/share/a6b0bf21350648dd910175b672adcf8f). You can try it free on your phone for 7 days ($97/mo only if you keep it).\n\n- Ansh"},
+                {"send_ok": True, "reason": "ok"},
+            ]):
+                r_res = asyncio.run(reply_agent.analyze_and_respond(lid_replied, "Yes please send the preview link", reply_from_email="owner@quietreply.com", dry_run=True))
+            self.assertIn("ATTACH_DEMO_VIDEO", r_res["executed_actions"])
+            self.assertIn("BUILD_CUSTOM_INTAKE_MOCKUP", r_res["executed_actions"])
+            self.assertIn("$97/mo", r_res["recommended_response"])
+        finally:
+            settings.DEMO_VIDEO_URL = orig_demo_url
+
 
 if __name__ == "__main__":
     unittest.main()

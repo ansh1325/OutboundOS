@@ -600,6 +600,21 @@ class AccountPoolManager:
         # General/agency pools never accidentally pull from isolated personal 'career' accounts
         return [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() != "career"]
 
+    _FREEMAIL_DOMAINS = frozenset({
+        "gmail.com", "googlemail.com", "yahoo.com", "ymail.com", "outlook.com",
+        "hotmail.com", "live.com", "msn.com", "aol.com", "icloud.com", "me.com",
+        "proton.me", "protonmail.com", "gmx.com",
+    })
+
+    @classmethod
+    def is_custom_domain_email(cls, email: str) -> bool:
+        """Returns True for custom Workspace/business domains rather than free webmail addresses."""
+        em = (email or "").strip().lower()
+        if "@" not in em:
+            return False
+        dom = em.split("@", 1)[1].strip()
+        return bool(dom) and dom not in cls._FREEMAIL_DOMAINS
+
     def get_next_available_account(
         self,
         min_cooldown_seconds: int = 240,
@@ -607,6 +622,7 @@ class AccountPoolManager:
         allowed_account_ids: Optional[List[int]] = None,
         account_tag: Optional[str] = None,
         allow_shared_fallback: bool = True,
+        prefer_custom_domain: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """
         Independent Per-Account Pacing & Interleaving Round-Robin Selector:
@@ -665,7 +681,16 @@ class AccountPoolManager:
                 ready_accounts.append(acc)
 
         if ready_accounts:
-            ready_accounts.sort(key=lambda a: (a["sent_today"], a.get("last_sent_at") or ""))
+            if prefer_custom_domain:
+                ready_accounts.sort(
+                    key=lambda a: (
+                        0 if self.is_custom_domain_email(a.get("email", "")) else 1,
+                        a["sent_today"],
+                        a.get("last_sent_at") or "",
+                    )
+                )
+            else:
+                ready_accounts.sort(key=lambda a: (a["sent_today"], a.get("last_sent_at") or ""))
             return ready_accounts[0]
 
         return None
@@ -763,9 +788,16 @@ class AccountPoolManager:
         total_sent_today = 0
         total_remaining = 0
         degraded_count = 0
+        custom_domain_accounts = 0
+        freemail_accounts = 0
         account_summaries = []
 
         for acc in accounts:
+            is_custom_dom = self.is_custom_domain_email(acc.get("email", ""))
+            if is_custom_dom:
+                custom_domain_accounts += 1
+            else:
+                freemail_accounts += 1
             days_active = self.get_account_active_days(acc["id"])
             limit = self.calculate_effective_limit(acc)
             stage_label = self.get_warmup_stage_label(acc, days_active)
@@ -793,6 +825,7 @@ class AccountPoolManager:
                 "active_days": days_active,
                 "stage": stage_label,
                 "account_tag": str(acc.get("account_tag") or "general"),
+                "is_custom_domain": is_custom_dom,
                 "last_error": acc.get("last_error_message"),
                 "status": status
             })
@@ -800,6 +833,8 @@ class AccountPoolManager:
         summary = {
             "total_accounts": len(accounts),
             "degraded_accounts": degraded_count,
+            "custom_domain_accounts": custom_domain_accounts,
+            "freemail_accounts": freemail_accounts,
             "total_capacity_today": total_capacity,
             "total_sent_today": total_sent_today,
             "remaining_capacity": total_remaining,

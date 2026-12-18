@@ -333,7 +333,8 @@ class ProspectActionEngine:
 
         pub_base = (settings.PUBLIC_BASE_URL or "").strip().rstrip("/")
         if _is_public_url(pub_base):
-            note = f"Prepared a custom branded 1-tap intake preview for {company} at {pub_base}/intake/{slug} (and attached the offline preview file)."
+            act_qs = urlencode({"company": company, "city": city})
+            note = f"Prepared a custom branded 1-tap intake & 7-day free trial activation link for {company} at {pub_base}/activate/{slug}?{act_qs} (plus attached interactive HTML preview)."
         else:
             note = f"Prepared and attached a custom interactive HTML preview built specifically for {company} ({out_path.name}) so they can open it in any browser and see what homeowners and their dispatch tech see."
 

@@ -86,6 +86,16 @@ HELPDESK_AUTO_ACK_PATTERNS = (
     r"\bticket\s*(?:id|#|number)\s*[:#]?\s*\d{3,}.*\b(?:received|created|logged|submitted|open)\b",
     r"\bthis\s+email\s+is\s+a\s+service\s+from\b.*\b(?:zendesk|delivered\s+by)\b",
     r"\b(?:do\s+not|please\s+don'?t)\s+reply\s+to\s+this\s+(?:automated|system)\s+(?:message|email|notification)\b",
+    r"\bthank\s+you\s+for\s+(?:contacting|reaching\s+out\s+to|submitting)\b.{0,120}\b(?:team\s+member|representative|shortly|asap|received\s+your)\b",
+    r"\bthis\s+is\s+an\s+automated\s+(?:response|confirmation|message|email|reply)\b",
+    r"\bwe\s+(?:have\s+)?received\s+your\s+(?:contact\s+form|web\s+form|inquiry|submission|message)\b",
+)
+
+AUTO_FORM_ACK_SUBJECT_PATTERNS = (
+    r"^\s*(?:re:\s*)?message\s+from\b",
+    r"\bcontact\s+form\s+(?:submission|confirmation|receipt|auto-?reply)\b",
+    r"\b(?:thank\s+you\s+for\s+contacting|we\s+received\s+your\s+(?:inquiry|message))\b",
+    r"\bauto(?:matic|mated)?\s*(?:response|reply|confirmation)\b",
 )
 
 OUT_OF_OFFICE_PATTERNS = (
@@ -157,14 +167,19 @@ def is_polite_decline_reply(raw_reply: str) -> bool:
 
 
 def is_helpdesk_auto_ack(raw_reply: str, from_email: str = "", subject: str = "") -> bool:
-    """Detects automated helpdesk/ticketing receipts (Zendesk, Freshdesk, Intercom, etc.) so they never create fake hot leads."""
+    """Detects automated helpdesk/ticketing receipts and contact-form auto-responders ('Message From ...') so they never create fake hot leads."""
     from_low = (from_email or "").strip().lower()
     dom = from_low.split("@", 1)[1] if "@" in from_low else ""
     subj_low = (subject or "").strip().lower()
     body_low = (raw_reply or "").strip().lower()
+    fresh_low = _extract_fresh_reply_text(raw_reply or "").strip().lower()
     combined = f"{subj_low}\n{body_low}"
     if any(re.search(pat, combined, re.IGNORECASE | re.DOTALL) for pat in HELPDESK_AUTO_ACK_PATTERNS):
         return True
+    # Automated contact-form receipt with "Message From ..." subject and empty or boilerplate body
+    if any(re.search(pat, subj_low, re.IGNORECASE) for pat in AUTO_FORM_ACK_SUBJECT_PATTERNS):
+        if len(fresh_low) < 12 or any(tok in fresh_low for tok in ("received", "thank you for contacting", "get back to you", "auto", "submitted")):
+            return True
     if dom and any(dom == hd or dom.endswith("." + hd) for hd in HELPDESK_SENDER_DOMAINS):
         if any(tok in combined for tok in ("received", "ticket", "request", "support staff", "support team", "do not reply")):
             return True
@@ -406,13 +421,12 @@ class ReplyAgent:
 
         asks_free_or_trial = is_restoration and any(
             tok in fresh_reply.lower()
-            for tok in ("for free", "free trial", "free pilot", "free test", "is it free", "any trial", "try it free")
+            for tok in ("for free", "free trial", "free pilot", "free test", "is it free", "any trial", "try it free", "try free")
         )
         free_note = (
-            "\nFREE / TRIAL QUESTION GUIDANCE (B2B CHARGING DISCIPLINE):\n"
-            "- If they ask if they can get it for free or test an unpaid free trial: be warm, confident, and direct—we do NOT offer unpaid free live setups or freebie accounts.\n"
-            "- Briefly explain that live setup is tailored directly to their business line, so instead of an unpaid trial we offer two risk-free assurances: (1) a free tailored preview/sample beforehand so they can judge the homeowner experience before paying anything, and (2) launching with a 30-day unconditional money-back satisfaction guarantee and month-to-month flexibility (no annual contract).\n"
-            "- Invite them to share a quick day/time (or ask to inspect a preview first) so only serious shops ready to go live move forward cleanly.\n"
+            "\nFREE / TRIAL QUESTION GUIDANCE (FRICTIONLESS 7-DAY TRIAL OFFER):\n"
+            "- If they ask if they can test or try it free: answer warmly YES — they can try it free on their own company phone for 7 days first, and it's only $97/mo if they decide to keep it running afterwards (zero annual contract).\n"
+            "- Send their branded preview / video or invite their best cell number + 10-minute setup window so they can test a missed call directly on their own phone.\n"
             if asks_free_or_trial
             else ""
         )
@@ -431,27 +445,25 @@ class ReplyAgent:
                 )
             else:
                 pricing_guidance = "PRICING STAGE = NOT_ASKED:\n- Do NOT mention pricing unless intent is ASYNC_DEAL_READY."
+        elif asks_free_or_trial:
+            pricing_guidance = "PRICING STAGE = TRIAL_OFFER:" + free_note
         elif pricing_stage == "FIRST_TIME_ASK":
             pricing_guidance = (
                 "PRICING STAGE = FIRST_TIME_ASK (STRICT DO-NOT-QUOTE RULE):\n"
                 "- Do NOT state ANY dollar numbers (NEVER write $497, $99, or exact prices) in your first reply to a price question!\n"
                 "- First answer any operational/technical question clearly in plain text.\n"
-                "- Then explain naturally that pricing depends on their dispatch lines and call volume (built to pay for itself after one rescued water loss job), and say you'd rather walk through exact numbers live on a quick call once you know their workflow (do NOT paste the raw calendar URL uninvited unless intent is MEETING_READY)."
-                + free_note
+                "- Then explain that you can try it free for 7 days on your own phone first so it proves itself before committing, and walk through exact plan details once you know their setup (do NOT paste the raw calendar URL uninvited unless intent is MEETING_READY)."
             )
         elif pricing_stage == "INSISTING_REPEAT_ASK":
             pricing_guidance = (
                 "PRICING STAGE = INSISTING_REPEAT_ASK (Prospect asked/insisted on price before and is pushing again):\n"
-                "- Judge their tone cleanly from THREAD HISTORY and share our flexible baseline honestly: $497 one-time setup + $99/month per dispatch line, no long-term lock-in.\n"
-                "- Explicitly mention that pricing is flexible and negotiable based on their dispatch needs and truck volume.\n"
+                "- Share the straightforward offer clearly: try it completely free for 7 days on your company phone, and $97/month only if you keep it (zero setup lock-in or annual contract).\n"
                 "- Keep it calm, warm, and zero-pressure without stuffing calendar links unless intent is MEETING_READY."
-                + free_note
             )
         else:
             pricing_guidance = (
                 "PRICING STAGE = NOT_ASKED:\n"
-                "- Prospect did NOT ask about cost. NEVER mention money, fees, setup cost, or pricing at all unless intent is ASYNC_DEAL_READY."
-                + free_note
+                "- Prospect did NOT ask about cost. NEVER mention money, fees, setup cost, or pricing at all unless intent is ASYNC_DEAL_READY or sharing their preview/trial activation path."
             )
 
         already_done_str = ", ".join(sorted(prior_actions_taken)) if prior_actions_taken else "None yet"
@@ -489,7 +501,7 @@ EXACT SERVICE FACTS (never invent stats or features):
 - Done-for-you missed-call recovery & emergency job intake around your existing business number (zero number changes, nothing extra for field crews).
 - When a call goes unanswered, the homeowner receives an immediate text for their address and a damage photo, sent directly to your dispatch team ready to book.
 - Live deployment takes ~48 hours once confirmed (mention onboarding timing ONLY if they ask how fast/how setup works—do NOT dump backend setup details unasked).
-- Every account runs month-to-month (zero annual lock-in) backed by a 30-day money-back guarantee (mention ONLY if they specifically ask about risk, pricing, or contract terms—never volunteer unasked), and the cleanest way to judge fit is a quick 10-15 minute live call where we test the text flow directly on their phone.
+- Zero-risk offer: try it free on your own company phone for 7 days, and $97/mo only if you keep it (month-to-month, zero lock-in), or hop on a quick 10-minute call to wire it onto their phones.
 
 {pricing_guidance}
 {timing_block}
@@ -717,11 +729,13 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
         if isinstance(raw_actions, str):
             raw_actions = [raw_actions]
 
-        # When prospect asks to see a demo/video/walkthrough, share the real Loom URL + demo video file
-        # framed as recorded for a local business, with ZERO pushy call/Calendly pressure!
-        wants_video_demo = bool(
+        # When prospect asks for preview/demo/video OR says yes to seeing the live preview link,
+        # attach BOTH their custom branded intake preview AND walkthrough video (without localhost or uninvited Calendly pressure!)
+        offered_preview_in_thread = any(tok in thread_context.lower() for tok in ("preview", "live link", "intake page", "clip", "try it"))
+        wants_preview_or_demo = bool(
             re.search(
-                r"\b(?:video|recording|record\s+(?:a|one)|loom|clip|send\s+(?:me\s+|over\s+)?(?:a\s+)?demo|watch\s+(?:a\s+)?demo|show\s+(?:us|me)|walkthrough|walk\s+through|sample|see\s+(?:it|how\s+it\s+works))\b",
+                r"\b(?:video|recording|record\s+(?:a|one)|loom|clip|send\s+(?:me\s+|over\s+)?(?:a\s+|the\s+)?(?:demo|preview|link|it)|watch\s+(?:a\s+)?demo|show\s+(?:us|me)|walkthrough|walk\s+through|sample|see\s+(?:it|how\s+it\s+works)|preview|live\s+link|try\s+it|test\s+(?:it|page))\b"
+                + (r"|^\s*(?:yes|yeah|yep|sure|ok|okay|please|go\s+ahead|sounds\s+good)\b" if offered_preview_in_thread else ""),
                 fresh_reply.lower(),
             )
         )
@@ -731,20 +745,21 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
         )
         if not is_restoration:
             valid_actions = []
-        elif wants_video_demo and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
+        elif wants_preview_or_demo and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
+            desired_actions: List[str] = []
             if has_demo_asset and "ATTACH_DEMO_VIDEO" not in prior_actions_taken:
+                desired_actions.append("ATTACH_DEMO_VIDEO")
+            if "BUILD_CUSTOM_INTAKE_MOCKUP" not in prior_actions_taken:
+                desired_actions.append("BUILD_CUSTOM_INTAKE_MOCKUP")
+            if desired_actions:
                 if intent == "NEEDS_HUMAN_REVIEW":
                     intent = "QUESTION"
                 is_hot = True
-                valid_actions = ["ATTACH_DEMO_VIDEO"]
-                analysis["reasoning"] = "Prospect asked to see how it works; sharing recorded local-business Loom + demo file naturally."
+                valid_actions = desired_actions[:2]
+                analysis["reasoning"] = "Prospect asked for preview/demo; sending custom branded preview + video walkthrough + zero-risk 7-day trial path."
             elif intent in ("MEETING_READY", "ASYNC_DEAL_READY"):
-                # Never downgrade a ready-to-book prospect just because the demo video was already attached earlier
                 is_hot = True
                 valid_actions = []
-            elif "BUILD_CUSTOM_INTAKE_MOCKUP" not in prior_actions_taken:
-                is_hot = True
-                valid_actions = ["BUILD_CUSTOM_INTAKE_MOCKUP"]
             else:
                 intent = "NEEDS_HUMAN_REVIEW"
                 is_hot = True
@@ -804,8 +819,8 @@ RULES:
 - Write like a real person ({sender_name}) replying 1-on-1 - warm, direct, grounded, NEVER introduce yourself as a "developer" or "software builder" unless this is a career campaign, never dump technical setup mechanics unasked.
 - Normalize punctuation naturally (regular hyphens '-', commas, periods - zero unicode em-dashes).
 - NEVER invent stats, client names, or phone numbers.
-- If ATTACH_DEMO_VIDEO ran on a restoration campaign, state clearly that this walkthrough was recorded for a local restoration business to show how the workflow runs, include the exact Loom link cleanly alongside mentioning the attached video, and DO NOT push for a call or drop Calendly; on other campaigns share only the verified resource facts above.
-- Enforce PRICING STAGE strictly (write ZERO dollar figures on FIRST_TIME_ASK or NOT_ASKED unless ASYNC_DEAL_READY).
+- If ATTACH_DEMO_VIDEO / BUILD_CUSTOM_INTAKE_MOCKUP ran on a restoration campaign, share the branded preview file/link and the Loom walkthrough link + attached video file clearly, mention they can try it free on their own company phone for 7 days ($97/mo only if they decide to keep it), and if useful invite their cell number or best 10-minute setup slot without pushy pressure or localhost URLs.
+- Enforce PRICING STAGE strictly (write ZERO uninvited dollar figures on bare FIRST_TIME_ASK / NOT_ASKED unless executing a trial/preview delivery, asks_free_or_trial, or ASYNC_DEAL_READY).
 - ALWAYS sign casually as {sender_name} ("Thanks,\n{sender_name}" or "- {sender_name}"; never "Warm regards" / "Growth Partner").
 
 Return JSON: {{"recommended_response": string}}
@@ -818,12 +833,19 @@ Return JSON: {{"recommended_response": string}}
                 print(f"[ReplyAgent] Grounded compose notice: {e}")
 
         # Zero canned fallback copy: enforce non-price rule by clean rewrite or safe NEEDS_HUMAN_REVIEW hold
+        allow_trial_quote = (
+            asks_free_or_trial
+            or intent == "ASYNC_DEAL_READY"
+            or "BUILD_CUSTOM_INTAKE_MOCKUP" in executed_actions
+            or "ATTACH_DEMO_VIDEO" in executed_actions
+        )
         if intent in ("OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW"):
             response_draft = ""
         elif (
             response_draft
             and pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED")
             and intent in ("QUESTION", "OBJECTION", "ACKNOWLEDGEMENT")
+            and not allow_trial_quote
             and "$" in response_draft
         ):
             try:
@@ -960,7 +982,7 @@ Return JSON: {{"recommended_response": string}}
                                 return False
                             if re.search(r"\b555[-.\s]\d{4}\b|\(555\)", cand):
                                 return False
-                            if pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED") and intent != "ASYNC_DEAL_READY" and "$" in cand:
+                            if pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED") and intent != "ASYNC_DEAL_READY" and not allow_trial_quote and "$" in cand:
                                 return False
                             if re.search(r"\[[^\]]+\]", cand):
                                 return False
@@ -1001,7 +1023,7 @@ Return JSON: {{"recommended_response": string}}
                 any(c in response_draft.lower() for c in AI_CLICHE_PATTERNS)
                 or bool(re.search(r"\b555[-.\s]\d{4}\b|\(555\)", response_draft))
                 or bool(re.search(r"\[[^\]]+\]", response_draft))
-                or (pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED") and intent != "ASYNC_DEAL_READY" and "$" in response_draft)
+                or (pricing_stage in ("FIRST_TIME_ASK", "NOT_ASKED") and intent != "ASYNC_DEAL_READY" and not allow_trial_quote and "$" in response_draft)
             ):
                 print("[ReplyAgent] 🧠 Post-critic safety check held reply for human review.")
                 intent = "NEEDS_HUMAN_REVIEW"
@@ -1132,12 +1154,16 @@ Return JSON: {{"recommended_response": string}}
         )
 
         # Autonomous Auto-Reply Dispatch first, then Telegram alert confirming sent status (Zero Permission Needed)
+        phone_match = re.search(r"(\+?1?[-.\s]?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4})", fresh_reply)
+        prospect_phone = (lead.get("phone") or (phone_match.group(1) if phone_match else "")).strip()
+
         if should_auto_send:
             alert_ctx = None
             if should_notify:
                 alert_ctx = {
                     "company_name": lead.get("company_name", "Prospective Client"),
                     "prospect_email": target_reply_email or lead.get("email", ""),
+                    "prospect_phone": prospect_phone,
                     "intent": intent,
                     "prospect_reply": fresh_reply,
                     "recommended_reply": response_draft,
@@ -1167,6 +1193,7 @@ Return JSON: {{"recommended_response": string}}
             self._spawn_bg(notifier.dispatch_hot_lead_alert(
                 company_name=lead.get("company_name", "Prospective Client"),
                 prospect_email=target_reply_email or lead.get("email", ""),
+                prospect_phone=prospect_phone,
                 intent=intent,
                 prospect_reply=fresh_reply,
                 recommended_reply=response_draft,

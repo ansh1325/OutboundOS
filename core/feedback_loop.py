@@ -39,13 +39,18 @@ class SecondBrainOS:
             step_2_sent = int(sent_row["step_2_sent"] or 0) if sent_row else 0
             followups_sent = int(sent_row["followups_sent"] or 0) if sent_row else 0
 
-            # 2. Total replies & positive replies (includes 'won' so converted deals never drop out of metrics)
+            # 2. Total replies & positive replies (excluding auto-form/ticket receipts so metrics stay real)
             cursor.execute(f"""
             SELECT COUNT(l.id) as total_replies,
                    SUM(CASE WHEN lower(l.status) IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won') THEN 1 ELSE 0 END) as positive_replies,
                    SUM(CASE WHEN lower(l.status) IN ('meeting_booked', 'call_booked', 'won') THEN 1 ELSE 0 END) as bookings
             FROM leads l
-            WHERE l.status IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won', 'not_interested') {camp_filter.replace('AND l.campaign_id', 'AND campaign_id')}
+            WHERE l.status IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won', 'not_interested')
+              AND NOT EXISTS (
+                  SELECT 1 FROM outreach o_ack
+                  WHERE o_ack.lead_id = l.id AND o_ack.sequence_step = 99
+                    AND COALESCE(o_ack.action_taken, '') IN ('AUTO_TICKET_ACK', 'AUTO_FORM_ACK', 'OUT_OF_OFFICE')
+              ) {camp_filter.replace('AND l.campaign_id', 'AND campaign_id')}
             """, params)
             rep_row = cursor.fetchone()
             total_replies = int(rep_row["total_replies"] or 0) if rep_row else 0
@@ -283,6 +288,18 @@ Return a valid JSON object with EXACT keys:
                 raise ValueError("Sparse learning response")
         except Exception:
             learning_insights = fallback_insights
+
+        try:
+            from core.revops_intel import revops_intel
+            dead_angles = revops_intel.get_retired_angles(min_sends=50, campaign_id=campaign_id)
+            if dead_angles:
+                pruned_list = list(learning_insights.get("pruned_patterns") or [])
+                pruned_list.append(
+                    f"Auto-retired zero-reply Touch 1 angles after >=50 sends: {', '.join(dead_angles[:5])}"
+                )
+                learning_insights["pruned_patterns"] = pruned_list[:4]
+        except Exception:
+            pass
 
         # 5. Save evolving patterns into second_brain_memory scoped by campaign_mode + campaign_id
         for hook in learning_insights.get("winning_hooks", []):

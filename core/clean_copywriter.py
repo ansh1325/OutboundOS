@@ -40,6 +40,50 @@ JARGON_PHRASES = (
     "the bottleneck for photo",
 )
 
+FAKE_TEMPLATE_OPENER_RE = re.compile(
+    r"\b(?:saw|noticed)\s+.{2,45}?\s+(?:handles|offers|provides)\s+.{2,65}?\s+in\s+[A-Z][a-z]+",
+    re.IGNORECASE,
+)
+
+
+def _extract_concrete_site_fact(
+    site_signal: Optional[str],
+    company_name: str,
+    city: str,
+    first_name: str = "",
+    is_water: bool = True,
+) -> str:
+    """Builds a specific, grounded site observation without mail-merge templates like 'Saw X handles Y in City'."""
+    raw = (site_signal or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    if any(b in low for b in ("since 18", "since 19", "riverside st", "maple st", "storm that flooded")):
+        return ""
+    cleaned = re.sub(r"^(?:the\s+company|we)\s+(?:provide|provides|offer|offers|operates?)\s+", "", raw, flags=re.IGNORECASE).strip().rstrip(".")
+    if is_water:
+        if any(h in low for h in ("mon-fri", "monday", "8am", "8:00", "weekday")):
+            return "Saw your site lists weekday daytime hours, so night leak callers only have a web form or voicemail to wait on."
+        if "24/7" in low or "after hours" in low or "after-hours" in low or "emergency" in low:
+            spec = ""
+            for term in ("mold remediation", "crawl space", "fire damage", "sewage", "flood", "water damage"):
+                if term in low:
+                    spec = term
+                    break
+            if spec and city:
+                return f"Checking your {spec} dispatch setup in {city} - looks like callers hitting a busy 24/7 line still don't get an instant photo & address prompt."
+            return "Saw you run 24/7 emergency dispatch, though callers hitting a busy line still have no quick photo & address text path."
+        if any(k in low for k in ("family", "president", "founder", "years of")):
+            return "Looks like an owner-run operation without layers of corporate call centers between the homeowner and dispatch."
+        if 10 <= len(cleaned) <= 90 and not FAKE_TEMPLATE_OPENER_RE.search(raw):
+            spec_short = re.sub(rf"\b{re.escape(company_name)}\b", "", cleaned, flags=re.IGNORECASE).strip(" ,.-")
+            spec_short = re.sub(r"^(?:a\s+wide\s+range\s+of\s+|residential\s+and\s+commercial\s+)", "", spec_short, flags=re.IGNORECASE).strip()
+            if 6 <= len(spec_short) <= 55:
+                return f"Looking closely at your {spec_short.lower()} page, callers on hold after hours currently lack a 1-tap photo & address intake option."
+    elif 10 <= len(cleaned) <= 95 and not FAKE_TEMPLATE_OPENER_RE.search(raw):
+        return f"Saw the note on your site around {cleaned.lower()}."
+    return ""
+
 BAD_NAME_TOKENS = {
     "owner", "team", "admin", "contact", "founder", "none", "unknown", "document",
     "operated", "yemailform", "ship", "and", "service", "services", "manager",
@@ -512,11 +556,13 @@ Return a valid JSON object with keys:
     raw_subj = str(result.get("subject") or f"quick question {company_name}")
     subject = sanitize_subject(raw_subj, company_name)
 
-    # 2. Clean Direct Commercial Outcome Fallbacks (zero developer-speak, zero lies, clear service offer)
+    # 2. Clean Direct Commercial Outcome Fallbacks (tangible proof-first offer, zero mail-merge template lines)
+    concrete_open = _extract_concrete_site_fact(detected_pain, company_name, "", first_name=first_name, is_water=True)
+    open_prefix = f"{concrete_open} " if concrete_open else ""
     touch1_body = (
         f"{salutation}\n\n"
-        f"We help {ind_key} teams turn unanswered emergency calls into booked jobs—whenever a call hits voicemail or waits on hold, the caller immediately gets a text for their address and a damage photo sent straight to your dispatch phone.\n\n"
-        f"Open to seeing how this would work for {company_name}, or is every call answered live?"
+        f"{open_prefix}Built a working 1-tap after-hours photo & address intake page tailored for {company_name} (goes straight to the on-call phone behind your current number).\n\n"
+        f"Want me to send the live preview link so you can try it on your own phone?"
     )
 
     fallbacks = {
@@ -606,11 +652,10 @@ async def generate_dynamic_touch1(
 
     if is_water:
         named_hypotheses = [
-            ("call_backup_builder", f"crisp 1-line mechanism + low-friction binary question to {prompt_company} in {city}: mention briefly that you built a lightweight backup on an owner's existing line so missed after-hours calls automatically text the caller back for their street address and a damage photo before they call another company, and ask if it's worth showing a 1-minute clip"),
-            ("missed_job_recovery", f"peer observation + outcome note to {prompt_company} in {city}: note that late-night water callers rarely leave voicemails when a crew is busy, explain in 1 short sentence how an instant missed-call SMS captures their address & photo directly to the on-call phone, and ask how after-hours rings are handled today"),
-            ("field_photo_intake", f"short field-intake note to {prompt_company}: explain simply that instead of callers waiting on hold while techs are on site, a quiet backup behind their existing number texts homeowners to snap 1 photo + send their address right to dispatch, then ask if they'd like to see a quick example"),
-            ("concurrent_emergency", f"brief overflow-call note to {prompt_company} in {city}: share 1 clear sentence on catching simultaneous emergency calls with an automatic 15-second address + photo text so zero jobs slip to voicemail, and ask whether overflow calls go to voicemail or a live dispatcher right now"),
-            ("done_for_you_overflow", f"straightforward 2-sentence note to {prompt_company}: state clearly what you built (missed calls on their main number trigger an instant homeowner address + photo SMS to their cell, no apps for crew), and ask calmly if they want a quick look at how it works on a local restoration shop"),
+            ("live_preview_page", f"tangible proof-first note to {prompt_company} in {city}: reference the exact concrete site detail if available (NEVER write 'Saw X handles Y in City'), state clearly you built a working 1-tap after-hours photo & address intake page for {prompt_company} (runs behind their existing number, straight to dispatch phone), and ask simply if they want the live preview link to try on their own phone"),
+            ("preview_phone_test", f"specific site-gap note to {prompt_company} in {city}: point out one real site/after-hours detail if known, mention you already staged a live branded photo & address intake preview for {prompt_company} that fires straight to an on-call cell, and ask if you can send over the live test link"),
+            ("after_hours_intake_build", f"direct proof offer to {prompt_company}: explain in 1 short plain sentence that when urgent calls hit voicemail you built a working 1-tap photo & address page for {prompt_company} that sends jobs right to dispatch with zero crew apps, and ask if they want to test the live preview link on their phone"),
+            ("missed_call_live_page", f"low-friction preview invite to {prompt_company} in {city}: reference their dispatch coverage cleanly without mail-merge cliches, explain you built a working 1-tap missed-call photo & address page for {prompt_company}, and ask whether sending the live preview link is helpful"),
         ]
     elif is_job:
         named_hypotheses = [
@@ -623,23 +668,27 @@ async def generate_dynamic_touch1(
             ("pain_question", f"concise peer observation to {prompt_company} in {city} regarding {offer or profile['offer']}: highlight the concrete outcome without buzzwords or hype, and ask how their team currently handles that workflow"),
         ]
 
-    # Multi-Armed Bandit Exploitation (75%) / Exploration (25%) when a winning angle emerges on restoration
+    # Retire dead angles (>=50 sends with 0 human positive replies) and prioritize proven winners
     winner_tag = None
-    if is_water:
-        try:
-            from core.revops_intel import revops_intel
-            winner_tag = revops_intel.get_winning_angle(min_replies=3)
-        except Exception:
-            winner_tag = None
+    retired_tags = set()
+    try:
+        from core.revops_intel import revops_intel
+        retired_tags = set(revops_intel.get_retired_angles(min_sends=50))
+        if is_water:
+            winner_tag = revops_intel.get_winning_angle(min_replies=2)
+    except Exception:
+        winner_tag = None
+
+    active_hypotheses = [h for h in named_hypotheses if h[0] not in retired_tags] or named_hypotheses
 
     selected = None
-    if winner_tag and (lead_idx % 4 != 0):
-        for tag, desc in named_hypotheses:
+    if winner_tag and winner_tag not in retired_tags and (lead_idx % 4 != 0):
+        for tag, desc in active_hypotheses:
             if tag == winner_tag:
                 selected = (tag, desc)
                 break
     if not selected:
-        selected = named_hypotheses[lead_idx % len(named_hypotheses)]
+        selected = active_hypotheses[lead_idx % len(active_hypotheses)]
     angle_tag, focus_angle = selected
 
     city_clean = (city or "").split(",")[0].strip()
@@ -680,8 +729,11 @@ async def generate_dynamic_touch1(
     kb_hint = f"\nOUTBOUND PLAYBOOK NOTES:\n{kb_principles[:420]}\n" if kb_principles else ""
 
     if is_water:
-        clarity_rule = "1. CLARITY + ONE EASY QUESTION: Mention their trade/location briefly, explain in ONE concrete plain-English sentence what the missed-call photo + address SMS backup actually does behind their existing line (no crew apps, no call push), and close with ONE simple low-friction binary question."
-        identity_rule = f'2. NEVER repeat an adjective like "curious" twice, NEVER misspell the city name ({city_clean or ""}), and NEVER say "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", or "within 60 seconds".'
+        clarity_rule = (
+            "1. CONCRETE FIRST LINE + LIVE PROOF ASSET: If Real Site Detail mentions hours, 24/7 dispatch, owner/family setup, or an intake gap, reference that concrete fact in line 1 "
+            "(NEVER write 'Saw {Company} handles {service} in {City}' or 'Noticed {Company} offers ...'). Offer the working 1-tap after-hours photo & address intake page built for them and ask if they want the live preview link to try on their phone."
+        )
+        identity_rule = f'2. NEVER write "Saw {prompt_company} handles", "Noticed {prompt_company} offers", repeat "curious" twice, misspell the city ({city_clean or ""}), or say "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", or "within 60 seconds".'
     elif is_job:
         clarity_rule = f"1. AUTHENTIC CANDIDATE VOICE: Write first-person as {sender_name} reaching out directly to {prompt_company}. Tie naturally to their product/work, summarize {safe_offer} concisely with zero salesy fluff, and ask ONE simple low-friction question (e.g. open to seeing my work or a brief chat)."
         identity_rule = f'2. NEVER write agency sales talk ("money-back guarantee", "missed-call SMS", "homeowner", "damage photo", "dispatch"), NEVER misspell {city_clean or "their city"}, and keep it humble, sharp, and genuine.'
@@ -756,7 +808,7 @@ HIGH-REPLY RULES (CRITICAL):
             mode_bad = any(t in b_low for t in ("software builder", "i am a developer", "i'm a developer"))
         else:
             mode_bad = any(t in b_low for t in ("homeowner", "damage photo", "water damage", "restoration crew", "dispatch phone"))
-        has_bad = body.count("?") > 1 or has_dup_curious or mode_bad or any(tok in b_low for tok in common_bad_tokens)
+        has_bad = body.count("?") > 1 or has_dup_curious or mode_bad or any(tok in b_low for tok in common_bad_tokens) or bool(FAKE_TEMPLATE_OPENER_RE.search(body))
         has_fake_event = bool(FAKE_EVENT_REGEX.search(body))
         has_jargon = any(j in b_low for j in JARGON_PHRASES)
         if subj and body and len(body.split()) >= 16 and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
@@ -764,15 +816,8 @@ HIGH-REPLY RULES (CRITICAL):
     except Exception:
         pass
 
-    sig_clean = re.sub(r"^(?:we\s+)?(?:provide|provides|offer|offers|specialize\s+in|specializes\s+in)\s+", "", (pitch_angle or "").strip().rstrip("."), flags=re.IGNORECASE).strip()
-    sig_ok = bool(sig_clean and len(sig_clean) <= 95 and has_real_brand and not any(b in sig_clean.lower() for b in ("since 18", "since 19", "flood", "riverside")))
-    city_phrase = f" in {city_clean}" if city_clean else ""
-    sig_hook = (
-        f"{{Saw {prompt_company} handles {sig_clean.lower()}{city_phrase}|Noticed {prompt_company} offers {sig_clean.lower()}{city_phrase}}}. "
-        if sig_ok and is_water
-        else (f"Saw what {prompt_company} is building around {sig_clean.lower()}. " if sig_ok else "")
-    )
-    calls_at = f"at {prompt_company} " if has_real_brand else ""
+    concrete_fact = _extract_concrete_site_fact(pitch_angle, clean_company, city_clean, first_name=safe_first, is_water=is_water)
+    sig_hook = f"{concrete_fact} " if concrete_fact else ""
     if is_job:
         offer_bit = safe_offer[:130] if safe_offer else "shipping production Python, web automation, and AI agent systems end-to-end"
         fallbacks = [
@@ -794,18 +839,19 @@ HIGH-REPLY RULES (CRITICAL):
             ),
         ]
     else:
+        co_label = prompt_company if has_real_brand else f"your {city_clean or 'local'} crew"
         fallbacks = [
             (
-                f"{co_short} after hours",
-                f"{greeting}\n\n{sig_hook}Built a simple backup that sits behind an existing line - when an urgent call hits voicemail after hours, the homeowner immediately gets a text for their address and a damage photo sent right to the on-call phone.\n\nWorth sending a 1-minute clip showing how it runs?\n\n- {sender_name}"
+                f"{co_short} preview",
+                f"{greeting}\n\n{sig_hook}Built a working 1-tap after-hours photo & address intake page for {co_label} so missed calls capture job details straight to dispatch.\n\nWant me to send the live preview link so you can try it on your own phone?\n\n- {sender_name}"
             ),
             (
                 f"quick q - {co_short}",
-                f"{greeting}\n\n{sig_hook}When calls roll to voicemail {calls_at}while crews are out on a job, we turn that missed ring into an automatic text asking the homeowner for their street address and damage photo before they dial another company.\n\nHow does {prompt_company} catch overflow calls right now?\n\nThanks,\n{sender_name}"
+                f"{greeting}\n\n{sig_hook}Put together a live 1-tap after-hours photo & address intake page for {co_label} that works right behind your current phone number.\n\nOpen to trying the live preview link on your phone?\n\nThanks,\n{sender_name}"
             ),
             (
                 f"{city_short} dispatch",
-                f"{greeting}\n\n{sig_hook}Set up a lightweight missed-call SMS flow for restoration crews - no apps for techs, just instant homeowner address and photo capture straight off your current number.\n\nOpen to seeing a short workflow clip for a local shop?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}Staged a working 1-tap damage photo and address intake preview for {co_label} - nothing for field crews to install.\n\nWant the live link to test it directly on your cell?\n\n- {sender_name}"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

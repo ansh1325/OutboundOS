@@ -792,6 +792,7 @@ class RemoteNotifier:
         dedup_key: str = "",
         auto_replied: Optional[bool] = None,
         auto_reply_error: str = "",
+        prospect_phone: str = "",
     ) -> Dict[str, bool]:
         """
         Master Alert Dispatcher:
@@ -912,6 +913,9 @@ class RemoteNotifier:
             f"👤 <b>Prospect:</b> {safe_email}",
             f"🌐 <b>Website:</b> {safe_website}",
         ]
+        if (prospect_phone or "").strip():
+            safe_phone = _html.escape(str(prospect_phone).strip())
+            tg_parts.append(f"📱 <b>Call/SMS Follow-Up:</b> <code>{safe_phone}</code>")
         if safe_source:
             tg_parts.append(f"🧭 <b>Source:</b> {safe_source}")
         if safe_actions:
