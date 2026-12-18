@@ -1881,6 +1881,145 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertGreaterEqual(mock_bs.call_count, 1)
         self.assertEqual(res["added"], 1)
 
+    def test_telegram_dot_controls_approvals_memory_and_bottrap_filter(self):
+        """Verify two-way Telegram Dot auth, inline approvals, background goals, memory, API routes, and spam SERP rejection."""
+        from fastapi.testclient import TestClient
+        from app import app
+        from database import (
+            add_email_account,
+            get_dot_memories,
+            get_kill_switch_status,
+            get_recent_agent_goals,
+            save_campaign,
+        )
+        from scrapers.lead_discovery import is_poisoned_serp_batch
+        from core.telegram_dot import telegram_dot
+
+        # 1) SERP poison guard catches Indian e-commerce/gov spam and single-domain bot traps
+        self.assertTrue(is_poisoned_serp_batch([
+            {"href": "https://www.meesho.com/"},
+            {"href": "https://supplier.meesho.com/panel"},
+            {"href": "https://pmsuryaghar.gov.in/"},
+        ]))
+        self.assertTrue(is_poisoned_serp_batch([
+            {"href": "https://www.youtube.com/"},
+            {"href": "https://music.youtube.com/"},
+            {"href": "https://studio.youtube.com/"},
+            {"href": "https://kids.youtube.com/"},
+        ]))
+        self.assertFalse(is_poisoned_serp_batch([
+            {"href": "https://miami-restoration.com/"},
+            {"href": "https://restorationdoctorfl.com/"},
+            {"href": "https://vice-restoration.com/"},
+            {"href": "https://caldercorestoration.com/"},
+        ]))
+
+        # Seed active campaign + account + Dot auth chat
+        cid = save_campaign("Water Damage", "24/7 Missed Call Capture", "Water damage restoration", "United States", "{}")
+        add_email_account("dot1@gmail.com", "dot1@gmail.com", "pw", "smtp.gmail.com", 587, "Ansh", is_warmup=0, daily_limit=30)
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = '2026-01-01 00:00:00'")
+        conn.commit()
+        conn.close()
+        account_pool.invalidate_cache()
+
+        sent_msgs = []
+        async def _fake_tg_send(chat_id, text, reply_markup=None):
+            sent_msgs.append({"chat_id": str(chat_id), "text": text, "reply_markup": reply_markup})
+            return True
+
+        async def _fake_replenish(campaign_id=cid, target_count=15):
+            return {"added": 6, "metros_searched": ["Miami, FL"], "total_reservoir": 6}
+
+        async def _fake_strategy(offer="", icp="", location=""):
+            return {"target_category": "Plumbing Outreach", "search_queries": ["emergency plumber Austin TX"]}
+
+        async def _run_dot_flow():
+            # Unauthorized user must be ignored completely
+            await telegram_dot.process_update({
+                "update_id": 100,
+                "message": {"chat": {"id": "999999"}, "from": {"id": "999999"}, "text": "/status"},
+            })
+            self.assertEqual(len(sent_msgs), 0)
+
+            # Authorized /status and /accounts respond with live metrics
+            await telegram_dot.process_update({
+                "update_id": 101,
+                "message": {"chat": {"id": "-5349702038"}, "from": {"id": "1782280471"}, "text": "/status"},
+            })
+            self.assertIn("Personal Dot Status", sent_msgs[-1]["text"])
+            self.assertIn("30", sent_msgs[-1]["text"])
+
+            await telegram_dot.process_update({
+                "update_id": 102,
+                "message": {"chat": {"id": "-5349702038"}, "from": {"id": "1782280471"}, "text": "/accounts"},
+            })
+            self.assertIn("dot1@gmail.com", sent_msgs[-1]["text"])
+
+            # /remember persists rule in dot_memory
+            await telegram_dot.process_update({
+                "update_id": 103,
+                "message": {"chat": {"id": "-5349702038"}, "from": {"id": "1782280471"}, "text": "/remember Never pitch roofers"},
+            })
+            self.assertTrue(any("Never pitch roofers" in m["value"] for m in get_dot_memories()))
+
+            # /pause stages an inline approval instead of blindly flipping kill switch
+            self.assertFalse(get_kill_switch_status())
+            await telegram_dot.process_update({
+                "update_id": 104,
+                "message": {"chat": {"id": "-5349702038"}, "from": {"id": "1782280471"}, "text": "/pause"},
+            })
+            self.assertFalse(get_kill_switch_status())
+            cb_data = sent_msgs[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            self.assertTrue(cb_data.startswith("approve:"))
+
+            # Pressing inline ✅ Approve flips kill switch
+            await telegram_dot.process_update({
+                "update_id": 105,
+                "callback_query": {"id": "cb1", "from": {"id": "1782280471"}, "data": cb_data, "message": {"chat": {"id": "-5349702038"}}},
+            })
+            self.assertTrue(get_kill_switch_status())
+
+            # Natural language "find 15 leads in Miami" spawns background goal & notifies on completion
+            await telegram_dot.process_update({
+                "update_id": 106,
+                "message": {"chat": {"id": "-5349702038"}, "from": {"id": "1782280471"}, "text": "find 15 leads in Miami"},
+            })
+            if telegram_dot._background_tasks:
+                await asyncio.gather(*list(telegram_dot._background_tasks))
+            goals = get_recent_agent_goals(limit=5)
+            self.assertEqual(goals[0]["status"], "completed")
+            self.assertIn("Added 6 new verified leads", goals[0]["result_summary"])
+
+            # /new_campaign plans strategy & awaits approval button
+            await telegram_dot.process_update({
+                "update_id": 107,
+                "message": {"chat": {"id": "-5349702038"}, "from": {"id": "1782280471"}, "text": "/new_campaign Emergency Plumbers | Austin, TX | 24/7 SMS"},
+            })
+            camp_cb = sent_msgs[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+            await telegram_dot.process_update({
+                "update_id": 108,
+                "callback_query": {"id": "cb2", "from": {"id": "1782280471"}, "data": camp_cb, "message": {"chat": {"id": "-5349702038"}}},
+            })
+            if telegram_dot._background_tasks:
+                await asyncio.gather(*list(telegram_dot._background_tasks))
+            self.assertTrue(any("Campaign #" in m["text"] and "created" in m["text"] for m in sent_msgs))
+
+        with patch.object(settings, "TELEGRAM_BOT_TOKEN", "dummy_tok"), \
+             patch.object(settings, "TELEGRAM_CHAT_ID", "-5349702038"), \
+             patch.object(telegram_dot, "send_message", side_effect=_fake_tg_send), \
+             patch.object(telegram_dot, "answer_callback", return_value=None), \
+             patch("core.lead_replenisher.lead_replenisher.replenish_leads", side_effect=_fake_replenish), \
+             patch("core.planner.generate_gtm_strategy", side_effect=_fake_strategy):
+            asyncio.run(_run_dot_flow())
+
+        client = TestClient(app)
+        r_dot = client.get("/api/dot/status")
+        self.assertEqual(r_dot.status_code, 200)
+        self.assertGreaterEqual(len(r_dot.json().get("recent_goals", [])), 2)
+        self.assertEqual(client.get("/api/dot/goals").status_code, 200)
+        self.assertEqual(client.get("/api/dot/memory").status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

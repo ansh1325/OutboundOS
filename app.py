@@ -166,6 +166,32 @@ async def get_scheduler_status():
     """Returns live status of the 24-hour autonomous background scheduler."""
     return auto_scheduler.get_status()
 
+@app.get("/api/dot/status")
+async def get_telegram_dot_status():
+    """Returns Personal Telegram Dot controller state, recent goals, and persistent memory."""
+    from core.telegram_dot import telegram_dot
+    from database import get_recent_agent_goals, get_dot_memories
+    return {
+        "telegram_configured": bool(telegram_dot.token),
+        "polling_active": bool(telegram_dot._running),
+        "bot_username": telegram_dot._bot_username,
+        "authorized_chat_count": len(telegram_dot.allowed_chat_ids()),
+        "recent_goals": get_recent_agent_goals(limit=8),
+        "memories": get_dot_memories(limit=12),
+    }
+
+@app.get("/api/dot/goals")
+async def get_telegram_dot_goals():
+    """Returns queued and completed autonomous Dot goals."""
+    from database import get_recent_agent_goals
+    return {"goals": get_recent_agent_goals(limit=25)}
+
+@app.get("/api/dot/memory")
+async def get_telegram_dot_memory():
+    """Returns persistent standing rules stored in Dot memory."""
+    from database import get_dot_memories
+    return {"memories": get_dot_memories(limit=50)}
+
 @app.post("/api/scheduler/trigger")
 async def trigger_scheduler_cycle():
     """Manually triggers the outreach cycle immediately in background."""

@@ -15,6 +15,9 @@ POISON_SERP_HOSTS = (
     "dictionary.cambridge.org", "cambridge.org", "thefreedictionary.com",
     "usgs.gov", "wmo.int", "nist.gov", "epa.gov", "cdc.gov",
     "nasa.gov", "noaa.gov", "nih.gov",
+    "meesho.com", "meesho.io", "pmsuryaghar.gov.in", "protean-tinpan.com",
+    "whatsapp.com", "kick.com", "flipkart.com", "indiamart.com",
+    "justdial.com", "sulekha.com", "gov.in", "nic.in",
 )
 
 NON_BUSINESS_HOSTS = {
@@ -24,7 +27,7 @@ NON_BUSINESS_HOSTS = {
 
 
 def is_poisoned_url(href: str) -> bool:
-    """Return True if href points to an encyclopedia, dictionary, or generic gov/edu reference domain."""
+    """Return True if href points to an encyclopedia, dictionary, off-topic bot-trap, or generic gov/edu reference domain."""
     try:
         host = urlparse(href or "").netloc.lower().removeprefix("www.")
     except Exception:
@@ -33,12 +36,27 @@ def is_poisoned_url(href: str) -> bool:
 
 
 def is_poisoned_serp_batch(rows: List[Dict[str, Any]]) -> bool:
-    """Detect degraded single-word SERP batches dominated by Wikipedia/dictionary URLs."""
+    """Detect degraded SERP batches dominated by Wikipedia, dictionary URLs, or single-domain bot-trap spam."""
     sample = [r for r in (rows or [])[:8] if (r.get("href") or "").strip()]
     if not sample:
         return False
     poison_cnt = sum(1 for r in sample if is_poisoned_url(r.get("href") or ""))
-    return poison_cnt >= max(1, (len(sample) + 1) // 2)
+    if poison_cnt >= max(1, (len(sample) + 1) // 2):
+        return True
+    # Reject bot-trapped / hijacked SERPs where >=3 results collapse onto one unrelated root domain (e.g. youtube.com, stackoverflow.com)
+    root_counts: Dict[str, int] = {}
+    for r in sample:
+        try:
+            host = urlparse(r.get("href") or "").netloc.lower().removeprefix("www.")
+            parts = [p for p in host.split(".") if p]
+            root = ".".join(parts[-2:]) if len(parts) >= 2 else host
+            if root:
+                root_counts[root] = root_counts.get(root, 0) + 1
+                if root_counts[root] >= 3 and len(sample) >= 4:
+                    return True
+        except Exception:
+            continue
+    return False
 
 
 def sanitize_website_url(href: str) -> str:
@@ -91,12 +109,16 @@ def ddg_search_clean(
     backends: Tuple[str, ...] = ("yahoo", "bing"),
     max_results: int = 15,
     timeout: int = 5,
+    region: str = "us-en",
 ) -> List[Dict[str, Any]]:
-    """Run DDGS text search across backends, automatically discarding degraded Wikipedia batches."""
+    """Run DDGS text search across backends, automatically discarding degraded Wikipedia and bot-trap batches."""
     for backend_name in backends:
         try:
             with DDGS(timeout=timeout) as ddg:
-                raw = list(ddg.text(query, backend=backend_name, max_results=max_results))
+                try:
+                    raw = list(ddg.text(query, region=region, backend=backend_name, max_results=max_results))
+                except TypeError:
+                    raw = list(ddg.text(query, backend=backend_name, max_results=max_results))
                 if not raw or is_poisoned_serp_batch(raw):
                     continue
                 clean = filter_clean_serp_rows(raw)

@@ -8,7 +8,9 @@ EXCLUDED_HOSTS = {
     "yelp.com", "angi.com", "bbb.org", "thumbtack.com", "homeadvisor.com",
     "yellowpages.com", "facebook.com", "instagram.com", "linkedin.com",
     "reddit.com", "porch.com", "nextdoor.com", "mapquest.com", "google.com",
-    "bing.com", "youtube.com",
+    "bing.com", "youtube.com", "meesho.com", "meesho.io", "whatsapp.com",
+    "kick.com", "flipkart.com", "indiamart.com", "justdial.com", "sulekha.com",
+    "protean-tinpan.com", "pmsuryaghar.gov.in", "stackoverflow.com",
 }
 
 
@@ -77,7 +79,7 @@ async def hunt_buying_signal_leads(
                 continue
             parsed = urlparse(href)
             host = (parsed.netloc or "").lower().removeprefix("www.")
-            if not host or any(ex in host for ex in EXCLUDED_HOSTS):
+            if not host or any(ex in host for ex in EXCLUDED_HOSTS) or host.endswith((".gov.in", ".nic.in")):
                 continue
             if host in seen_hosts:
                 continue

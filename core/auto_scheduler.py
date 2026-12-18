@@ -1,4 +1,6 @@
 import asyncio
+import os
+import sys
 from datetime import datetime, date, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from zoneinfo import ZoneInfo
@@ -23,13 +25,14 @@ class AutoScheduler:
         self._task: Optional[asyncio.Task] = None
         self._imap_task: Optional[asyncio.Task] = None
         self._replenish_task: Optional[asyncio.Task] = None
+        self._telegram_task: Optional[asyncio.Task] = None
         self._cycle_lock: asyncio.Lock = asyncio.Lock()
         self._is_active: bool = False
         self._check_interval_seconds: int = 900  # Retry every 15 mins while waiting for US hours
         self._held_retry_until: Optional[datetime] = None
 
     def start(self):
-        """Starts the autonomous background scheduling and continuous inbox polling loops."""
+        """Starts the autonomous background scheduling, inbox polling, and Telegram Dot loops."""
         try:
             from core.power_manager import enable_always_on
             enable_always_on()
@@ -40,20 +43,34 @@ class AutoScheduler:
             self._task = asyncio.create_task(self._scheduler_loop())
         if not self._imap_task or self._imap_task.done():
             self._imap_task = asyncio.create_task(self._imap_loop())
+        try:
+            from core.telegram_dot import telegram_dot
+            if telegram_dot.token and "unittest" not in sys.modules and not os.getenv("PYTEST_CURRENT_TEST"):
+                if not self._telegram_task or self._telegram_task.done():
+                    self._telegram_task = asyncio.create_task(telegram_dot.run_polling_loop())
+        except Exception as exc:
+            print(f"[AutoScheduler] TelegramDot start notice: {exc}")
         print("[AutoScheduler] 24-Hour autonomous outreach daemon started.")
 
     def stop(self):
-        """Stops the scheduler and inbox polling loops."""
+        """Stops the scheduler, inbox polling, and Telegram Dot loops."""
         self._is_active = False
         try:
             from core.power_manager import disable_always_on
             disable_always_on()
         except Exception:
             pass
+        try:
+            from core.telegram_dot import telegram_dot
+            telegram_dot.stop()
+        except Exception:
+            pass
         if self._task:
             self._task.cancel()
         if self._imap_task:
             self._imap_task.cancel()
+        if self._telegram_task:
+            self._telegram_task.cancel()
         print("[AutoScheduler] Daemon paused.")
 
     def request_early_cycle(self, reason: str = "account_pool_updated"):

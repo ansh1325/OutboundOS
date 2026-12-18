@@ -345,6 +345,45 @@ def init_db():
     if "dedup_key" not in notif_cols:
         cursor.execute("ALTER TABLE system_notifications ADD COLUMN dedup_key TEXT")
 
+    # Persistent Autonomous Dot Goals, Long-Term Memory & Interactive Approvals
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS agent_goals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id TEXT NOT NULL,
+        goal_text TEXT NOT NULL,
+        goal_type TEXT NOT NULL DEFAULT 'general',
+        params_json TEXT DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending',
+        result_summary TEXT DEFAULT '',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        completed_at TIMESTAMP
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_agent_goals_status ON agent_goals(status)")
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS dot_memory (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        source TEXT DEFAULT 'telegram',
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS dot_approvals (
+        approval_id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL,
+        action_type TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        resolved_at TIMESTAMP
+    );
+    """)
+
     conn.commit()
     conn.close()
 
@@ -811,3 +850,153 @@ def get_kill_switch_status() -> bool:
 def set_kill_switch(is_active: bool):
     """Sets the Emergency Kill Switch state."""
     set_system_state("emergency_kill_switch", "1" if is_active else "0")
+
+
+def create_agent_goal(
+    chat_id: str,
+    goal_text: str,
+    goal_type: str = "general",
+    params: Optional[Dict[str, Any]] = None,
+    status: str = "pending",
+) -> int:
+    """Persists a new background Dot goal submitted via Telegram or API."""
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO agent_goals (chat_id, goal_text, goal_type, params_json, status)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (str(chat_id), goal_text.strip(), goal_type, json.dumps(params or {}), status),
+        )
+        conn.commit()
+        return int(cursor.lastrowid)
+    finally:
+        conn.close()
+
+
+def update_agent_goal(goal_id: int, status: str, result_summary: str = "") -> None:
+    """Updates an autonomous Dot goal status and optional result summary."""
+    conn = get_connection()
+    try:
+        completed_clause = ", completed_at = CURRENT_TIMESTAMP" if status in ("completed", "failed", "cancelled") else ""
+        conn.execute(
+            f"""
+            UPDATE agent_goals
+            SET status = ?, result_summary = ?, updated_at = CURRENT_TIMESTAMP {completed_clause}
+            WHERE id = ?
+            """,
+            (status, (result_summary or "")[:1500], int(goal_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_recent_agent_goals(limit: int = 12) -> List[Dict[str, Any]]:
+    """Returns recent Dot goals ordered newest first."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM agent_goals ORDER BY id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["params"] = _safe_json_loads(d.get("params_json"), {})
+            out.append(d)
+        return out
+    finally:
+        conn.close()
+
+
+def set_dot_memory(key: str, value: str, source: str = "telegram") -> None:
+    """Stores or updates a standing rule/preference in persistent Dot memory."""
+    clean_key = (key or "").strip()[:120]
+    if not clean_key:
+        return
+    conn = get_connection()
+    try:
+        conn.execute(
+            """
+            INSERT INTO dot_memory (key, value, source, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                source = excluded.source,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (clean_key, (value or "").strip()[:1000], source),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_dot_memories(limit: int = 20) -> List[Dict[str, Any]]:
+    """Returns persisted Dot rules and preferences ordered most recent first."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT key, value, source, updated_at FROM dot_memory ORDER BY updated_at DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def create_dot_approval(
+    approval_id: str,
+    chat_id: str,
+    action_type: str,
+    summary: str,
+    payload: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Creates a pending human-in-the-loop approval record for an inline Telegram button prompt."""
+    conn = get_connection()
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO dot_approvals (approval_id, chat_id, action_type, summary, payload_json, status)
+            VALUES (?, ?, ?, ?, ?, 'pending')
+            """,
+            (approval_id, str(chat_id), action_type, summary[:500], json.dumps(payload or {})),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_dot_approval(approval_id: str) -> Optional[Dict[str, Any]]:
+    """Fetches a Dot approval record with decoded payload JSON."""
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM dot_approvals WHERE approval_id = ?", (approval_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["payload"] = _safe_json_loads(d.get("payload_json"), {})
+        return d
+    finally:
+        conn.close()
+
+
+def resolve_dot_approval(approval_id: str, status: str = "approved") -> bool:
+    """Marks a pending approval as approved/rejected atomically, returning True if updated from pending."""
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            """
+            UPDATE dot_approvals
+            SET status = ?, resolved_at = CURRENT_TIMESTAMP
+            WHERE approval_id = ? AND status = 'pending'
+            """,
+            (status, approval_id),
+        )
+        conn.commit()
+        return int(cur.rowcount or 0) > 0
+    finally:
+        conn.close()

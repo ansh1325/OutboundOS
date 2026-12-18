@@ -221,8 +221,11 @@ def _ddg_search(query: str, max_results: int = 30) -> List[Dict[str, Any]]:
 
     collected: List[Dict[str, Any]] = []
     try:
-        with DDGS(timeout=7) as ddg:
-            raw = list(ddg.text(query, backend="yahoo", max_results=max_results))
+        with DDGS(timeout=6) as ddg:
+            try:
+                raw = list(ddg.text(query, region="us-en", backend="yahoo", max_results=max_results))
+            except TypeError:
+                raw = list(ddg.text(query, backend="yahoo", max_results=max_results))
             if not _is_poisoned_serp_batch(raw):
                 collected = _filter_clean_serp_rows(raw)
     except Exception:
@@ -329,7 +332,7 @@ async def search_google_maps_contractors(
             )
             page = await context.new_page()
 
-            for item in metro_queries[:4]:
+            for item in metro_queries[:8]:
                 if len(candidates) >= max_total or _time.monotonic() >= deadline - 3.0:
                     break
                 q = (item.get("query") or "").strip()
@@ -342,23 +345,23 @@ async def search_google_maps_contractors(
                 try:
                     url = f"https://www.google.com/maps/search/{quote_plus(q)}?hl=en"
                     await page.goto(url, wait_until="domcontentloaded", timeout=12000)
-                    await page.wait_for_timeout(1700)
+                    await page.wait_for_timeout(1500)
                     if "sorry/index" in (page.url or "").lower():
                         print("[LeadReplenisher] Google Maps rate-limit notice; skipping remainder cleanly.")
                         break
 
                     feed = await page.query_selector('div[role="feed"]')
                     if feed:
-                        for _ in range(2):
+                        for _ in range(4):
                             if _time.monotonic() >= deadline - 2.0:
                                 break
                             await feed.evaluate("(el) => { el.scrollBy(0, el.scrollHeight); }")
-                            await page.wait_for_timeout(750)
+                            await page.wait_for_timeout(600)
 
                     cards_data = await page.evaluate("""() => {
                         const out = [];
                         const cards = document.querySelectorAll('div.Nv2PK');
-                        for (let i = 0; i < Math.min(cards.length, 18); i++) {
+                        for (let i = 0; i < Math.min(cards.length, 32); i++) {
                             const c = cards[i];
                             const web = c.querySelector("a[data-value='Website']");
                             const nameEl = c.querySelector('a.hfpxzc') || c.querySelector('div.qBF1Pd');
@@ -1082,7 +1085,7 @@ async def fetch_site_details(
 
     raw_html_chunks: List[str] = []
     try:
-        async with httpx.AsyncClient(timeout=2.8, follow_redirects=True, headers=headers) as client:
+        async with httpx.AsyncClient(timeout=4.2, follow_redirects=True, headers=headers) as client:
             async def _get_and_extract(target_url: str) -> bool:
                 try:
                     resp = await client.get(target_url)
@@ -1473,13 +1476,13 @@ class LeadReplenisher:
             try:
                 hunter_batches = await asyncio.wait_for(
                     asyncio.gather(*hunter_coros, return_exceptions=True),
-                    timeout=18.0,
+                    timeout=11.0,
                 )
                 for hb in hunter_batches:
                     if isinstance(hb, list):
                         extra_candidates.extend(hb)
             except asyncio.TimeoutError:
-                print("[LeadReplenisher] Multi-channel hunters wrapped cleanly at 18s.")
+                print("[LeadReplenisher] Multi-channel hunters wrapped cleanly at 11s.")
 
             need_crawl = []
             seen_extra_doms = set()
@@ -1749,14 +1752,18 @@ class LeadReplenisher:
             search_entries = []
             maps_queries = []
             for c_val, s_val, fl_val, p_val in batch_metros:
-                for q in _build_queries(c_val, s_val, fl_val, p_val):
-                    search_entries.append((c_val, s_val, fl_val, q))
+                q_list = _build_queries(c_val, s_val, fl_val, p_val)
+                if q_list:
+                    search_entries.append((c_val, s_val, fl_val, q_list[0]))
                 if is_water_damage:
-                    maps_q = (
-                        f"emergency water damage restoration {c_val} {s_val}".strip()
-                        if (p_val % 3 != 1)
-                        else f"flood cleanup mold remediation {c_val} {s_val}".strip()
+                    maps_qset = (
+                        f"emergency water damage restoration {c_val} {s_val}".strip(),
+                        f"flood cleanup mold remediation {c_val} {s_val}".strip(),
+                        f"emergency plumber leak repair {c_val} {s_val}".strip(),
+                        f"sewage cleanup water extraction {c_val} {s_val}".strip(),
+                        f"basement waterproofing crawl space {c_val} {s_val}".strip(),
                     )
+                    maps_q = maps_qset[p_val % len(maps_qset)]
                 else:
                     raw_q = (camp_queries[0] if camp_queries else camp_icp) or "contractor"
                     clean_q = re.sub(r"[^a-zA-Z0-9 ]+", " ", raw_q).strip()[:40] or "contractor"
@@ -1768,21 +1775,22 @@ class LeadReplenisher:
             async def _throttled_search(q_str: str):
                 async with search_sem:
                     try:
-                        res_q = await asyncio.wait_for(loop.run_in_executor(None, _ddg_search, q_str, 30), timeout=14.0)
+                        res_q = await asyncio.wait_for(loop.run_in_executor(None, _ddg_search, q_str, 30), timeout=8.0)
                     except Exception:
                         res_q = []
-                    await asyncio.sleep(0.25)
+                    await asyncio.sleep(0.15)
                     return res_q
 
             use_maps = is_water_damage or (not is_job_search and "google_maps" in discovery_channels and camp_loc.lower() not in ("remote", "global", "worldwide"))
             if use_maps:
+                maps_timeout = min(65.0, max(35.0, float(len(maps_queries) * 8)))
                 search_batches, maps_candidates = await asyncio.gather(
                     asyncio.gather(*[_throttled_search(q) for _, _, _, q in search_entries], return_exceptions=True),
                     search_google_maps_contractors(
                         maps_queries,
                         existing_domains=existing_domains,
-                        max_total=min(60, max(20, int(target_count))),
-                        timeout_sec=28.0,
+                        max_total=min(80, max(30, int(target_count))),
+                        timeout_sec=maps_timeout,
                         allow_global_tlds=allow_global,
                         require_water_icp=is_water_damage,
                     ),
@@ -1856,26 +1864,55 @@ class LeadReplenisher:
                     candidate_meta[domain] = {"phone": "", "source": "web_serp"}
                     candidate_sites.append((href, domain, clean_name, city, state, full_loc, snippet_emails[0] if snippet_emails else ""))
 
-            # 3. Free BBB API fallback ONLY for local trade / US contractor campaigns
-            if (not allow_global) and (is_water_damage or (not is_job_search and camp_loc.lower() not in ("remote", "global", "worldwide"))) and len(candidate_sites) < 10 and batch_metros and time.monotonic() < start_mono + (metro_budget_sec * 0.85):
+            # 3. Free BBB + OpenStreetMap directory fallback for local trade / US contractor campaigns
+            if (not allow_global) and (is_water_damage or (not is_job_search and camp_loc.lower() not in ("remote", "global", "worldwide"))) and len(candidate_sites) < 20 and batch_metros and time.monotonic() < start_mono + (metro_budget_sec * 0.85):
                 bbb_niche = "water damage restoration" if is_water_damage else ((camp_queries[0] if camp_queries else camp_icp) or "business")[:40]
-                bc, bs, bfl, _ = batch_metros[0]
-                bbb_hits = await search_bbb_contractors(
-                    bbb_niche, bc, bs,
-                    existing_domains=existing_domains | seen_batch_domains,
-                    limit=8,
-                    timeout_sec=14.0,
-                    require_trade_match=is_water_damage,
+                bbb_batches = await asyncio.gather(
+                    *[
+                        search_bbb_contractors(
+                            bbb_niche, bc, bs,
+                            existing_domains=existing_domains | seen_batch_domains,
+                            limit=10,
+                            timeout_sec=12.0,
+                            require_trade_match=is_water_damage,
+                        )
+                        for bc, bs, _bfl, _ in batch_metros[:3]
+                    ],
+                    return_exceptions=True,
                 )
-                for bh in bbb_hits:
-                    dom = (bh.get("domain") or "").strip().lower()
-                    href = (bh.get("website") or "").strip()
-                    clean_name = (bh.get("company_name") or "").strip()
-                    if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
+                for (bc, bs, bfl, _), bbb_hits in zip(batch_metros[:3], bbb_batches):
+                    if not isinstance(bbb_hits, list) or len(candidate_sites) >= 40:
                         continue
-                    seen_batch_domains.add(dom)
-                    candidate_meta[dom] = {"phone": bh.get("phone") or "", "source": "bbb_verified"}
-                    candidate_sites.append((href, dom, clean_name, bh.get("city") or bc, bh.get("state") or bs, bh.get("location") or bfl, ""))
+                    for bh in bbb_hits:
+                        dom = (bh.get("domain") or "").strip().lower()
+                        href = (bh.get("website") or "").strip()
+                        clean_name = (bh.get("company_name") or "").strip()
+                        if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
+                            continue
+                        seen_batch_domains.add(dom)
+                        candidate_meta[dom] = {"phone": bh.get("phone") or "", "source": "bbb_verified"}
+                        candidate_sites.append((href, dom, clean_name, bh.get("city") or bc, bh.get("state") or bs, bh.get("location") or bfl, ""))
+                if len(candidate_sites) < 20:
+                    try:
+                        from scrapers.lead_discovery import search_osm_leads
+                        osm_batches = await asyncio.gather(
+                            *[search_osm_leads(bbb_niche, f"{oc}, {os_st}", limit=6, allow_global=allow_global) for oc, os_st, _, _ in batch_metros[:2]],
+                            return_exceptions=True,
+                        )
+                        for ob, (oc, os_st, ofl, _) in zip(osm_batches, batch_metros[:2]):
+                            if not isinstance(ob, list):
+                                continue
+                            for ol in ob:
+                                href = _sanitize_website_url(ol.get("website") or "")
+                                dom = urlparse(href).netloc.lower().removeprefix("www.")
+                                clean_name = _clean_brand(ol.get("company_name") or "", dom.split(".")[0] if dom else "")
+                                if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
+                                    continue
+                                seen_batch_domains.add(dom)
+                                candidate_meta[dom] = {"phone": ol.get("phone") or "", "source": "openstreetmap"}
+                                candidate_sites.append((href, dom, clean_name, oc, os_st, ofl, ""))
+                    except Exception:
+                        pass
 
             # Crawl candidate websites concurrently with per-site timeouts scaled to target volume
             crawl_sem = asyncio.Semaphore(min(20, max(8, int(target_count) // 3)))
@@ -1901,7 +1938,7 @@ class LeadReplenisher:
 
             crawled_batch = []
             if candidate_sites:
-                crawled_batch = await asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:36]])
+                crawled_batch = await asyncio.gather(*[_crawl_one(c) for c in candidate_sites[:56]])
 
             from core.hunter_engine import verify_email_sync
             pre_serp = []

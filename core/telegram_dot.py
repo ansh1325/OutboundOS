@@ -1,0 +1,953 @@
+import asyncio
+import json
+import os
+import re
+import smtplib
+import uuid
+from typing import Any, Dict, List, Optional, Set, Tuple
+import httpx
+
+from config import settings
+from database import (
+    create_agent_goal,
+    create_dot_approval,
+    get_connection,
+    get_dot_approval,
+    get_dot_memories,
+    get_kill_switch_status,
+    get_recent_agent_goals,
+    get_system_state,
+    resolve_dot_approval,
+    save_campaign,
+    save_outreach,
+    set_dot_memory,
+    set_kill_switch,
+    set_system_state,
+)
+
+
+def _split_telegram_chunks(text: str, max_len: int = 3800) -> List[str]:
+    """Splits long Telegram responses cleanly on line boundaries."""
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    if len(raw) <= max_len:
+        return [raw]
+    chunks: List[str] = []
+    cur: List[str] = []
+    cur_len = 0
+    for line in raw.splitlines():
+        add_len = len(line) + 1
+        if cur and cur_len + add_len > max_len:
+            chunks.append("\n".join(cur))
+            cur = [line]
+            cur_len = len(line)
+        else:
+            cur.append(line)
+            cur_len += add_len
+    if cur:
+        chunks.append("\n".join(cur))
+    return chunks
+
+
+class TelegramDotAgent:
+    """
+    Two-way autonomous Telegram 'Personal Dot' controller:
+    - Listens continuously via Telegram Bot API getUpdates inside the daemon.
+    - Controls lead generation, multi-account outreach waves, warmup, and inbox checks.
+    - Runs background goals (agent_goals) and persists standing instructions (dot_memory).
+    - Requires inline button approval (✅ Approve / ❌ Cancel) for consequential changes.
+    """
+
+    def __init__(self) -> None:
+        self._running: bool = False
+        self._background_tasks: Set[asyncio.Task] = set()
+        self._webhook_cleared: bool = False
+        self._bot_username: str = ""
+
+    @property
+    def token(self) -> str:
+        return (getattr(settings, "TELEGRAM_BOT_TOKEN", "") or os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
+
+    def allowed_chat_ids(self) -> Set[str]:
+        """Returns configured authorized Telegram chat/user IDs."""
+        ids: Set[str] = set()
+        raw_sources = (
+            getattr(settings, "TELEGRAM_CHAT_ID", "") or "",
+            os.getenv("TELEGRAM_CHAT_ID", ""),
+            os.getenv("ADMIN_TELEGRAM_CHAT_ID", ""),
+        )
+        for src in raw_sources:
+            for part in str(src).split(","):
+                clean = part.strip()
+                if clean:
+                    ids.add(clean)
+        return ids
+
+    def is_authorized(self, chat_id: Any, user_id: Any = None) -> bool:
+        """Strictly permits only owner-configured chat or admin IDs."""
+        allowed = self.allowed_chat_ids()
+        if not allowed:
+            return False
+        candidates = {str(chat_id).strip()}
+        if user_id is not None:
+            candidates.add(str(user_id).strip())
+        return bool(candidates & allowed)
+
+    def default_reply_chat_id(self) -> str:
+        """Returns primary chat ID for proactive Dot updates."""
+        cid = (getattr(settings, "TELEGRAM_CHAT_ID", "") or os.getenv("TELEGRAM_CHAT_ID", "")).strip()
+        if cid:
+            return cid.split(",")[0].strip()
+        admin = os.getenv("ADMIN_TELEGRAM_CHAT_ID", "").strip()
+        return admin.split(",")[0].strip() if admin else ""
+
+    async def _api_call(self, method: str, payload: Optional[Dict[str, Any]] = None, timeout: float = 15.0) -> Dict[str, Any]:
+        """Calls a Telegram Bot API method cleanly and decodes JSON."""
+        tok = self.token
+        if not tok:
+            return {"ok": False, "error": "missing_token"}
+        url = f"https://api.telegram.org/bot{tok}/{method}"
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(url, json=payload or {})
+            try:
+                return resp.json()
+            except Exception:
+                return {"ok": False, "status_code": resp.status_code, "text": resp.text[:200]}
+
+    async def send_message(
+        self,
+        chat_id: Any,
+        text: str,
+        reply_markup: Optional[Dict[str, Any]] = None,
+    ) -> bool:
+        """Sends plain-text messages (with optional inline keyboard on last chunk)."""
+        chunks = _split_telegram_chunks(text)
+        if not chunks or not self.token:
+            return False
+        ok_all = True
+        for idx, chunk in enumerate(chunks):
+            body: Dict[str, Any] = {
+                "chat_id": str(chat_id),
+                "text": chunk,
+                "disable_web_page_preview": True,
+            }
+            if reply_markup and idx == len(chunks) - 1:
+                body["reply_markup"] = reply_markup
+            try:
+                res = await self._api_call("sendMessage", body, timeout=12.0)
+                if not res.get("ok"):
+                    ok_all = False
+            except Exception:
+                ok_all = False
+        return ok_all
+
+    async def answer_callback(self, callback_id: str, text: str = "Done") -> None:
+        """Clears Telegram's loading spinner on inline button presses."""
+        if not callback_id or not self.token:
+            return
+        try:
+            await self._api_call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:180]})
+        except Exception:
+            pass
+
+    @staticmethod
+    def main_menu_keyboard() -> Dict[str, Any]:
+        """Returns the primary Personal Dot inline control menu."""
+        paused = get_kill_switch_status()
+        pause_label = "▶ Resume Outreach" if paused else "⏸ Pause Outreach"
+        return {
+            "inline_keyboard": [
+                [
+                    {"text": "📊 Live Status", "callback_data": "dot:status"},
+                    {"text": "🔑 Accounts (30+/d)", "callback_data": "dot:accounts"},
+                ],
+                [
+                    {"text": "🔎 Find 25 Leads", "callback_data": "dot:find25"},
+                    {"text": "🚀 Run Send Wave", "callback_data": "dot:wave"},
+                ],
+                [
+                    {"text": "💬 Recent Replies", "callback_data": "dot:replies"},
+                    {"text": "🎯 Goals & Memory", "callback_data": "dot:goals"},
+                ],
+                [
+                    {"text": pause_label, "callback_data": "dot:toggle_pause"},
+                    {"text": "🔄 Poll Inbox", "callback_data": "dot:poll_inbox"},
+                ],
+            ]
+        }
+
+    def build_help_text(self) -> str:
+        """Formats the Personal Dot command & natural-language guide."""
+        return (
+            "🤖 Personal Dot — Always-On OutboundOS Agent\n"
+            "Text me any goal in plain English or tap a button below.\n\n"
+            "Quick Commands:\n"
+            "• /status — Live sends, quota, buffer & replies\n"
+            "• /accounts — All 21 inboxes (30–32/d, throttled, auth issues)\n"
+            "• /test_accounts — Live SMTP check on blocked/auth accounts\n"
+            "• /find 30 in Florida — Find & verify new leads in background\n"
+            "• /wave — Dispatch an outreach wave immediately\n"
+            "• /warmup — Run a P2P warmup round across ramping accounts\n"
+            "• /replies — Check latest replies & hot deals\n"
+            "• /poll — Poll all connected Gmail inboxes right now\n"
+            "• /goals — View active & completed Dot tasks\n"
+            "• /remember <rule> — Save a standing preference\n"
+            "• /new_campaign <niche | location | offer> — Plan & approve a new campaign\n"
+            "• /reply <email_or_company> | <text> — Draft & approve an email reply\n"
+            "• /setpass <id_or_email> <app_password> — Update Gmail App Password & resume\n"
+            "• /pause or /resume — Toggle safety kill switch (asks confirmation)"
+        )
+
+    def build_status_text(self) -> str:
+        """Builds a concise, verified snapshot directly from AutoScheduler + SQLite."""
+        from core.auto_scheduler import auto_scheduler
+        from core.account_pool import account_pool
+
+        st = auto_scheduler.get_status()
+        pool = account_pool.get_pool_summary()
+        accounts = pool.get("accounts") or []
+        healthy_30 = sum(1 for a in accounts if a.get("status") == "active" and int(a.get("effective_limit") or 0) >= 30)
+        throttled = sum(1 for a in accounts if a.get("status") == "active" and 0 < int(a.get("effective_limit") or 0) < 30)
+        cooldown = sum(1 for a in accounts if a.get("status") == "warmup_only")
+        auth_req = sum(1 for a in accounts if a.get("status") == "auth_required")
+
+        conn = get_connection()
+        try:
+            hot_cnt = int(conn.execute("SELECT COUNT(*) FROM leads WHERE status = 'hot_deal_in_progress'").fetchone()[0] or 0)
+            active_camps = [
+                f"#{r['id']} {r['name']}"
+                for r in conn.execute("SELECT id, name FROM campaigns WHERE status = 'active' ORDER BY id").fetchall()
+            ]
+        finally:
+            conn.close()
+
+        goals = get_recent_agent_goals(limit=3)
+        running_goals = sum(1 for g in goals if g.get("status") == "running")
+        kill_str = "🛑 PAUSED (Kill Switch ON)" if get_kill_switch_status() else "🟢 RUNNING"
+        daemon_str = "Active" if st.get("daemon_running") else "Stopped"
+
+        lines = [
+            f"📊 Personal Dot Status — {kill_str}",
+            f"• Daemon: {daemon_str} | Buffer: {st.get('ready_leads_buffer', 0)} ready leads",
+            f"• Cold Outreach Today: {st.get('sent_today', 0)} / {st.get('daily_quota_total', 0)} "
+            f"({st.get('daily_completion_pct', 0)}%, {st.get('remaining_daily_capacity', 0)} left)",
+            f"• Accounts ({st.get('total_accounts', 0)}): {healthy_30} @ 30–32/d | "
+            f"{throttled} throttled | {cooldown} cooldown | {auth_req} need password",
+            f"• Active Campaigns: {', '.join(active_camps) if active_camps else 'None'}",
+            f"• Hot Deals: {hot_cnt} | Background Dot Goals Running: {running_goals}",
+            f"• Next Window/Wave: {st.get('next_scheduled_run', 'Pending')}",
+        ]
+        return "\n".join(lines)
+
+    def build_accounts_text(self) -> str:
+        """Builds a grouped per-account report showing live daily caps and blockers."""
+        from core.account_pool import account_pool
+
+        pool = account_pool.get_pool_summary()
+        accounts = pool.get("accounts") or []
+        healthy, throttled, cooldown, auth_req = [], [], [], []
+        for a in accounts:
+            st_val = a.get("status", "active")
+            lim = int(a.get("effective_limit") or 0)
+            sent = int(a.get("sent_today") or 0)
+            entry = f"#{a['id']} {a['email']} ({sent}/{lim})"
+            if st_val == "auth_required":
+                auth_req.append(f"#{a['id']} {a['email']}")
+            elif st_val == "warmup_only":
+                cooldown.append(f"#{a['id']} {a['email']}")
+            elif st_val != "active":
+                cooldown.append(f"#{a['id']} {a['email']} [{st_val}]")
+            elif lim >= 30:
+                healthy.append(entry)
+            else:
+                throttled.append(entry)
+
+        sections = [
+            f"🔑 Fleet Summary — {pool.get('total_sent_today', 0)}/{pool.get('total_capacity_today', 0)} cold quota today",
+            f"\n🟢 Healthy 30–32/day ({len(healthy)}):\n" + ("\n".join(healthy) if healthy else "None"),
+        ]
+        if throttled:
+            sections.append(f"\n🟡 HealthGate Throttled / Ramping ({len(throttled)}):\n" + "\n".join(throttled))
+        if cooldown:
+            sections.append(f"\n🟠 24h Cooldown ({len(cooldown)}):\n" + "\n".join(cooldown))
+        if auth_req:
+            sections.append(
+                f"\n🔴 Need New Gmail App Password ({len(auth_req)}):\n"
+                + "\n".join(auth_req)
+                + "\nTip: /setpass <id_or_email> <16char_password> fixes & tests one directly."
+            )
+        return "\n".join(sections)
+
+    def build_replies_text(self) -> str:
+        """Summarizes active hot leads and latest inbound prospect replies from SQLite."""
+        conn = get_connection()
+        try:
+            hot = conn.execute(
+                """
+                SELECT id, company_name, email, status, updated_at
+                FROM leads
+                WHERE status IN ('hot_deal_in_progress', 'interested', 'meeting_booked')
+                ORDER BY updated_at DESC LIMIT 8
+                """
+            ).fetchall()
+            inbound = conn.execute(
+                """
+                SELECT l.company_name, l.email, o.subject, o.body, o.sent_at
+                FROM outreach o
+                JOIN leads l ON l.id = o.lead_id
+                WHERE o.status = 'replied'
+                ORDER BY o.id DESC LIMIT 5
+                """
+            ).fetchall()
+        finally:
+            conn.close()
+
+        lines = ["💬 Hot Deals & Latest Replies:"]
+        if hot:
+            for r in hot:
+                lines.append(f"• {r['company_name']} ({r['email']}) — {r['status']}")
+        else:
+            lines.append("• No active hot deals right now.")
+        if inbound:
+            lines.append("\nLatest Inbound Messages:")
+            for r in inbound:
+                snippet = re.sub(r"\s+", " ", (r["body"] or "").strip())[:140]
+                lines.append(f"- {r['company_name']}: \"{snippet}\"")
+        return "\n".join(lines)
+
+    def build_goals_and_memory_text(self) -> str:
+        """Lists recent Dot background goals and saved persistent rules."""
+        goals = get_recent_agent_goals(limit=6)
+        memories = get_dot_memories(limit=8)
+        icons = {"completed": "✅", "running": "⏳", "pending": "🕒", "failed": "❌", "cancelled": "🚫"}
+        lines = ["🎯 Recent Dot Goals:"]
+        if goals:
+            for g in goals:
+                ic = icons.get(g.get("status", ""), "•")
+                res = f" -> {g['result_summary']}" if g.get("result_summary") else ""
+                lines.append(f"{ic} #{g['id']} [{g['status']}] {g['goal_text'][:70]}{res}")
+        else:
+            lines.append("• No goals queued yet.")
+
+        lines.append("\n🧠 Persistent Dot Memory:")
+        if memories:
+            for m in memories:
+                lines.append(f"• {m['key']}: {m['value']}")
+        else:
+            lines.append("• Empty. Teach me with /remember <rule>")
+        return "\n".join(lines)
+
+    def _track_task(self, coro) -> asyncio.Task:
+        """Creates a supervised asyncio task and removes it once done."""
+        task = asyncio.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
+
+    async def _run_find_leads_goal(self, goal_id: int, chat_id: str, target_count: int, campaign_id: int, hint: str = "") -> None:
+        """Executes LeadReplenisher as a background Dot goal and notifies Telegram on completion."""
+        from database import update_agent_goal
+        from core.lead_replenisher import lead_replenisher
+
+        try:
+            res = await lead_replenisher.replenish_leads(campaign_id=campaign_id, target_count=target_count)
+            added = int(res.get("added", 0) or 0)
+            reservoir = int(res.get("total_reservoir", 0) or 0)
+            metros = ", ".join((res.get("metros_searched") or [])[:5])
+            summary = f"Added {added} new verified leads (buffer now {reservoir})"
+            if metros:
+                summary += f" across {metros}"
+            update_agent_goal(goal_id, "completed", summary)
+            await self.send_message(
+                chat_id,
+                f"✅ Goal #{goal_id} Done: Found {added} new lead(s) for Campaign #{campaign_id}.\n"
+                f"Buffer ready to send: {reservoir} lead(s)."
+                + (f"\nMetros checked: {metros}" if metros else ""),
+                reply_markup={"inline_keyboard": [[{"text": "🚀 Run Send Wave Now", "callback_data": "dot:wave"}]]} if added > 0 else None,
+            )
+        except Exception as exc:
+            update_agent_goal(goal_id, "failed", str(exc))
+            await self.send_message(chat_id, f"❌ Goal #{goal_id} failed: {exc}")
+
+    async def _stage_approval(
+        self,
+        chat_id: str,
+        action_type: str,
+        summary: str,
+        payload: Dict[str, Any],
+        approve_label: str = "✅ Approve",
+    ) -> None:
+        """Saves a pending human approval and sends Telegram inline [Approve] / [Cancel] buttons."""
+        app_id = uuid.uuid4().hex[:10]
+        create_dot_approval(app_id, str(chat_id), action_type, summary, payload)
+        markup = {
+            "inline_keyboard": [[
+                {"text": approve_label, "callback_data": f"approve:{app_id}"},
+                {"text": "❌ Cancel", "callback_data": f"reject:{app_id}"},
+            ]]
+        }
+        await self.send_message(chat_id, f"🔐 Approval Required:\n{summary}", reply_markup=markup)
+
+    async def _execute_test_accounts_smtp(self, chat_id: str) -> None:
+        """Checks live SMTP authentication on auth_required & cooldown inboxes without disrupting sends."""
+        from core.account_pool import account_pool
+
+        conn = get_connection()
+        try:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, email, smtp_user, smtp_password, smtp_host, smtp_port, status FROM email_accounts "
+                    "WHERE status IN ('auth_required', 'warmup_only') ORDER BY id"
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+
+        if not rows:
+            await self.send_message(chat_id, "✅ All active accounts are authenticated; no auth_required or cooldown accounts found.")
+            return
+
+        loop = asyncio.get_running_loop()
+
+        def _probe_one(acc: Dict[str, Any]) -> Tuple[Dict[str, Any], bool, str]:
+            try:
+                with smtplib.SMTP(acc.get("smtp_host") or "smtp.gmail.com", int(acc.get("smtp_port") or 587), timeout=7) as srv:
+                    srv.starttls()
+                    srv.login(acc["smtp_user"], acc["smtp_password"])
+                return acc, True, "OK"
+            except Exception as exc:
+                return acc, False, str(exc)[:90]
+
+        results = await asyncio.gather(*[loop.run_in_executor(None, _probe_one, r) for r in rows])
+        lines = ["🔍 SMTP Credential Check Results:"]
+        recovered = 0
+        for acc, ok, msg in results:
+            if ok and acc["status"] == "auth_required":
+                conn2 = get_connection()
+                try:
+                    conn2.execute(
+                        "UPDATE email_accounts SET status='active', health_status='healthy', last_error_message=NULL WHERE id=?",
+                        (acc["id"],),
+                    )
+                    conn2.commit()
+                    recovered += 1
+                finally:
+                    conn2.close()
+                lines.append(f"✅ #{acc['id']} {acc['email']} — AUTH OK (restored active)")
+            elif ok:
+                lines.append(f"🟡 #{acc['id']} {acc['email']} — AUTH OK (still in {acc['status']})")
+            else:
+                lines.append(f"❌ #{acc['id']} {acc['email']} — {msg}")
+        if recovered:
+            account_pool.invalidate_cache()
+        await self.send_message(chat_id, "\n".join(lines))
+
+    async def _handle_set_password(self, chat_id: str, args_text: str, message_id: Optional[int]) -> None:
+        """Updates an account's SMTP App Password, tests live login, and restores active status if valid."""
+        from core.account_pool import account_pool
+
+        if message_id is not None:
+            try:
+                await self._api_call("deleteMessage", {"chat_id": str(chat_id), "message_id": int(message_id)})
+            except Exception:
+                pass
+
+        parts = args_text.strip().split(None, 1)
+        if len(parts) < 2:
+            await self.send_message(chat_id, "Usage: /setpass <account_id_or_email> <16_char_app_password>")
+            return
+        ident, new_pass = parts[0].strip(), parts[1].replace(" ", "").strip()
+        conn = get_connection()
+        try:
+            if ident.isdigit():
+                row = conn.execute("SELECT * FROM email_accounts WHERE id = ?", (int(ident),)).fetchone()
+            else:
+                row = conn.execute("SELECT * FROM email_accounts WHERE LOWER(email) = LOWER(?)", (ident,)).fetchone()
+        finally:
+            conn.close()
+        if not row:
+            await self.send_message(chat_id, f"❌ Account '{ident}' not found.")
+            return
+        acc = dict(row)
+
+        loop = asyncio.get_running_loop()
+
+        def _test_login() -> Tuple[bool, str]:
+            try:
+                with smtplib.SMTP(acc.get("smtp_host") or "smtp.gmail.com", int(acc.get("smtp_port") or 587), timeout=8) as srv:
+                    srv.starttls()
+                    srv.login(acc["smtp_user"], new_pass)
+                return True, "Authenticated"
+            except Exception as exc:
+                return False, str(exc)[:100]
+
+        ok, detail = await loop.run_in_executor(None, _test_login)
+        if not ok:
+            await self.send_message(chat_id, f"❌ Login failed for #{acc['id']} {acc['email']}: {detail}\nNo DB change made.")
+            return
+
+        conn = get_connection()
+        try:
+            conn.execute(
+                """
+                UPDATE email_accounts
+                SET smtp_password = ?, status = 'active', health_status = 'healthy',
+                    last_error_message = NULL, health_reset_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (new_pass, acc["id"]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        account_pool.invalidate_cache()
+        await self.send_message(chat_id, f"✅ #{acc['id']} {acc['email']} verified & restored to active sending/warmup!")
+
+    async def _stage_new_campaign(self, chat_id: str, raw_spec: str) -> None:
+        """Plans a GTM campaign using planner.generate_gtm_strategy and requests Telegram approval."""
+        from core.planner import generate_gtm_strategy
+
+        parts = [p.strip() for p in re.split(r"\s*\|\s*", raw_spec) if p.strip()]
+        icp = parts[0] if parts else raw_spec.strip()
+        location = parts[1] if len(parts) >= 2 else "United States"
+        offer = parts[2] if len(parts) >= 3 else "24/7 Missed-Call Capture & Automated Dispatch"
+        if not icp:
+            await self.send_message(chat_id, "Usage: /new_campaign <Target ICP | Location | Offer>")
+            return
+
+        await self.send_message(chat_id, f"🧠 Planning campaign for '{icp}' in {location}...")
+        strategy = await generate_gtm_strategy(offer=offer, icp=icp, location=location)
+        cat = strategy.get("target_category") or icp[:40]
+        queries = ", ".join((strategy.get("search_queries") or [])[:3])
+        summary = (
+            f"Launch New Campaign: {cat}\n"
+            f"• ICP: {icp}\n"
+            f"• Location: {location}\n"
+            f"• Offer: {offer}\n"
+            + (f"• Queries: {queries}" if queries else "")
+        )
+        await self._stage_approval(
+            chat_id,
+            "create_campaign",
+            summary,
+            {
+                "name": cat,
+                "icp": icp,
+                "location": location,
+                "offer": offer,
+                "strategy_json": json.dumps(strategy),
+            },
+            approve_label="✅ Approve & Launch",
+        )
+
+    async def _stage_email_reply(self, chat_id: str, raw_spec: str) -> None:
+        """Resolves a prospect by email or company name and requests Telegram approval before sending."""
+        if "|" not in raw_spec:
+            await self.send_message(chat_id, "Usage: /reply <email_or_company> | <your message>")
+            return
+        target, msg_body = [x.strip() for x in raw_spec.split("|", 1)]
+        if not target or not msg_body:
+            await self.send_message(chat_id, "Provide both target email/company and reply text.")
+            return
+
+        conn = get_connection()
+        try:
+            if "@" in target:
+                lead = conn.execute("SELECT id, company_name, email FROM leads WHERE LOWER(email) = LOWER(?) LIMIT 1", (target,)).fetchone()
+            else:
+                lead = conn.execute(
+                    "SELECT id, company_name, email FROM leads WHERE LOWER(company_name) LIKE LOWER(?) ORDER BY updated_at DESC LIMIT 1",
+                    (f"%{target}%",),
+                ).fetchone()
+            if not lead and "@" not in target:
+                await self.send_message(chat_id, f"❌ No lead found matching '{target}'. Pass full email address.")
+                return
+            to_email = lead["email"] if lead else target
+            lead_id = int(lead["id"]) if lead else None
+            company = lead["company_name"] if lead else target
+            last_out = (
+                conn.execute(
+                    "SELECT subject, account_id, message_id FROM outreach WHERE lead_id = ? AND channel = 'email' ORDER BY id DESC LIMIT 1",
+                    (lead_id,),
+                ).fetchone()
+                if lead_id
+                else None
+            )
+        finally:
+            conn.close()
+
+        subj = (last_out["subject"] if last_out and last_out["subject"] else f"Re: {company}")
+        if not subj.lower().startswith("re:"):
+            subj = f"Re: {subj}"
+        acc_id = int(last_out["account_id"]) if last_out and last_out["account_id"] else None
+        in_reply_to = last_out["message_id"] if last_out else None
+
+        summary = f"Send Email Reply to {company} <{to_email}>\nSubject: {subj}\n\n{msg_body}"
+        await self._stage_approval(
+            chat_id,
+            "send_reply_email",
+            summary,
+            {
+                "lead_id": lead_id,
+                "to_email": to_email,
+                "subject": subj,
+                "body": msg_body,
+                "preferred_account_id": acc_id,
+                "in_reply_to": in_reply_to,
+            },
+            approve_label="✅ Send Email",
+        )
+
+    async def handle_callback_query(self, cb: Dict[str, Any]) -> None:
+        """Handles inline Telegram button clicks cleanly and executes approved actions."""
+        cb_id = str(cb.get("id") or "")
+        data = str(cb.get("data") or "").strip()
+        msg = cb.get("message") or {}
+        chat_id = str((msg.get("chat") or {}).get("id") or "")
+        user_id = (cb.get("from") or {}).get("id")
+
+        if not self.is_authorized(chat_id, user_id):
+            await self.answer_callback(cb_id, "Unauthorized")
+            return
+
+        if data == "dot:status":
+            await self.answer_callback(cb_id, "Status loaded")
+            await self.send_message(chat_id, self.build_status_text(), reply_markup=self.main_menu_keyboard())
+            return
+        if data == "dot:accounts":
+            await self.answer_callback(cb_id, "Accounts loaded")
+            await self.send_message(chat_id, self.build_accounts_text())
+            return
+        if data == "dot:replies":
+            await self.answer_callback(cb_id, "Replies loaded")
+            await self.send_message(chat_id, self.build_replies_text())
+            return
+        if data == "dot:goals":
+            await self.answer_callback(cb_id, "Goals loaded")
+            await self.send_message(chat_id, self.build_goals_and_memory_text())
+            return
+        if data == "dot:find25":
+            await self.answer_callback(cb_id, "Finding 25 leads in background...")
+            await self._queue_find_leads_from_text(chat_id, target_count=25, hint="active campaign")
+            return
+        if data == "dot:wave":
+            await self.answer_callback(cb_id, "Starting outreach wave...")
+            from core.auto_scheduler import auto_scheduler
+            res = await auto_scheduler.trigger_cycle_now(trigger_source="telegram_dot")
+            await self.send_message(chat_id, f"🚀 Wave Result:\n{json.dumps(res, indent=2)}")
+            return
+        if data == "dot:poll_inbox":
+            await self.answer_callback(cb_id, "Polling inboxes...")
+            from core.imap_poller import imap_poller
+            res = await imap_poller.poll_all_accounts()
+            await self.send_message(chat_id, f"📬 Inbox Poll Done:\n{json.dumps(res, indent=2)}")
+            return
+        if data == "dot:toggle_pause":
+            await self.answer_callback(cb_id, "Confirm action")
+            target_pause = not get_kill_switch_status()
+            action_txt = "PAUSE all outbound email sending" if target_pause else "RESUME autonomous outbound email sending"
+            await self._stage_approval(
+                chat_id,
+                "toggle_kill_switch",
+                action_txt,
+                {"pause": target_pause},
+                approve_label="✅ Confirm",
+            )
+            return
+
+        if data.startswith("approve:") or data.startswith("reject:"):
+            verb, app_id = data.split(":", 1)
+            rec = get_dot_approval(app_id)
+            if not rec or rec.get("status") != "pending":
+                await self.answer_callback(cb_id, "Already resolved")
+                return
+            if verb == "reject":
+                resolve_dot_approval(app_id, "rejected")
+                await self.answer_callback(cb_id, "Cancelled")
+                await self.send_message(chat_id, f"🚫 Cancelled: {rec['summary'][:120]}")
+                return
+
+            resolve_dot_approval(app_id, "approved")
+            await self.answer_callback(cb_id, "Approved! Running...")
+            await self._execute_approved_action(chat_id, rec)
+
+    async def _execute_approved_action(self, chat_id: str, rec: Dict[str, Any]) -> None:
+        """Executes an explicitly human-approved action stored in dot_approvals."""
+        act = rec.get("action_type")
+        payload = rec.get("payload") or {}
+
+        if act == "toggle_kill_switch":
+            pause = bool(payload.get("pause"))
+            set_kill_switch(pause)
+            if not pause:
+                from core.auto_scheduler import auto_scheduler
+                auto_scheduler.request_early_cycle("telegram_resumed")
+            await self.send_message(
+                chat_id,
+                "🛑 Kill Switch ACTIVATED — all sending paused." if pause else "🟢 Outreach RESUMED — agent active.",
+                reply_markup=self.main_menu_keyboard(),
+            )
+            return
+
+        if act == "create_campaign":
+            cid = save_campaign(
+                payload.get("name") or "Custom Campaign",
+                payload.get("offer") or "",
+                payload.get("icp") or "",
+                payload.get("location") or "United States",
+                payload.get("strategy_json") or "{}",
+            )
+            gid = create_agent_goal(chat_id, f"Seed 25 leads for Campaign #{cid}: {payload.get('name')}", "find_leads", {"campaign_id": cid, "count": 25}, status="running")
+            await self.send_message(chat_id, f"✅ Campaign #{cid} created & active! Finding initial 25 leads (Goal #{gid})...")
+            self._track_task(self._run_find_leads_goal(gid, chat_id, 25, cid))
+            return
+
+        if act == "send_reply_email":
+            from core.safe_mailer import safe_mailer
+            res = await safe_mailer.send_plain_email(
+                to_email=payload["to_email"],
+                subject=payload["subject"],
+                body=payload["body"],
+                in_reply_to=payload.get("in_reply_to"),
+                preferred_account_id=payload.get("preferred_account_id"),
+                is_reply=True,
+            )
+            if res.get("success"):
+                if payload.get("lead_id"):
+                    save_outreach(payload["lead_id"], "email", payload["subject"], payload["body"], step=98, angle_tag="telegram_dot_reply")
+                await self.send_message(chat_id, f"✅ Reply sent to {payload['to_email']}!")
+            else:
+                await self.send_message(chat_id, f"❌ Send failed: {res.get('error', 'unknown error')}")
+            return
+
+        await self.send_message(chat_id, f"⚠️ Unknown approved action: {act}")
+
+    async def _queue_find_leads_from_text(self, chat_id: str, target_count: int, hint: str = "") -> None:
+        """Queues a lead-finding goal against the matching active campaign cleanly."""
+        from core.auto_scheduler import auto_scheduler
+
+        count = max(5, min(100, int(target_count or 25)))
+        camp_ids = auto_scheduler._get_active_campaign_ids()
+        campaign_id = camp_ids[0] if camp_ids else 7
+        gid = create_agent_goal(
+            chat_id,
+            f"Find {count} verified leads ({hint or f'Campaign #{campaign_id}'})",
+            goal_type="find_leads",
+            params={"campaign_id": campaign_id, "count": count, "hint": hint},
+            status="running",
+        )
+        await self.send_message(
+            chat_id,
+            f"🔎 Goal #{gid} started: Hunting & verifying {count} new leads for Campaign #{campaign_id}...\n"
+            "I'll text you as soon as it finishes.",
+        )
+        self._track_task(self._run_find_leads_goal(gid, chat_id, count, campaign_id, hint=hint))
+
+    async def _route_natural_language(self, chat_id: str, text: str) -> None:
+        """Routes plain-English messages to Dot tools using fast patterns + LLM planner fallback."""
+        low = text.lower().strip()
+
+        if any(k in low for k in ("help", "menu", "commands", "what can you do")):
+            await self.send_message(chat_id, self.build_help_text(), reply_markup=self.main_menu_keyboard())
+            return
+        if re.search(r"\b(status|update|progress|report|how is today|how are we doing)\b", low):
+            await self.send_message(chat_id, self.build_status_text(), reply_markup=self.main_menu_keyboard())
+            return
+        if re.search(r"\b(accounts|inboxes|warmup status|gmail|app password)\b", low):
+            await self.send_message(chat_id, self.build_accounts_text())
+            return
+        if re.search(r"\b(repl(?:y|ies)|liam|hot deals|who replied|responses)\b", low) and "reply to " not in low:
+            await self.send_message(chat_id, self.build_replies_text())
+            return
+        if re.search(r"\b(goals|tasks|memory|what do you remember)\b", low):
+            await self.send_message(chat_id, self.build_goals_and_memory_text())
+            return
+        if low.startswith(("remember ", "note ", "always ", "never ")):
+            key = f"rule_{uuid.uuid4().hex[:6]}"
+            set_dot_memory(key, text)
+            await self.send_message(chat_id, f"🧠 Saved to Dot memory ({key}):\n{text}")
+            return
+
+        # Natural lead finding: e.g., "find 30 leads", "get more leads in Florida"
+        m_find = re.search(r"\b(?:find|get|scrape|hunt)\s+(?:me\s+)?(\d{1,3})?\s*(?:more\s+|new\s+)?leads?\b(.*)", low)
+        if m_find:
+            cnt = int(m_find.group(1) or 25)
+            hint = (m_find.group(2) or "").strip()
+            await self._queue_find_leads_from_text(chat_id, target_count=cnt, hint=hint)
+            return
+
+        if re.search(r"\b(run wave|send wave|send emails now|trigger wave|start sending)\b", low):
+            from core.auto_scheduler import auto_scheduler
+            res = await auto_scheduler.trigger_cycle_now(trigger_source="telegram_dot_nl")
+            await self.send_message(chat_id, f"🚀 Wave Triggered:\n{json.dumps(res, indent=2)}")
+            return
+
+        # Fallback: LLM assistant grounded strictly in live DB telemetry + Dot memory
+        try:
+            from core.llm_client import llm
+            status_snap = self.build_status_text()
+            memories = get_dot_memories(limit=8)
+            mem_txt = "\n".join(f"- {m['key']}: {m['value']}" for m in memories) or "None"
+            prompt = (
+                f"USER TELEGRAM MESSAGE:\n{text}\n\n"
+                f"LIVE SYSTEM TELEMETRY:\n{status_snap}\n\n"
+                f"PERSISTENT MEMORY RULES:\n{mem_txt}\n\n"
+                "Answer concisely (under 900 chars) as their Personal OutboundOS Dot. "
+                "State ONLY facts present in telemetry/memory above. If they want an action triggered, name the exact slash command (/find, /wave, /accounts, /new_campaign, /pause)."
+            )
+            reply = await asyncio.wait_for(
+                llm.generate_text(prompt, "You are Personal Dot, a concise autonomous operator running inside Telegram."),
+                timeout=12.0,
+            )
+            if reply and reply.strip():
+                await self.send_message(chat_id, reply.strip()[:3500], reply_markup=self.main_menu_keyboard())
+                return
+        except Exception:
+            pass
+
+        await self.send_message(
+            chat_id,
+            "Got it — pick a command below or use `/find 25`, `/status`, `/accounts`, `/wave`, or `/new_campaign <niche | city | offer>`.",
+            reply_markup=self.main_menu_keyboard(),
+        )
+
+    async def handle_message(self, msg: Dict[str, Any]) -> None:
+        """Routes incoming authorized Telegram messages (slash commands or plain English)."""
+        chat_id = str((msg.get("chat") or {}).get("id") or "")
+        user_id = (msg.get("from") or {}).get("id")
+        message_id = msg.get("message_id")
+        text = (msg.get("text") or "").strip()
+
+        if not chat_id or not text or not self.is_authorized(chat_id, user_id):
+            return
+
+        if "@" in text.split()[0] and text.startswith("/"):
+            cmd_head, *rest = text.split(None, 1)
+            text = f"{cmd_head.split('@', 1)[0]} {rest[0]}" if rest else cmd_head.split("@", 1)[0]
+
+        low = text.lower()
+        if low in ("/start", "/help"):
+            await self.send_message(chat_id, self.build_help_text(), reply_markup=self.main_menu_keyboard())
+        elif low == "/status":
+            await self.send_message(chat_id, self.build_status_text(), reply_markup=self.main_menu_keyboard())
+        elif low == "/accounts":
+            await self.send_message(chat_id, self.build_accounts_text())
+        elif low == "/test_accounts":
+            await self.send_message(chat_id, "🔍 Testing non-active Gmail SMTP logins live...")
+            await self._execute_test_accounts_smtp(chat_id)
+        elif low.startswith("/setpass "):
+            await self._handle_set_password(chat_id, text[len("/setpass "):], message_id=message_id)
+        elif low in ("/find", "/find_leads") or low.startswith("/find "):
+            arg = text[len("/find"):].strip()
+            m_num = re.search(r"(\d{1,3})", arg)
+            cnt = int(m_num.group(1)) if m_num else 25
+            hint = re.sub(r"^\d{1,3}\s*", "", arg).strip()
+            await self._queue_find_leads_from_text(chat_id, target_count=cnt, hint=hint)
+        elif low == "/wave":
+            from core.auto_scheduler import auto_scheduler
+            res = await auto_scheduler.trigger_cycle_now(trigger_source="telegram_dot")
+            await self.send_message(chat_id, f"🚀 Wave Result:\n{json.dumps(res, indent=2)}")
+        elif low == "/warmup":
+            from core.peer_warmup_engine import peer_warmup_engine
+            res = await peer_warmup_engine.execute_p2p_warmup_round()
+            await self.send_message(chat_id, f"🔥 Warmup Round:\n{json.dumps(res, indent=2)}")
+        elif low == "/replies":
+            await self.send_message(chat_id, self.build_replies_text())
+        elif low in ("/poll", "/poll_inbox"):
+            from core.imap_poller import imap_poller
+            res = await imap_poller.poll_all_accounts()
+            await self.send_message(chat_id, f"📬 Inbox Poll Done:\n{json.dumps(res, indent=2)}")
+        elif low in ("/goals", "/memory"):
+            await self.send_message(chat_id, self.build_goals_and_memory_text())
+        elif low.startswith("/remember "):
+            rule = text[len("/remember "):].strip()
+            if rule:
+                key = f"rule_{uuid.uuid4().hex[:6]}"
+                set_dot_memory(key, rule)
+                await self.send_message(chat_id, f"🧠 Saved ({key}): {rule}")
+        elif low == "/pause":
+            await self._stage_approval(chat_id, "toggle_kill_switch", "PAUSE all outbound email sending", {"pause": True}, "✅ Pause Sending")
+        elif low == "/resume":
+            await self._stage_approval(chat_id, "toggle_kill_switch", "RESUME outbound email sending", {"pause": False}, "✅ Resume Sending")
+        elif low.startswith("/new_campaign"):
+            await self._stage_new_campaign(chat_id, text[len("/new_campaign"):].strip())
+        elif low.startswith("/reply "):
+            await self._stage_email_reply(chat_id, text[len("/reply "):].strip())
+        else:
+            await self._route_natural_language(chat_id, text)
+
+    async def process_update(self, update: Dict[str, Any]) -> None:
+        """Processes a single Telegram Update dict safely."""
+        if not isinstance(update, dict):
+            return
+        if "callback_query" in update:
+            await self.handle_callback_query(update["callback_query"])
+        elif "message" in update:
+            await self.handle_message(update["message"])
+
+    async def run_polling_loop(self) -> None:
+        """Continuously polls Telegram getUpdates while daemon is running."""
+        if not self.token:
+            print("[TelegramDot] Disabled (missing TELEGRAM_BOT_TOKEN).")
+            return
+        self._running = True
+        if not self._webhook_cleared:
+            try:
+                await self._api_call("deleteWebhook", {"drop_pending_updates": False}, timeout=10.0)
+                me = await self._api_call("getMe", {}, timeout=10.0)
+                self._bot_username = ((me.get("result") or {}).get("username") or "").strip()
+                self._webhook_cleared = True
+                print(f"[TelegramDot] 🤖 Personal Dot listening on Telegram (@{self._bot_username or 'bot'}).")
+            except Exception as exc:
+                print(f"[TelegramDot] Startup notice: {exc}")
+
+        offset_str = get_system_state("telegram_last_update_id", "0") or "0"
+        offset = int(offset_str) if offset_str.isdigit() else 0
+        backoff = 5
+
+        while self._running:
+            try:
+                res = await self._api_call(
+                    "getUpdates",
+                    {"offset": offset, "timeout": 25, "allowed_updates": ["message", "callback_query"]},
+                    timeout=35.0,
+                )
+                if res.get("ok"):
+                    backoff = 5
+                    updates = res.get("result") or []
+                    for upd in updates:
+                        uid = int(upd.get("update_id") or 0)
+                        if uid >= offset:
+                            offset = uid + 1
+                            set_system_state("telegram_last_update_id", str(offset))
+                        try:
+                            await self.process_update(upd)
+                        except Exception as item_exc:
+                            print(f"[TelegramDot] Update error #{uid}: {item_exc}")
+                else:
+                    code = res.get("error_code")
+                    if code == 409:
+                        # Another poller briefly held getUpdates during restart
+                        await asyncio.sleep(10)
+                    else:
+                        await asyncio.sleep(backoff)
+                        backoff = min(30, backoff + 5)
+            except asyncio.CancelledError:
+                self._running = False
+                break
+            except Exception as exc:
+                print(f"[TelegramDot] Poll retry ({backoff}s): {exc}")
+                await asyncio.sleep(backoff)
+                backoff = min(30, backoff + 5)
+
+    def stop(self) -> None:
+        """Signals polling loop and supervised goal tasks to stop cleanly."""
+        self._running = False
+        for t in list(self._background_tasks):
+            if not t.done():
+                t.cancel()
+
+
+telegram_dot = TelegramDotAgent()
