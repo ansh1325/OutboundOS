@@ -391,10 +391,11 @@ class TelegramDotAgent:
         try:
             hot = conn.execute(
                 """
-                SELECT id, company_name, email, status, updated_at
+                SELECT id, company_name, email, status,
+                       COALESCE(human_last_outbound_at, human_last_nudge_at, created_at) AS activity_at
                 FROM leads
                 WHERE status IN ('hot_deal_in_progress', 'interested', 'meeting_booked')
-                ORDER BY updated_at DESC LIMIT 8
+                ORDER BY COALESCE(human_last_outbound_at, human_last_nudge_at, created_at) DESC, id DESC LIMIT 8
                 """
             ).fetchall()
             inbound = conn.execute(
@@ -664,7 +665,7 @@ class TelegramDotAgent:
                 lead = conn.execute("SELECT id, company_name, email FROM leads WHERE LOWER(email) = LOWER(?) LIMIT 1", (target,)).fetchone()
             else:
                 lead = conn.execute(
-                    "SELECT id, company_name, email FROM leads WHERE LOWER(company_name) LIKE LOWER(?) ORDER BY updated_at DESC LIMIT 1",
+                    "SELECT id, company_name, email FROM leads WHERE LOWER(company_name) LIKE LOWER(?) ORDER BY COALESCE(human_last_outbound_at, human_last_nudge_at, created_at) DESC, id DESC LIMIT 1",
                     (f"%{target}%",),
                 ).fetchone()
             if not lead and "@" not in target:

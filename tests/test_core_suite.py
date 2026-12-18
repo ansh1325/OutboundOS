@@ -2382,6 +2382,155 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(det["email"], "tyler@apexrestoration.com")
         self.assertEqual(det["decision_maker"], "Tyler Reed")
 
+    def test_trust_reputation_and_revenue_guards(self):
+        from database import save_campaign, save_lead, save_outreach, add_email_account
+        from core.telegram_dot import telegram_dot
+        from core.sales_qa_gate import sales_qa_gate
+        from core.sequence_manager import sequence_manager
+        from core.lead_replenisher import is_clean_lead_email, is_doorway_slug_str, _clean_brand
+
+        cid = save_campaign(
+            "Water Damage Rescue",
+            "24/7 missed-call intake",
+            "Water Damage Restoration",
+            "Dallas, TX",
+            '{"campaign_mode":"missed_call_restoration"}',
+        )
+        acc_id = add_email_account(
+            "sender@rescueops.io",
+            "sender@rescueops.io",
+            "pw",
+            "smtp.gmail.com",
+            587,
+            "Ansh",
+            is_warmup=0,
+            daily_limit=30,
+        )
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-30 days') WHERE id = ?", (acc_id,))
+        conn.commit()
+        conn.close()
+        account_pool.invalidate_cache()
+
+        # 1. Telegram Dot /replies and /reply queries work cleanly on real leads schema (no updated_at)
+        hot_lid = save_lead(
+            cid,
+            {
+                "company_name": "Athens Plumbing Co",
+                "email": "liam@athensplumbing.com",
+                "location": "Athens, GA",
+                "phone": "(706) 555-0194",
+            },
+        )
+        conn = get_connection()
+        conn.execute("UPDATE leads SET status = 'hot_deal_in_progress' WHERE id = ?", (hot_lid,))
+        conn.commit()
+        conn.close()
+
+        replies_txt = telegram_dot.build_replies_text()
+        self.assertIn("Athens Plumbing Co", replies_txt)
+
+        sent_tg = []
+        async def _cap_tg(chat_id, text, reply_markup=None):
+            sent_tg.append(text)
+            return True
+
+        with patch.object(telegram_dot, "send_message", side_effect=_cap_tg):
+            asyncio.run(telegram_dot._stage_email_reply("1782280471", "Athens Plumbing Co | Sounds good, happy to help!"))
+        conn = get_connection()
+        app_row = conn.execute("SELECT action_type, summary FROM dot_approvals ORDER BY rowid DESC LIMIT 1").fetchone()
+        conn.close()
+        self.assertIsNotNone(app_row)
+        self.assertEqual(app_row["action_type"], "send_reply_email")
+        self.assertIn("liam@athensplumbing.com", app_row["summary"])
+
+        # 2. Reputation & Brand Guards: media news aliases, doorway slugs, raw domain brands, uninvited pricing
+        self.assertFalse(is_clean_lead_email("pressrelease@firstpost.com"))
+        self.assertFalse(is_clean_lead_email("news@ndtv.com"))
+        self.assertTrue(is_doorway_slug_str("bakersfieldwaterrestoration"))
+        self.assertTrue(is_doorway_slug_str("montgomerywaterrestoration"))
+        self.assertFalse(is_doorway_slug_str("athensplumbing"))
+
+        cleaned_brand = _clean_brand("www.NMDwellSmith.com", "nmdwellsmith")
+        self.assertEqual(cleaned_brand, "NM Dwell Smith")
+
+        raw_greet_qa = sales_qa_gate.grade_email(
+            "quick question",
+            "Hi www.NMDwellSmith.com,\n\nQuick question on after-hours calls.\n\n- Ansh",
+            step=1,
+        )
+        self.assertFalse(raw_greet_qa["passed"])
+        self.assertIn("bad_greeting:raw_domain_greeting", raw_greet_qa["issues"])
+        _, san_body = sales_qa_gate.sanitize_deterministic(
+            "quick question",
+            "Hi www.NMDwellSmith.com,\n\nQuick question on after-hours calls.\n\n- Ansh",
+            company_name="NM Dwell Smith",
+        )
+        self.assertTrue(san_body.startswith("Hi there,"))
+        self.assertNotIn("www.NMDwellSmith.com", san_body)
+
+        pricing_qa = sales_qa_gate.grade_email(
+            "Re: quick question",
+            "Hi there,\n\nIt is $97 after a 1-time setup for carrier-grade coverage.\n\n- Ansh",
+            step=2,
+        )
+        self.assertFalse(pricing_qa["passed"])
+        self.assertIn("uninvited_pricing_in_cold_touch", pricing_qa["issues"])
+        self.assertIn("jargon:carrier-grade", pricing_qa["issues"])
+
+        # 3. Revenue Recovery: SalesQAGate cancels dirty pre-drafted follow-up & regenerates clean Touch 2 in same tick
+        fu_lid = save_lead(
+            cid,
+            {
+                "company_name": "NM Dwell Smith",
+                "email": "owner@nmdwellsmith.com",
+                "location": "Dallas, TX",
+                "phone": "(505) 555-0144",
+            },
+        )
+        save_outreach(fu_lid, "email", "missed water calls in dallas", "Hi NM Dwell Smith team,\n\nHow do you catch after-hours calls?\n\n- Ansh", step=1)
+        conn = get_connection()
+        conn.execute("UPDATE leads SET status = 'contacted', assigned_account_id = ? WHERE id = ?", (acc_id, fu_lid))
+        conn.execute(
+            "UPDATE outreach SET status = 'sent', account_id = ?, sent_at = datetime('now', '-5 days'), message_id = '<t1@rescueops.io>' WHERE lead_id = ? AND sequence_step = 1",
+            (acc_id, fu_lid),
+        )
+        conn.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status) VALUES (?, ?, 'email', 'Re: missed water calls in dallas', 'Hi team,\n\nIt is $497 setup and $99/month for eliminating missed-call revenue.\n\n- Ansh', 2, 'drafted')",
+            (fu_lid, acc_id),
+        )
+        bad_draft_id = conn.execute("SELECT id FROM outreach WHERE lead_id = ? AND sequence_step = 2", (fu_lid,)).fetchone()["id"]
+        conn.commit()
+        conn.close()
+
+        async def _fake_send(*args, **kwargs):
+            return {
+                "success": True,
+                "simulated": False,
+                "account_used": "sender@rescueops.io",
+                "account_id": acc_id,
+                "message_id": "<t2@rescueops.io>",
+            }
+
+        with patch("core.safe_mailer.safe_mailer.is_within_business_hours", return_value=(True, "ok")), \
+             patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_send) as mock_send:
+            cad_res = asyncio.run(sequence_manager.process_active_cadence(cooldown_seconds=0))
+
+        self.assertEqual(cad_res["followups_sent"], 1)
+        self.assertEqual(mock_send.call_count, 1)
+        sent_body = (mock_send.call_args.kwargs.get("body") or (mock_send.call_args.args[2] if len(mock_send.call_args.args) > 2 else "")).lower()
+        self.assertNotIn("$497", sent_body)
+        self.assertNotIn("$99", sent_body)
+        self.assertNotIn("eliminating missed-call revenue", sent_body)
+
+        conn = get_connection()
+        old_row = conn.execute("SELECT status FROM outreach WHERE id = ?", (bad_draft_id,)).fetchone()
+        new_row = conn.execute("SELECT status, body FROM outreach WHERE lead_id = ? AND sequence_step = 2 AND id != ? ORDER BY id DESC LIMIT 1", (fu_lid, bad_draft_id)).fetchone()
+        conn.close()
+        self.assertEqual(old_row["status"], "cancelled")
+        self.assertIsNotNone(new_row)
+        self.assertEqual(new_row["status"], "sent")
+
 
 if __name__ == "__main__":
     unittest.main()

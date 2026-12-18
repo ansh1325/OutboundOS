@@ -158,6 +158,8 @@ def _find_bad_greeting(first_line: str) -> Optional[str]:
     if CORRUPT_SINGLE_SALUTATION_RE.match(low):
         return "corrupt_first_name"
     salutation = low.split(",", 1)[0] if "," in low else low[:50]
+    if re.search(r"(?:https?://|\bwww\.)|[a-z0-9-]+\.(?:com|net|org|io|co|biz|us|info)\b", salutation):
+        return "raw_domain_greeting"
     m_team = re.match(r"^(?:hi|hey|hello)\s+(.+?)\s+team$", (first_line or "").strip().split(",", 1)[0].strip(), re.IGNORECASE)
     if m_team:
         from core.clean_copywriter import is_valid_company_brand
@@ -230,11 +232,15 @@ class SalesQAGate:
             if j in low_all:
                 issues.append(f"jargon:{j}")
                 score -= 35
+        for extra_j in ("carrier-grade", "eliminating missed-call revenue"):
+            if extra_j in low_all and extra_j not in JARGON_PHRASES:
+                issues.append(f"jargon:{extra_j}")
+                score -= 35
         for p in PUSHY_SALES_PHRASES:
             if p in low_all:
                 issues.append(f"pushy_sales:{p}")
                 score -= 20
-        if "$497" in low_all or "$99" in low_all:
+        if "$497" in low_all or "$99" in low_all or "$97" in low_all or "1-time setup" in low_all or "one-time setup" in low_all:
             issues.append("uninvited_pricing_in_cold_touch")
             score -= 40
 

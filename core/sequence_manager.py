@@ -543,7 +543,26 @@ class SequenceManager:
                     if not qa_report.get("passed"):
                         print(f"[SalesQAGate] 🛑 Blocked & clearing Touch {next_step} draft for {latest['company_name']}: {qa_report.get('issues')}")
                         _exec_write([("UPDATE outreach SET status = 'cancelled', error_message = ? WHERE id = ?", (str(qa_report.get('issues', []))[:180], draft["id"]))])
-                        continue
+                        regen_draft = await self.generate_just_in_time_followup(latest, next_step, None, None, skip_llm=True)
+                        if regen_draft:
+                            r_subj, r_body, r_report = await sales_qa_gate.ensure_send_ready(
+                                regen_draft["subject"],
+                                regen_draft["body"],
+                                step=next_step,
+                                company_name=latest["company_name"],
+                                sender_name=prof_cad["sender_name"],
+                                mode=prof_cad["mode"],
+                                offer=prof_cad["offer"],
+                                icp=prof_cad["icp"],
+                            )
+                            if r_report.get("passed"):
+                                draft = regen_draft
+                                qa_subj, qa_body = r_subj, r_body
+                            else:
+                                _exec_write([("UPDATE outreach SET status = 'cancelled', error_message = ? WHERE id = ?", (str(r_report.get('issues', []))[:180], regen_draft["id"]))])
+                                continue
+                        else:
+                            continue
                     draft["subject"], draft["body"] = qa_subj, qa_body
 
                     print(f"[Cadence] Queueing Touch {next_step} follow-up to {latest['email']} ({latest['company_name']}) via account #{use_pref_acc}...")
@@ -920,7 +939,7 @@ class SequenceManager:
             "accounts_in_pool": summary.get("total_accounts", 0)
         }
 
-    async def generate_just_in_time_followup(self, lead: Dict[str, Any], step: int, cursor, conn) -> Optional[Dict[str, Any]]:
+    async def generate_just_in_time_followup(self, lead: Dict[str, Any], step: int, cursor, conn, skip_llm: bool = False) -> Optional[Dict[str, Any]]:
         """
         Just-in-Time Dynamic Followup Generator:
         - Generates Touch 2, 3, 4, 5 the exact day it is due using live SecondBrainOS learnings.
@@ -986,13 +1005,14 @@ class SequenceManager:
         goal = step_goals.get(step, list(step_goals.values())[-1])
 
         body = ""
-        try:
-            extra_ban = (
-                ""
-                if is_water
-                else 'NEVER mention missed-call SMS, homeowners, water damage, damage photos, or restoration workflows unless explicitly part of the offer. '
-            )
-            prompt = f"""
+        if not skip_llm:
+            try:
+                extra_ban = (
+                    ""
+                    if is_water
+                    else 'NEVER mention missed-call SMS, homeowners, water damage, damage photos, or restoration workflows unless explicitly part of the offer. '
+                )
+                prompt = f"""
 Write a concise, genuine, human follow-up email (25 to 60 words max, including greeting and "- {sender_name}" signature) in the same thread to {safe_company} in {city}.
 
 START WITH GREETING: "{greeting}"
@@ -1009,41 +1029,43 @@ STEP GOAL:
 HUMAN VOICE & UTILITY RULES:
 - {extra_ban}Sound unmistakably like a real person ({sender_name}) typing a brief email on Gmail - plain punctuation (zero unicode em-dashes like '—', normal hyphens '-' or commas only), zero corporate sales jargon, and zero uninvited 10-minute call/Calendly pushes!
 - STRICT ZERO-LIE RULE: NEVER invent recent storms, floods, cleanups, dates, or fake stats ("within 60 seconds before they bounce").
-- FORBIDDEN CLICHES: NEVER write "closing this file", "dispatcher is the bottleneck", "Just a quick thought from my end", "since we last spoke", "dial the next shop", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "$4,000-$8,000", "intake log", "capture flow", or "photo text-back".
+- STRICT ZERO-PRICING RULE: NEVER mention pricing, dollar amounts, setup fees, or monthly rates ($497, $99, $97, 1-time setup, one-time setup) in cold emails.
+- FORBIDDEN CLICHES: NEVER write "closing this file", "dispatcher is the bottleneck", "Just a quick thought from my end", "since we last spoke", "dial the next shop", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "$4,000-$8,000", "intake log", "capture flow", "photo text-back", "carrier-grade", or "eliminating missed-call revenue".
 - Keep to ONE casual question at the end (zero URLs in cold touches) and ALWAYS sign naturally as "- {sender_name}" or "Thanks,\n{sender_name}".
 - Return ONLY JSON with key "body".
 """
-            from core.sales_qa_gate import FAKE_EVENT_REGEX, PLACEHOLDER_PATTERN
-            llm_res = await llm.generate_json(prompt, "You write clear, brief, high-reply B2B follow-ups (30-65 words max) with zero spam phrases or invented events.")
-            raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
-            b_low = raw_body.lower()
-            has_bad = raw_body.count("?") > 1 or bool(PLACEHOLDER_PATTERN.search(raw_body)) or any(tok in b_low for tok in (
-                "riverside st", "maple st", "main st", "aurora award", "water regs", "you posted",
-                "posted last week", "walking out the door", "no strings attached", "pain right now",
-                "$4,000-$8,000", "$4,000‑$8,000", "thought from my end", "before dialing the next",
-                "dial the next shop", "tied up on a job", "smooth process", "aaron",
-                "recent flood", "flood response", "river road", "storm that flooded", "how our line works",
-                "slips through the cracks", "slip through the cracks", "while a crew is already on site",
-                "software builder", "i am a developer", "i'm a developer", "early test spots", "small tool",
-                "custom demo", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
-                "since we last spoke", "our system", "closing this file", "dispatcher is the bottleneck", "within 60 seconds",
-                "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo",
-            ))
-            import re as _re
-            g_fix = _re.match(r"^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s+(.+)$", raw_body, _re.IGNORECASE | _re.DOTALL)
-            if g_fix and "\n\n" not in raw_body[:60]:
-                sal_line = raw_body.split(",", 1)[0].strip() + ","
-                rem_txt = g_fix.group(2).strip()
-                if rem_txt and rem_txt[0].islower():
-                    rem_txt = rem_txt[0].upper() + rem_txt[1:]
-                raw_body = f"{sal_line}\n\n{rem_txt}"
-            has_fake_event = bool(FAKE_EVENT_REGEX.search(raw_body))
-            has_jargon = any(j in b_low for j in JARGON_PHRASES)
-            has_mode_leak = (not is_water) and any(t in b_low for t in ("homeowner", "damage photo", "water damage", "restoration crew"))
-            if raw_body and len(raw_body.split()) >= 14 and "calendly" not in b_low and "http" not in b_low and not has_bad and not has_mode_leak and not has_fake_event and not has_jargon:
-                body = sanitize_body(raw_body, max_words=80, sender_name=sender_name)
-        except Exception:
-            body = ""
+                from core.sales_qa_gate import FAKE_EVENT_REGEX, PLACEHOLDER_PATTERN
+                llm_res = await llm.generate_json(prompt, "You write clear, brief, high-reply B2B follow-ups (30-65 words max) with zero spam phrases or invented events.")
+                raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
+                b_low = raw_body.lower()
+                has_bad = raw_body.count("?") > 1 or bool(PLACEHOLDER_PATTERN.search(raw_body)) or any(tok in b_low for tok in (
+                    "riverside st", "maple st", "main st", "aurora award", "water regs", "you posted",
+                    "posted last week", "walking out the door", "no strings attached", "pain right now",
+                    "$4,000-$8,000", "$4,000‑$8,000", "thought from my end", "before dialing the next",
+                    "dial the next shop", "tied up on a job", "smooth process", "aaron",
+                    "recent flood", "flood response", "river road", "storm that flooded", "how our line works",
+                    "slips through the cracks", "slip through the cracks", "while a crew is already on site",
+                    "software builder", "i am a developer", "i'm a developer", "early test spots", "small tool",
+                    "custom demo", "money-back guarantee", "money back guarantee", "visual capture", "visual workflow",
+                    "since we last spoke", "our system", "closing this file", "dispatcher is the bottleneck", "within 60 seconds",
+                    "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo",
+                    "$497", "$99", "$97", "1-time setup", "one-time setup", "carrier-grade", "eliminating missed-call revenue",
+                ))
+                import re as _re
+                g_fix = _re.match(r"^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s+(.+)$", raw_body, _re.IGNORECASE | _re.DOTALL)
+                if g_fix and "\n\n" not in raw_body[:60]:
+                    sal_line = raw_body.split(",", 1)[0].strip() + ","
+                    rem_txt = g_fix.group(2).strip()
+                    if rem_txt and rem_txt[0].islower():
+                        rem_txt = rem_txt[0].upper() + rem_txt[1:]
+                    raw_body = f"{sal_line}\n\n{rem_txt}"
+                has_fake_event = bool(FAKE_EVENT_REGEX.search(raw_body))
+                has_jargon = any(j in b_low for j in JARGON_PHRASES)
+                has_mode_leak = (not is_water) and any(t in b_low for t in ("homeowner", "damage photo", "water damage", "restoration crew"))
+                if raw_body and len(raw_body.split()) >= 14 and "calendly" not in b_low and "http" not in b_low and not has_bad and not has_mode_leak and not has_fake_event and not has_jargon:
+                    body = sanitize_body(raw_body, max_words=80, sender_name=sender_name)
+            except Exception:
+                body = ""
 
         if not body:
             if is_job:
