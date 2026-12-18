@@ -17,7 +17,23 @@ POISON_SERP_HOSTS = (
     "nasa.gov", "noaa.gov", "nih.gov",
     "meesho.com", "meesho.io", "pmsuryaghar.gov.in", "protean-tinpan.com",
     "whatsapp.com", "kick.com", "flipkart.com", "indiamart.com",
-    "justdial.com", "sulekha.com", "gov.in", "nic.in",
+    "justdial.com", "sulekha.com", "tradeindia.com", "gov.in", "nic.in",
+    "firstpost.com", "timesofindia.com", "indiatimes.com", "ndtv.com",
+    "hindustantimes.com", "indianexpress.com", "rediff.com", "news18.com",
+    "livemint.com", "moneycontrol.com", "business-standard.com",
+    "financialexpress.com", "myntra.com", "nykaa.com", "zomato.com",
+    "swiggy.com", "paytm.com", "naukri.com", "shiksha.com",
+    "byjus.com", "vedantu.com", "in.search.yahoo.com",
+)
+
+NON_US_TLD_SUFFIXES = (
+    ".in", ".co.in", ".gov.in", ".nic.in", ".org.in", ".ac.in", ".edu.in",
+    ".pk", ".bd", ".ng", ".ru", ".cn", ".uk", ".de", ".fr", ".br", ".au", ".ph", ".za", ".vn", ".id",
+)
+
+_INDIA_POLLUTION_TOKENS = (
+    "meesho", "pmsuryaghar", "surya ghar", "yojana", "firstpost",
+    "indiamart", "justdial", "sulekha", "flipkart", "crore", "lakh",
 )
 
 NON_BUSINESS_HOSTS = {
@@ -26,23 +42,39 @@ NON_BUSINESS_HOSTS = {
 }
 
 
-def is_poisoned_url(href: str) -> bool:
-    """Return True if href points to an encyclopedia, dictionary, off-topic bot-trap, or generic gov/edu reference domain."""
+def is_poisoned_url(href: str, allow_global: bool = False) -> bool:
+    """Return True if href points to an encyclopedia, dictionary, Indian/off-region portal, or bot-trap host."""
+    raw = (href or "").strip()
+    if raw.startswith("/"):
+        return True
     try:
-        host = urlparse(href or "").netloc.lower().removeprefix("www.")
+        host = urlparse(raw).netloc.lower().removeprefix("www.")
     except Exception:
         return False
-    return bool(host and any(host == p or host.endswith("." + p) for p in POISON_SERP_HOSTS))
+    if not host:
+        return True
+    if any(host == p or host.endswith("." + p) for p in POISON_SERP_HOSTS):
+        return True
+    if (not allow_global) and (host.startswith("in.") or any(host.endswith(suf) for suf in NON_US_TLD_SUFFIXES)):
+        return True
+    return False
 
 
-def is_poisoned_serp_batch(rows: List[Dict[str, Any]]) -> bool:
-    """Detect degraded SERP batches dominated by Wikipedia, dictionary URLs, or single-domain bot-trap spam."""
-    sample = [r for r in (rows or [])[:8] if (r.get("href") or "").strip()]
+def is_poisoned_serp_batch(rows: List[Dict[str, Any]], allow_global: bool = False) -> bool:
+    """Detect degraded SERP batches dominated by Wikipedia, Indian IP redirects, /go/v1 stubs, or single-domain spam."""
+    sample = [r for r in (rows or [])[:10] if (r.get("href") or "").strip()]
     if not sample:
         return False
-    poison_cnt = sum(1 for r in sample if is_poisoned_url(r.get("href") or ""))
+    poison_cnt = sum(1 for r in sample if is_poisoned_url(r.get("href") or "", allow_global=allow_global))
     if poison_cnt >= max(1, (len(sample) + 1) // 2):
         return True
+    if not allow_global:
+        india_hits = sum(
+            1 for r in sample
+            if any(tok in f"{r.get('href', '')} {r.get('title', '')} {r.get('body', '')}".lower() for tok in _INDIA_POLLUTION_TOKENS)
+        )
+        if india_hits >= 2:
+            return True
     # Reject bot-trapped / hijacked SERPs where >=3 results collapse onto one unrelated root domain (e.g. youtube.com, stackoverflow.com)
     root_counts: Dict[str, int] = {}
     for r in sample:
@@ -82,8 +114,8 @@ def sanitize_website_url(href: str) -> str:
         return raw
 
 
-def filter_clean_serp_rows(raw_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Filter ads, relative/redirect junk, and poisoned encyclopedia URLs from SERP rows."""
+def filter_clean_serp_rows(raw_rows: List[Dict[str, Any]], allow_global: bool = False) -> List[Dict[str, Any]]:
+    """Filter ads, relative/redirect junk, and poisoned/regional URLs from SERP rows."""
     out: List[Dict[str, Any]] = []
     seen_urls = set()
     for r in raw_rows or []:
@@ -91,9 +123,9 @@ def filter_clean_serp_rows(raw_rows: List[Dict[str, Any]]) -> List[Dict[str, Any
         hl = href.lower()
         if not hl.startswith(("http://", "https://")):
             continue
-        if any(bad in hl for bad in ("bing.com/aclick", "googleadservices.com", "r.search.yahoo.com", "yahoo.com/preferences")):
+        if any(bad in hl for bad in ("bing.com/aclick", "googleadservices.com", "r.search.yahoo.com", "in.search.yahoo.com", "yahoo.com/preferences")):
             continue
-        if is_poisoned_url(href):
+        if is_poisoned_url(href, allow_global=allow_global):
             continue
         if href in seen_urls:
             continue
@@ -106,12 +138,13 @@ def filter_clean_serp_rows(raw_rows: List[Dict[str, Any]]) -> List[Dict[str, Any
 
 def ddg_search_clean(
     query: str,
-    backends: Tuple[str, ...] = ("yahoo", "bing"),
+    backends: Tuple[str, ...] = ("bing", "yahoo", "duckduckgo"),
     max_results: int = 15,
     timeout: int = 5,
     region: str = "us-en",
+    allow_global: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Run DDGS text search across backends, automatically discarding degraded Wikipedia and bot-trap batches."""
+    """Run DDGS text search across backends, automatically discarding degraded Wikipedia, regional India, and bot-trap batches."""
     for backend_name in backends:
         try:
             with DDGS(timeout=timeout) as ddg:
@@ -119,9 +152,9 @@ def ddg_search_clean(
                     raw = list(ddg.text(query, region=region, backend=backend_name, max_results=max_results))
                 except TypeError:
                     raw = list(ddg.text(query, backend=backend_name, max_results=max_results))
-                if not raw or is_poisoned_serp_batch(raw):
+                if not raw or is_poisoned_serp_batch(raw, allow_global=allow_global):
                     continue
-                clean = filter_clean_serp_rows(raw)
+                clean = filter_clean_serp_rows(raw, allow_global=allow_global)
                 if clean:
                     return clean
         except Exception:

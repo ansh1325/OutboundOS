@@ -234,8 +234,8 @@ def score_email_confidence(
         signals.append("Domain accepts catch-all addresses")
         return min(72, score), "risky_catch_all", signals
 
-    # Strictly penalize high-bounce generic roles (empirical 46.7% contact@ bounce rate) when unprobed via SMTP
-    high_risk_roles = ("contact@", "inquiries@", "inquiry@", "admin@", "support@", "reception@", "booking@", "workorders@", "frontdesk@", "alert@", "alerts@", "schedule@", "dot@")
+    # Strictly penalize high-bounce generic roles (empirical 46.7% contact@ bounce rate) and unauthenticated domains when unprobed via SMTP
+    high_risk_roles = ("contact@", "inquiries@", "inquiry@", "admin@", "support@", "reception@", "booking@", "workorders@", "frontdesk@", "alert@", "alerts@", "schedule@", "dot@", "pressrelease@", "press@", "pr@")
     if is_generic and smtp_state != "smtp_verified":
         if el.startswith(high_risk_roles):
             if on_site and domain_dns.get("has_spf") and domain_dns.get("has_dmarc") and domain_dns.get("provider") in ("Google Workspace", "Microsoft 365"):
@@ -243,12 +243,11 @@ def score_email_confidence(
                 return 64, "likely_valid", signals
             signals.append("High bounce risk: unprobed role prefix (contact@/admin@/support@)")
             return 42, "risky_unverified", signals
-        if not domain_dns.get("has_spf") or domain_dns.get("self_hosted_mx") or domain_dns.get("forwarding_mx"):
-            signals.append("High bounce risk: generic role address without SPF or hosted mail provider")
-            return 38, "risky_unverified", signals
-        if domain_dns.get("provider") in ("GoDaddy", "Custom SMTP", "Hostinger / Namecheap") and not domain_dns.get("has_dmarc"):
-            signals.append("Unprobed role address on shared/custom MX without DMARC")
-            return 56, "risky_unverified", signals
+        if on_site and domain_dns.get("has_spf") and domain_dns.get("has_dmarc") and domain_dns.get("provider") in ("Google Workspace", "Microsoft 365"):
+            signals.append("On-site generic role on SPF+DMARC Workspace/M365 domain (unprobed)")
+            return 68, "likely_valid", signals
+        signals.append("High bounce risk: unprobed generic role without verified SMTP or Workspace/M365 + SPF+DMARC auth")
+        return 46, "risky_unverified", signals
 
     if on_site:
         score = 72 + (6 if domain_dns.get("has_spf") else 0) + (4 if domain_dns.get("has_dmarc") else 0) + (2 if not is_generic else 0)
@@ -267,9 +266,8 @@ def score_email_confidence(
         return min(95, score), status, signals
 
     if matches_pattern:
-        score = 66 + (6 if domain_dns.get("has_spf") else 0) + (4 if domain_dns.get("has_dmarc") else 0) + (2 if not is_generic else 0)
-        signals.append("Matches inferred company domain pattern (unprobed)")
-        return min(79, score), "likely_valid", signals
+        signals.append("Unprobed inferred pattern guess (not found on-site or SMTP-confirmed)")
+        return 48, "risky_unverified", signals
 
     score = 54 + (6 if domain_dns.get("has_spf") else 0) + (4 if domain_dns.get("has_dmarc") else 0) - (8 if is_generic else 0)
     status = "likely_valid" if (score >= 66 and not is_generic) else ("risky_unverified" if is_generic else "mx_only")
@@ -310,7 +308,10 @@ def verify_email_sync(
         "confidence": conf,
         "status": status,
         "mx_valid": bool(dns_info.get("mx_valid")),
-        "high_bounce_risk": status in ("invalid", "risky_unverified") or (status == "mx_only" and el.startswith(GENERIC_ROLE_PREFIXES)),
+        "high_bounce_risk": (
+            status in ("invalid", "risky_unverified", "mx_only")
+            or (status == "risky_catch_all" and ((not on_site) or el.startswith(GENERIC_ROLE_PREFIXES)))
+        ),
         "provider": dns_info.get("provider", "None"),
         "has_spf": bool(dns_info.get("has_spf")),
         "has_dmarc": bool(dns_info.get("has_dmarc")),

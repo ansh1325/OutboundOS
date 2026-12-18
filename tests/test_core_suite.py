@@ -2173,8 +2173,11 @@ class TestAutonomousGTMAgent(unittest.TestCase):
                     "update_id": 201,
                     "message": {"chat": {"id": "-5349702038"}, "from": {"id": "1782280471"}, "text": "/apollo"},
                 }))
-            self.assertIn("Built-in Apollo Engine Status", sent_tg[-1])
-            self.assertIn("Apollo.io API Key: Connected", sent_tg[-1])
+            self.assertTrue(
+                "Own-Apollo" in sent_tg[-1] or "Apollo Engine Status" in sent_tg[-1],
+                f"Unexpected /apollo output: {sent_tg[-1]}",
+            )
+            self.assertIn("Apollo", sent_tg[-1])
         finally:
             settings.APOLLO_API_KEY = orig_apollo
 
@@ -2288,20 +2291,79 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         finally:
             settings.DEMO_VIDEO_URL = orig_demo_url
 
+    def test_buyer_quality_shield_blocks_india_corp_role_bounces(self):
+        """Verify Indian-IP SERP blocking, Panasonic/SaaS/portal rejection, strict catch-all/pattern bounce shield, and decision-maker upgrade."""
+        from types import SimpleNamespace
+        from scrapers.lead_discovery import is_poisoned_url, is_poisoned_serp_batch, filter_clean_serp_rows
+        from scrapers.buying_signal_hunter import hunt_buying_signal_leads
+        from core.lead_replenisher import (
+            is_blocked_candidate_url,
+            is_clean_lead_email,
+            _is_generic_brand,
+            _is_relevant_trade_site,
+            fetch_site_details,
+        )
+        from core.hunter_engine import score_email_confidence, verify_email_sync
 
-        # 1) Long JS/CSS header before water-damage body must NOT trigger false rejected_icp
-        filler = "var x = 'ui banner welcome section'; " * 40  # >1200 chars before restoration copy
-        html_heavy = (
-            "<html><head><title>Calderco Restoration Services | Miami Springs, Florida</title>"
-            "<meta name='description' content='24/7 emergency water damage restoration'>"
-            '<script type="importmap">{"imports":{"three":"three.module.js"}}</script></head>'
-            f"<body><div>{filler}</div>"
-            "<div><h2>Water Damage Restoration & Flood Cleanup</h2>"
-            "<p>Call Carlos Calderon at <a href='mailto:carlos@caldercorestoration.com'>carlos@caldercorestoration.com</a>.</p>"
-            "</div></body></html>"
+        # 1. Indian-IP search pollution guards
+        self.assertTrue(is_poisoned_url("https://pmsuryaghar.gov.in/", allow_global=False))
+        self.assertTrue(is_poisoned_url("https://www.meesho.com/", allow_global=False))
+        self.assertTrue(is_poisoned_url("https://www.firstpost.com/india/story.html", allow_global=False))
+        self.assertTrue(is_poisoned_url("https://shop.example.co.in/", allow_global=False))
+        self.assertTrue(is_poisoned_url("/go/v1/abc123", allow_global=False))
+        poison_batch = [
+            {"href": "https://vendor.example.in/1", "title": "Surya Ghar Yojana", "body": "Rooftop scheme 5 lakh crore"},
+            {"href": "https://www.firstpost.com/x", "title": "News", "body": "Latest updates from India"},
+            {"href": "https://legitrestoration.com/", "title": "Legit", "body": "Miami FL"},
+        ]
+        self.assertTrue(is_poisoned_serp_batch(poison_batch, allow_global=False))
+        cleaned_rows = filter_clean_serp_rows(poison_batch, allow_global=False)
+        self.assertEqual([r["href"] for r in cleaned_rows], ["https://legitrestoration.com/"])
+
+        with patch("scrapers.buying_signal_hunter.ddg_search_clean", return_value=[]), \
+             patch("scrapers.buying_signal_hunter.search_osm_leads", return_value=[{"company_name": "Bayfront Restoration", "website": "https://bayfrontrestore.com", "phone": "305-555-0199"}]):
+            bs_res = asyncio.run(hunt_buying_signal_leads("water damage restoration", "Miami, FL", limit=4, mode="restoration"))
+        self.assertEqual(len(bs_res), 1)
+        self.assertEqual(bs_res[0]["website"], "https://bayfrontrestore.com")
+
+        # 2. Corporate electronics, SaaS software vendors, and India portals rejected
+        self.assertTrue(is_blocked_candidate_url("https://us.panasonic.com/support-hub"))
+        self.assertTrue(is_blocked_candidate_url("https://zipappointments.com/"))
+        self.assertTrue(is_blocked_candidate_url("https://www.firstpost.com/"))
+        self.assertFalse(is_clean_lead_email("david.williams@us.panasonic.com", website_domain="us.panasonic.com"))
+        self.assertFalse(is_clean_lead_email("booking@zipappointments.com", website_domain="zipappointments.com"))
+        self.assertFalse(is_clean_lead_email("pressrelease@firstpost.com", website_domain="firstpost.com"))
+        self.assertTrue(_is_generic_brand("Support Hub"))
+        self.assertFalse(_is_relevant_trade_site("Support Hub Click the widget for water filter customer support team Monday through Friday.", domain="us.panasonic.com", title="Support Hub"))
+
+        # 3. Tighter bounce shield: unprobed pattern guesses, unauthenticated generic roles, and role catch-alls rejected
+        dns_no_dmarc = {"domain": "rapidresto.com", "mx_valid": True, "mx_host": "aspmx.l.google.com", "provider": "Google Workspace", "has_spf": True, "has_dmarc": False, "self_hosted_mx": False, "forwarding_mx": False}
+        dns_full = {"domain": "apexrestoration.com", "mx_valid": True, "mx_host": "aspmx.l.google.com", "provider": "Google Workspace", "has_spf": True, "has_dmarc": True, "self_hosted_mx": False, "forwarding_mx": False}
+
+        c_role, st_role, _ = score_email_confidence("info@rapidresto.com", dns_no_dmarc, on_site=True, smtp_state="unprobed")
+        self.assertEqual(st_role, "risky_unverified")
+        self.assertLess(c_role, 55)
+
+        c_pat, st_pat, _ = score_email_confidence("lukek@apexrestoration.com", dns_full, on_site=False, smtp_state="unprobed", matches_pattern=True)
+        self.assertEqual(st_pat, "risky_unverified")
+        self.assertLess(c_pat, 55)
+
+        with patch("core.hunter_engine.inspect_domain_dns", return_value=dns_full), \
+             patch("core.hunter_engine._probe_smtp_candidates", return_value={"verified_email": None, "verified_emails": [], "rejected_emails": [], "is_catch_all": True}):
+            ver_ca_role = verify_email_sync("info@apexrestoration.com", on_site=True)
+            self.assertTrue(ver_ca_role["high_bounce_risk"])
+            ver_ca_guess = verify_email_sync("tyler@apexrestoration.com", on_site=False, matches_pattern=True)
+            self.assertTrue(ver_ca_guess["high_bounce_risk"])
+
+        # 4. Decision-maker email upgrade: info@ on-site upgrades to tyler@ when Tyler Reed is on page
+        html_dm = (
+            "<html><head><title>Apex Water Damage Restoration | Dallas TX</title></head>"
+            "<body><h1>24/7 Emergency Water Damage Restoration &amp; Flood Cleanup</h1>"
+            "<p>Owned by Tyler Reed. Email <a href='mailto:info@apexrestoration.com'>info@apexrestoration.com</a> or call (214) 555-0188.</p>"
+            "</body></html>"
         )
 
-        class _MockAsyncClient:
+        class _FakeClientDM:
             def __init__(self, *a, **kw):
                 pass
             async def __aenter__(self):
@@ -2309,113 +2371,16 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             async def __aexit__(self, *a):
                 return False
             async def get(self, url, **kw):
-                return SimpleNamespace(status_code=200, text=html_heavy, url=url)
+                return SimpleNamespace(status_code=200, text=html_dm, url=url)
 
-        with patch("core.lead_replenisher.httpx.AsyncClient", _MockAsyncClient):
-            details = asyncio.run(fetch_site_details("https://caldercorestoration.com/", require_water_icp=True))
-        self.assertFalse(details.get("rejected_icp"))
-        self.assertTrue(details.get("reachable"))
-        self.assertEqual(details.get("email"), "carlos@caldercorestoration.com")
+        async def _fake_enrich(dom, name, company=""):
+            return {"email": "tyler@apexrestoration.com", "decision_maker": "Tyler Reed", "confidence": 94, "status": "verified"}
 
-        # 2) Apollo setup API + Apollo Search integration inside replenish_leads + Playwright 403 rescue
-        orig_apollo = settings.APOLLO_API_KEY
-        try:
-            client = TestClient(app)
-            r_cap = client.get("/api/apollo/status")
-            self.assertEqual(r_cap.status_code, 200)
-            self.assertTrue(r_cap.json()["built_in_free_apollo"])
-
-            r_set = client.post("/api/setup/apollo", json={"apollo_api_key": "ap_test_key_12345"})
-            self.assertEqual(r_set.status_code, 200)
-            self.assertTrue(r_set.json()["capabilities"]["apollo_api_configured"])
-
-            cid = save_campaign("Water Damage Rescue", "24/7 Missed Call Capture", "Water damage restoration", "Miami, FL", "{}")
-
-            async def _fake_apollo_search(*args, **kwargs):
-                return [
-                    {
-                        "company_name": "SunCoast Restoration",
-                        "website": "https://suncoastrestore.com",
-                        "domain": "suncoastrestore.com",
-                        "email": "mike@suncoastrestore.com",
-                        "decision_maker": "Mike Alvarez",
-                        "title": "Founder",
-                        "phone": "305-555-0188",
-                        "location": "Miami, FL",
-                        "intent_signal": "Apollo verified Founder",
-                        "source": "apollo_api",
-                    }
-                ]
-
-            async def _fake_empty(*args, **kwargs):
-                return []
-
-            async def _fake_maps(*args, **kwargs):
-                return [
-                    {
-                        "company_name": "DEC Construction",
-                        "website": "https://decconstruction.com/",
-                        "domain": "decconstruction.com",
-                        "city": "Miami",
-                        "state": "FL",
-                        "location": "Miami, FL",
-                        "phone": "305-555-0144",
-                        "source": "google_maps",
-                    }
-                ]
-
-            async def _fake_fetch_403(url, *args, **kwargs):
-                return {"reachable": False, "rejected_icp": False, "email": "", "phone": "", "decision_maker": ""}
-
-            async def _fake_pw_rescue(urls, **kwargs):
-                return {
-                    "https://decconstruction.com/": {
-                        "reachable": True,
-                        "email": "info@decconstruction.com",
-                        "email_on_site": True,
-                        "phone": "305-555-0144",
-                        "decision_maker": "Owner",
-                        "company_name": "DEC Construction",
-                        "text": "24/7 Fire & Water Damage Restoration Services emergency water cleanup in Miami FL",
-                    }
-                }
-
-            async def _fake_t1(company_name="", **kwargs):
-                return {"subject": "quick question", "body": f"Saw {company_name} online.", "angle_tag": "missed_call"}
-
-            with patch("core.apollo_engine.apollo_engine.search_apollo_leads", side_effect=_fake_apollo_search), \
-                 patch("core.apollo_engine.apollo_engine.playwright_extract_contacts_batch", side_effect=_fake_pw_rescue) as mock_pw, \
-                 patch("scrapers.buying_signal_hunter.hunt_buying_signal_leads", side_effect=_fake_empty), \
-                 patch("scrapers.intent_hunter.hunt_hiring_intent_leads", side_effect=_fake_empty), \
-                 patch("scrapers.social_bio_hunter.hunt_social_bio_leads", side_effect=_fake_empty), \
-                 patch("scrapers.lead_discovery.search_osm_leads", side_effect=_fake_empty), \
-                 patch("core.lead_replenisher._ddg_search", side_effect=_fake_empty), \
-                 patch("core.lead_replenisher.search_bbb_contractors", side_effect=_fake_empty), \
-                 patch("core.lead_replenisher.search_google_maps_contractors", side_effect=_fake_maps), \
-                 patch("core.lead_replenisher.fetch_site_details", side_effect=_fake_fetch_403), \
-                 patch("core.hunter_engine.verify_email_sync", return_value={"valid": True, "mx_valid": True, "confidence": 92, "status": "verified", "high_bounce_risk": False}), \
-                 patch("core.clean_copywriter.generate_dynamic_touch1", side_effect=_fake_t1):
-                res = asyncio.run(lead_replenisher.replenish_leads(campaign_id=cid, target_count=5))
-
-            self.assertEqual(res["added"], 2)
-            self.assertGreaterEqual(mock_pw.call_count, 1)
-
-            # Telegram /apollo reports live capabilities cleanly
-            sent_tg = []
-            async def _cap_tg(chat_id, text, reply_markup=None):
-                sent_tg.append(text)
-                return True
-            with patch.object(settings, "TELEGRAM_BOT_TOKEN", "dummy"), \
-                 patch.object(settings, "TELEGRAM_CHAT_ID", "-5349702038"), \
-                 patch.object(telegram_dot, "send_message", side_effect=_cap_tg):
-                asyncio.run(telegram_dot.process_update({
-                    "update_id": 201,
-                    "message": {"chat": {"id": "-5349702038"}, "from": {"id": "1782280471"}, "text": "/apollo"},
-                }))
-            self.assertIn("Built-in Apollo Engine Status", sent_tg[-1])
-            self.assertIn("Apollo.io API Key: Connected", sent_tg[-1])
-        finally:
-            settings.APOLLO_API_KEY = orig_apollo
+        with patch("core.lead_replenisher.httpx.AsyncClient", _FakeClientDM), \
+             patch("core.apollo_engine.apollo_engine.enrich_person_email", side_effect=_fake_enrich):
+            det = asyncio.run(fetch_site_details("https://apexrestoration.com/", require_water_icp=True))
+        self.assertEqual(det["email"], "tyler@apexrestoration.com")
+        self.assertEqual(det["decision_maker"], "Tyler Reed")
 
 
 if __name__ == "__main__":

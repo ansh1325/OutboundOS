@@ -2,7 +2,7 @@ import asyncio
 import re
 from typing import List, Dict, Any
 from urllib.parse import urlparse
-from scrapers.lead_discovery import ddg_search_clean, is_poisoned_url
+from scrapers.lead_discovery import ddg_search_clean, is_poisoned_url, search_osm_leads
 
 EXCLUDED_HOSTS = {
     "yelp.com", "angi.com", "bbb.org", "thumbtack.com", "homeadvisor.com",
@@ -10,7 +10,14 @@ EXCLUDED_HOSTS = {
     "reddit.com", "porch.com", "nextdoor.com", "mapquest.com", "google.com",
     "bing.com", "youtube.com", "meesho.com", "meesho.io", "whatsapp.com",
     "kick.com", "flipkart.com", "indiamart.com", "justdial.com", "sulekha.com",
-    "protean-tinpan.com", "pmsuryaghar.gov.in", "stackoverflow.com",
+    "tradeindia.com", "protean-tinpan.com", "pmsuryaghar.gov.in", "stackoverflow.com",
+    "firstpost.com", "timesofindia.com", "indiatimes.com", "ndtv.com",
+    "hindustantimes.com", "indianexpress.com", "rediff.com",
+    "panasonic.com", "samsung.com", "lg.com", "sony.com", "whirlpool.com",
+    "honeywell.com", "bosch.com", "kohler.com", "homedepot.com", "lowes.com",
+    "walmart.com", "amazon.com", "costco.com", "target.com", "wayfair.com",
+    "zipappointments.com", "calendly.com", "zendesk.com", "freshdesk.com",
+    "hubspot.com", "salesforce.com", "servicetitan.com", "housecallpro.com", "jobber.com",
 }
 
 
@@ -35,6 +42,7 @@ async def hunt_buying_signal_leads(
         eff_mode == "missed_call_restoration"
         or (eff_mode == "auto" and any(k in clean_niche.lower() for k in ("water damage", "restoration", "flood", "mold", "plumb", "hvac", "roof")))
     )
+    allow_global = (eff_mode == "job_search") or clean_loc.lower() in ("", "global", "remote", "worldwide")
 
     if is_restoration:
         queries = [
@@ -60,7 +68,7 @@ async def hunt_buying_signal_leads(
     async def _run_query(q: str) -> List[Dict[str, Any]]:
         try:
             return await asyncio.wait_for(
-                loop.run_in_executor(None, ddg_search_clean, q, ("yahoo", "bing"), max(15, limit * 2), 6),
+                loop.run_in_executor(None, lambda: ddg_search_clean(q, backends=("bing", "yahoo"), max_results=max(15, limit * 2), timeout=6, region="us-en", allow_global=allow_global)),
                 timeout=14.0,
             )
         except Exception as e:
@@ -75,11 +83,11 @@ async def hunt_buying_signal_leads(
             href = (item.get("href") or "").strip()
             title = (item.get("title") or "").strip()
             snippet = (item.get("body") or "").strip()
-            if not href or not title or is_poisoned_url(href):
+            if not href or not title or is_poisoned_url(href, allow_global=allow_global):
                 continue
             parsed = urlparse(href)
             host = (parsed.netloc or "").lower().removeprefix("www.")
-            if not host or any(ex in host for ex in EXCLUDED_HOSTS) or host.endswith((".gov.in", ".nic.in")):
+            if not host or any(ex in host for ex in EXCLUDED_HOSTS) or host.endswith((".gov.in", ".nic.in", ".co.in", ".in")):
                 continue
             if host in seen_hosts:
                 continue
@@ -106,5 +114,27 @@ async def hunt_buying_signal_leads(
             })
             if len(discovered) >= limit:
                 break
+
+    if clean_loc and len(discovered) < limit and eff_mode != "job_search":
+        try:
+            osm_hits = await search_osm_leads(clean_niche, clean_loc, limit=max(4, limit - len(discovered)), allow_global=allow_global)
+            for oh in osm_hits:
+                w = (oh.get("website") or "").strip()
+                parsed = urlparse(w)
+                host = (parsed.netloc or "").lower().removeprefix("www.")
+                if not host or host in seen_hosts or is_poisoned_url(w, allow_global=allow_global):
+                    continue
+                seen_hosts.add(host)
+                discovered.append({
+                    "company_name": oh.get("company_name") or host,
+                    "website": f"{parsed.scheme or 'https'}://{parsed.netloc}",
+                    "title": oh.get("company_name") or "",
+                    "intent_signal": f"Local geo-verified {clean_niche} operator in {clean_loc}",
+                    "source": "buying_signal",
+                })
+                if len(discovered) >= limit:
+                    break
+        except Exception:
+            pass
 
     return discovered
