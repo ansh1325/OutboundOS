@@ -43,6 +43,8 @@ HALLUCINATION_PHRASES = (
     "i am the founder at",
     "currently live for",
     "live for a few",
+    "found a issue",
+    "found an issue with the",
 )
 
 JARGON_PHRASES = (
