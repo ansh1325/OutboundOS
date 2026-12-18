@@ -133,6 +133,14 @@ class KillSwitchRequest(BaseModel):
     enabled: Optional[bool] = None
 
 
+class DotCommandRequest(BaseModel):
+    text: str
+
+
+class DotCallbackRequest(BaseModel):
+    data: str
+
+
 class HunterSaveLeadRequest(BaseModel):
     company_name: str
     email: str
@@ -175,10 +183,27 @@ async def get_telegram_dot_status():
         "telegram_configured": bool(telegram_dot.token),
         "polling_active": bool(telegram_dot._running),
         "bot_username": telegram_dot._bot_username,
+        "telegram_url": f"https://t.me/{telegram_dot._bot_username}" if telegram_dot._bot_username else "",
         "authorized_chat_count": len(telegram_dot.allowed_chat_ids()),
         "recent_goals": get_recent_agent_goals(limit=8),
         "memories": get_dot_memories(limit=12),
     }
+
+
+@app.post("/api/dot/command")
+async def run_dot_command(req: DotCommandRequest):
+    """Runs any Personal Dot command or plain-English instruction cleanly from the browser console."""
+    from core.telegram_dot import telegram_dot
+    msgs = await telegram_dot.run_local_command(req.text)
+    return {"ok": True, "messages": msgs}
+
+
+@app.post("/api/dot/callback")
+async def run_dot_callback(req: DotCallbackRequest):
+    """Executes any Personal Dot inline button or approval callback cleanly from the browser console."""
+    from core.telegram_dot import telegram_dot
+    msgs = await telegram_dot.run_local_callback(req.data)
+    return {"ok": True, "messages": msgs}
 
 @app.get("/api/dot/goals")
 async def get_telegram_dot_goals():
@@ -294,6 +319,14 @@ async def chat_ui():
     if not chat_file.exists():
         raise HTTPException(status_code=404, detail="Chat template not found")
     return HTMLResponse(content=chat_file.read_text(encoding="utf-8"))
+
+
+@app.get("/dot", response_class=HTMLResponse)
+async def dot_console_ui():
+    dot_file = TEMPLATES_DIR / "dot.html"
+    if not dot_file.exists():
+        raise HTTPException(status_code=404, detail="Personal Dot template not found")
+    return HTMLResponse(content=dot_file.read_text(encoding="utf-8"))
 
 @app.post("/api/chat/session")
 async def create_chat_session():

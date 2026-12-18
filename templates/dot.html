@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Personal Dot Console | OutboundOS</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Plus Jakarta Sans', sans-serif; }
+        .mono { font-family: 'JetBrains Mono', monospace; }
+        .glass { background: rgba(15, 23, 42, 0.78); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.08); }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased flex flex-col">
+    <header class="border-b border-slate-800 bg-slate-900/60 sticky top-0 z-50 backdrop-blur-md">
+        <div class="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
+            <div class="flex items-center space-x-3">
+                <a href="/" class="h-9 w-9 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-500 flex items-center justify-center font-black text-lg text-white shadow-lg shadow-emerald-500/20">
+                    🤖
+                </a>
+                <div>
+                    <span class="font-extrabold text-base tracking-tight text-white flex items-center gap-2">
+                        Personal Dot <span id="tgStatusPill" class="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Checking...</span>
+                    </span>
+                    <span class="text-xs text-slate-400 block -mt-0.5">Instant Control via Browser or Telegram (@Rreachoutbot)</span>
+                </div>
+            </div>
+
+            <div class="flex items-center space-x-2 text-xs">
+                <a id="openTelegramBtn" href="https://t.me/Rreachoutbot" target="_blank" rel="noopener"
+                   class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow-md shadow-emerald-600/25 transition flex items-center gap-1.5">
+                    <span>✈️</span> Open Telegram Bot
+                </a>
+                <a href="/" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition font-semibold">Dashboard</a>
+                <a href="/followups" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition font-semibold">Follow-ups</a>
+                <a href="/crm" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition font-semibold">CRM</a>
+            </div>
+        </div>
+    </header>
+
+    <main class="flex-1 max-w-6xl w-full mx-auto px-6 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <!-- Left: Quick Actions + Status -->
+        <aside class="lg:col-span-4 space-y-5">
+            <section class="glass rounded-2xl p-5 space-y-3">
+                <div class="flex items-center justify-between">
+                    <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300">One-Click Controls</h2>
+                    <button onclick="loadDotState()" class="text-xs text-blue-400 hover:text-blue-300">Refresh</button>
+                </div>
+                <div class="grid grid-cols-2 gap-2 text-xs font-semibold">
+                    <button onclick="runCallback('dot:status')" class="px-3 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-left">📊 Live Status</button>
+                    <button onclick="runCallback('dot:accounts')" class="px-3 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-left">🔑 Accounts</button>
+                    <button onclick="runCallback('dot:find25')" class="px-3 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-left">🔎 Find 25 Leads</button>
+                    <button onclick="runCallback('dot:wave')" class="px-3 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-left">🚀 Run Wave</button>
+                    <button onclick="runCallback('dot:replies')" class="px-3 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-left">💬 Replies</button>
+                    <button onclick="runCallback('dot:poll_inbox')" class="px-3 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-left">🔄 Poll Inbox</button>
+                    <button onclick="runCommand('/apollo')" class="px-3 py-2.5 rounded-xl bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-left">🛰️ Own-Apollo</button>
+                    <button onclick="runCallback('dot:toggle_pause')" class="px-3 py-2.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 text-left">⏸ Pause / Resume</button>
+                </div>
+            </section>
+
+            <section class="glass rounded-2xl p-5 space-y-3">
+                <h2 class="text-sm font-bold uppercase tracking-wider text-slate-300">Recent Goals & Memory</h2>
+                <div id="dotGoalsList" class="space-y-2 text-xs text-slate-300">Loading...</div>
+                <div class="pt-2 border-t border-slate-800">
+                    <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Saved Rules</div>
+                    <div id="dotMemoryList" class="space-y-1 text-xs text-slate-400">None</div>
+                </div>
+            </section>
+        </aside>
+
+        <!-- Right: Dot Chat Console -->
+        <section class="lg:col-span-8 glass rounded-2xl p-5 flex flex-col min-h-[560px] max-h-[78vh]">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-800">
+                <div>
+                    <h1 class="text-base font-bold text-white">Dot Command & Plain-English Console</h1>
+                    <p class="text-xs text-slate-400">Try <code class="text-emerald-300">/status</code>, <code class="text-emerald-300">find 25 plumbers in Florida</code>, <code class="text-emerald-300">/linkedin water damage | Atlanta</code>, or <code class="text-emerald-300">/replies</code></p>
+                </div>
+            </div>
+
+            <div id="chatFeed" class="flex-1 overflow-y-auto py-4 space-y-3 pr-1"></div>
+
+            <form id="dotForm" class="pt-3 border-t border-slate-800 flex gap-2">
+                <input id="dotInput" type="text" autocomplete="off"
+                       placeholder="Message Personal Dot (or type /status, /menu, /find 25, /replies, remember <rule>)..."
+                       class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                <button type="submit" id="sendBtn"
+                        class="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm transition">
+                    Send
+                </button>
+            </form>
+        </section>
+    </main>
+
+    <script>
+        const feed = document.getElementById('chatFeed');
+        const input = document.getElementById('dotInput');
+        const form = document.getElementById('dotForm');
+
+        function appendBubble(role, text, markup) {
+            const wrap = document.createElement('div');
+            wrap.className = role === 'user' ? 'flex justify-end' : 'flex justify-start';
+            const card = document.createElement('div');
+            card.className = role === 'user'
+                ? 'max-w-[82%] bg-blue-600/25 border border-blue-500/40 rounded-2xl px-4 py-2.5 text-sm text-slate-100 whitespace-pre-wrap'
+                : 'max-w-[92%] bg-slate-900/90 border border-slate-700/80 rounded-2xl px-4 py-3 text-sm text-slate-100 whitespace-pre-wrap font-mono text-[12.5px] leading-relaxed';
+            card.textContent = text;
+
+            if (markup && Array.isArray(markup.inline_keyboard)) {
+                const kb = document.createElement('div');
+                kb.className = 'mt-3 flex flex-wrap gap-2 font-sans';
+                for (const row of markup.inline_keyboard) {
+                    for (const btn of row) {
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.textContent = btn.text;
+                        b.className = 'px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-semibold text-white transition';
+                        b.onclick = () => runCallback(btn.callback_data);
+                        kb.appendChild(b);
+                    }
+                }
+                card.appendChild(kb);
+            }
+            wrap.appendChild(card);
+            feed.appendChild(wrap);
+            feed.scrollTop = feed.scrollHeight;
+        }
+
+        async function runCommand(cmdText) {
+            const clean = (cmdText || '').trim();
+            if (!clean) return;
+            appendBubble('user', clean);
+            try {
+                const res = await fetch('/api/dot/command', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ text: clean })
+                });
+                const data = await res.json();
+                for (const m of (data.messages || [])) {
+                    appendBubble('dot', m.text, m.reply_markup);
+                }
+                loadDotState();
+            } catch (err) {
+                appendBubble('dot', 'Error contacting Dot: ' + err);
+            }
+        }
+
+        async function runCallback(cbData) {
+            try {
+                const res = await fetch('/api/dot/callback', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ data: cbData })
+                });
+                const data = await res.json();
+                for (const m of (data.messages || [])) {
+                    appendBubble('dot', m.text, m.reply_markup);
+                }
+                loadDotState();
+            } catch (err) {
+                appendBubble('dot', 'Action error: ' + err);
+            }
+        }
+
+        async function loadDotState() {
+            try {
+                const res = await fetch('/api/dot/status');
+                const st = await res.json();
+                const pill = document.getElementById('tgStatusPill');
+                pill.textContent = st.polling_active ? 'Telegram Online' : 'Local Mode';
+                if (st.telegram_url) {
+                    const btn = document.getElementById('openTelegramBtn');
+                    btn.href = st.telegram_url;
+                    btn.innerHTML = '<span>✈️</span> Open @' + st.bot_username;
+                }
+                const gl = document.getElementById('dotGoalsList');
+                gl.innerHTML = (st.recent_goals || []).length
+                    ? st.recent_goals.slice(0, 5).map(g => `<div class="p-2 rounded-lg bg-slate-900/70 border border-slate-800"><span class="font-bold text-slate-200">#${g.id} [${g.status}]</span> ${g.goal_text}${g.result_summary ? '<div class="text-[11px] text-emerald-400 mt-0.5">' + g.result_summary + '</div>' : ''}</div>`).join('')
+                    : '<div class="text-slate-500">No goals queued yet.</div>';
+                const ml = document.getElementById('dotMemoryList');
+                ml.innerHTML = (st.memories || []).length
+                    ? st.memories.slice(0, 6).map(m => `<div>• <span class="text-slate-300">${m.key}:</span> ${m.value}</div>`).join('')
+                    : '<div class="text-slate-500">Type "remember <rule>" to teach Dot.</div>';
+            } catch (_) {}
+        }
+
+        form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const txt = input.value;
+            input.value = '';
+            runCommand(txt);
+        });
+
+        loadDotState();
+        runCallback('dot:status');
+    </script>
+</body>
+</html>

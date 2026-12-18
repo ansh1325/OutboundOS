@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     ALERT_EMAIL: str = os.getenv("ALERT_EMAIL", "") # Personal phone email (Gmail/iCloud) for instant push alerts
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
     TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
+    ADMIN_TELEGRAM_CHAT_ID: str = os.getenv("ADMIN_TELEGRAM_CHAT_ID", "")
     DISCORD_WEBHOOK_URL: str = os.getenv("DISCORD_WEBHOOK_URL", "")
     NTFY_TOPIC: str = os.getenv("NTFY_TOPIC", "") # Free instant phone push via ntfy.sh app (zero signup)
 

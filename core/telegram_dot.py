@@ -1,4 +1,5 @@
 import asyncio
+import contextvars
 import json
 import os
 import re
@@ -6,6 +7,11 @@ import smtplib
 import uuid
 from typing import Any, Dict, List, Optional, Set, Tuple
 import httpx
+
+_LOCAL_CAPTURE_SINK: contextvars.ContextVar[Optional[List[Dict[str, Any]]]] = contextvars.ContextVar(
+    "_local_dot_sink",
+    default=None,
+)
 
 from config import settings
 from database import (
@@ -74,6 +80,7 @@ class TelegramDotAgent:
         ids: Set[str] = set()
         raw_sources = (
             getattr(settings, "TELEGRAM_CHAT_ID", "") or "",
+            getattr(settings, "ADMIN_TELEGRAM_CHAT_ID", "") or "",
             os.getenv("TELEGRAM_CHAT_ID", ""),
             os.getenv("ADMIN_TELEGRAM_CHAT_ID", ""),
         )
@@ -85,7 +92,9 @@ class TelegramDotAgent:
         return ids
 
     def is_authorized(self, chat_id: Any, user_id: Any = None) -> bool:
-        """Strictly permits only owner-configured chat or admin IDs."""
+        """Strictly permits only owner-configured chat or admin IDs (or local /dot console)."""
+        if _LOCAL_CAPTURE_SINK.get() is not None:
+            return True
         allowed = self.allowed_chat_ids()
         if not allowed:
             return False
@@ -121,7 +130,13 @@ class TelegramDotAgent:
         text: str,
         reply_markup: Optional[Dict[str, Any]] = None,
     ) -> bool:
-        """Sends plain-text messages (with optional inline keyboard on last chunk)."""
+        """Sends plain-text messages (or captures locally for /dot web console)."""
+        sink = _LOCAL_CAPTURE_SINK.get()
+        if sink is not None:
+            clean = (text or "").strip()
+            if clean:
+                sink.append({"text": clean, "reply_markup": reply_markup})
+            return True
         chunks = _split_telegram_chunks(text)
         if not chunks or not self.token:
             return False
@@ -144,12 +159,40 @@ class TelegramDotAgent:
 
     async def answer_callback(self, callback_id: str, text: str = "Done") -> None:
         """Clears Telegram's loading spinner on inline button presses."""
+        if _LOCAL_CAPTURE_SINK.get() is not None:
+            return
         if not callback_id or not self.token:
             return
         try:
             await self._api_call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:180]})
         except Exception:
             pass
+
+    async def register_bot_commands(self) -> bool:
+        """Registers native Telegram slash-menu commands for one-tap mobile & desktop access."""
+        if not self.token:
+            return False
+        commands = [
+            {"command": "menu", "description": "Open Personal Dot quick-action buttons"},
+            {"command": "status", "description": "Live sends, quota, buffer & replies"},
+            {"command": "find", "description": "Find & verify new leads (/find 25)"},
+            {"command": "accounts", "description": "Check all 21 Gmail accounts & limits"},
+            {"command": "replies", "description": "Hot deals & latest prospect replies"},
+            {"command": "wave", "description": "Run an outreach send wave now"},
+            {"command": "poll", "description": "Poll Gmail inboxes for new replies"},
+            {"command": "apollo", "description": "Own-Apollo & 90d LinkedIn/X engine status"},
+            {"command": "linkedin", "description": "Hunt active <90d LinkedIn leads"},
+            {"command": "x", "description": "Hunt active X / builder leads"},
+            {"command": "goals", "description": "View Dot tasks & saved memory rules"},
+            {"command": "pause", "description": "Pause all outbound sending"},
+            {"command": "resume", "description": "Resume outbound sending"},
+            {"command": "help", "description": "Show full Personal Dot command guide"},
+        ]
+        try:
+            res = await self._api_call("setMyCommands", {"commands": commands}, timeout=10.0)
+            return bool(res.get("ok"))
+        except Exception:
+            return False
 
     @staticmethod
     def main_menu_keyboard() -> Dict[str, Any]:
@@ -330,12 +373,12 @@ class TelegramDotAgent:
 
         goals = get_recent_agent_goals(limit=3)
         running_goals = sum(1 for g in goals if g.get("status") == "running")
-        kill_str = "🛑 PAUSED (Kill Switch ON)" if get_kill_switch_status() else "🟢 RUNNING"
+        kill_str = "🛑 PAUSED (Kill Switch ON)" if get_kill_switch_status() else "🟢 SENDING ENABLED"
         daemon_str = "Active" if st.get("daemon_running") else "Stopped"
 
         lines = [
             f"📊 Personal Dot Status — {kill_str}",
-            f"• Daemon: {daemon_str} | Buffer: {st.get('ready_leads_buffer', 0)} ready leads",
+            f"• Scheduler: {daemon_str} | Buffer: {st.get('ready_leads_buffer', 0)} ready leads",
             f"• Cold Outreach Today: {st.get('sent_today', 0)} / {st.get('daily_quota_total', 0)} "
             f"({st.get('daily_completion_pct', 0)}%, {st.get('remaining_daily_capacity', 0)} left)",
             f"• Accounts ({st.get('total_accounts', 0)}): {healthy_30} @ 30–32/d | "
@@ -741,15 +784,13 @@ class TelegramDotAgent:
             return
         if data == "dot:wave":
             await self.answer_callback(cb_id, "Starting outreach wave...")
-            from core.auto_scheduler import auto_scheduler
-            res = await auto_scheduler.trigger_cycle_now(trigger_source="telegram_dot")
-            await self.send_message(chat_id, f"🚀 Wave Result:\n{json.dumps(res, indent=2)}")
+            await self.send_message(chat_id, "🚀 Outreach wave started in background — I'll report back as soon as it finishes.")
+            self._track_task(self._run_wave_task(chat_id, "telegram_dot"))
             return
         if data == "dot:poll_inbox":
             await self.answer_callback(cb_id, "Polling inboxes...")
-            from core.imap_poller import imap_poller
-            res = await imap_poller.poll_all_accounts()
-            await self.send_message(chat_id, f"📬 Inbox Poll Done:\n{json.dumps(res, indent=2)}")
+            await self.send_message(chat_id, "📬 Polling connected Gmail inboxes now...")
+            self._track_task(self._run_poll_inbox_task(chat_id))
             return
         if data == "dot:toggle_pause":
             await self.answer_callback(cb_id, "Confirm action")
@@ -831,6 +872,24 @@ class TelegramDotAgent:
 
         await self.send_message(chat_id, f"⚠️ Unknown approved action: {act}")
 
+    async def _run_wave_task(self, chat_id: str, trigger_source: str = "telegram_dot") -> None:
+        """Executes an outreach cycle without blocking Telegram's polling loop."""
+        try:
+            from core.auto_scheduler import auto_scheduler
+            res = await auto_scheduler.trigger_cycle_now(trigger_source=trigger_source)
+            await self.send_message(chat_id, f"🚀 Wave Result:\n{json.dumps(res, indent=2)}", reply_markup=self.main_menu_keyboard())
+        except Exception as exc:
+            await self.send_message(chat_id, f"❌ Wave failed: {exc}")
+
+    async def _run_poll_inbox_task(self, chat_id: str) -> None:
+        """Polls Gmail inboxes without blocking Telegram's polling loop."""
+        try:
+            from core.imap_poller import imap_poller
+            res = await imap_poller.poll_all_accounts()
+            await self.send_message(chat_id, f"📬 Inbox Poll Done:\n{json.dumps(res, indent=2)}", reply_markup=self.main_menu_keyboard())
+        except Exception as exc:
+            await self.send_message(chat_id, f"❌ Inbox poll failed: {exc}")
+
     async def _queue_find_leads_from_text(self, chat_id: str, target_count: int, hint: str = "") -> None:
         """Queues a lead-finding goal against the matching active campaign cleanly."""
         from core.auto_scheduler import auto_scheduler
@@ -838,6 +897,19 @@ class TelegramDotAgent:
         count = max(5, min(100, int(target_count or 25)))
         camp_ids = auto_scheduler._get_active_campaign_ids()
         campaign_id = camp_ids[0] if camp_ids else 7
+        hint_low = (hint or "").lower().strip()
+        if hint_low and len(camp_ids) > 1:
+            conn_c = get_connection()
+            try:
+                for cid_cand in camp_ids:
+                    row_c = conn_c.execute("SELECT id, name, icp_description, location FROM campaigns WHERE id = ?", (cid_cand,)).fetchone()
+                    if row_c:
+                        blob = f"{row_c['name'] or ''} {row_c['icp_description'] or ''} {row_c['location'] or ''}".lower()
+                        if any(tok in blob for tok in re.findall(r"[a-z]{3,}", hint_low)):
+                            campaign_id = int(row_c["id"])
+                            break
+            finally:
+                conn_c.close()
         gid = create_agent_goal(
             chat_id,
             f"Find {count} verified leads ({hint or f'Campaign #{campaign_id}'})",
@@ -864,6 +936,10 @@ class TelegramDotAgent:
             return
         if re.search(r"\b(accounts|inboxes|warmup status|gmail|app password)\b", low):
             await self.send_message(chat_id, self.build_accounts_text())
+            return
+        m_nl_reply = re.match(r"^(?:reply\s+to|respond\s+to)\s+(.+?)\s*(?:\||:)\s*(.+)$", text.strip(), re.IGNORECASE | re.DOTALL)
+        if m_nl_reply:
+            await self._stage_email_reply(chat_id, f"{m_nl_reply.group(1).strip()} | {m_nl_reply.group(2).strip()}")
             return
         if re.search(r"\b(repl(?:y|ies)|liam|hot deals|who replied|responses)\b", low) and "reply to " not in low:
             await self.send_message(chat_id, self.build_replies_text())
@@ -896,9 +972,13 @@ class TelegramDotAgent:
             return
 
         if re.search(r"\b(run wave|send wave|send emails now|trigger wave|start sending)\b", low):
-            from core.auto_scheduler import auto_scheduler
-            res = await auto_scheduler.trigger_cycle_now(trigger_source="telegram_dot_nl")
-            await self.send_message(chat_id, f"🚀 Wave Triggered:\n{json.dumps(res, indent=2)}")
+            if _LOCAL_CAPTURE_SINK.get() is not None:
+                from core.auto_scheduler import auto_scheduler
+                res = await auto_scheduler.trigger_cycle_now(trigger_source="telegram_dot_nl")
+                await self.send_message(chat_id, f"🚀 Wave Triggered:\n{json.dumps(res, indent=2)}")
+            else:
+                await self.send_message(chat_id, "🚀 Outreach wave started in background — I'll update you once it finishes.")
+                self._track_task(self._run_wave_task(chat_id, "telegram_dot_nl"))
             return
 
         # Fallback: LLM assistant grounded strictly in live DB telemetry + Dot memory
@@ -945,7 +1025,7 @@ class TelegramDotAgent:
             text = f"{cmd_head.split('@', 1)[0]} {rest[0]}" if rest else cmd_head.split("@", 1)[0]
 
         low = text.lower()
-        if low in ("/start", "/help"):
+        if low in ("/start", "/help", "/menu"):
             await self.send_message(chat_id, self.build_help_text(), reply_markup=self.main_menu_keyboard())
         elif low == "/status":
             await self.send_message(chat_id, self.build_status_text(), reply_markup=self.main_menu_keyboard())
@@ -963,9 +1043,13 @@ class TelegramDotAgent:
             hint = re.sub(r"^\d{1,3}\s*", "", arg).strip()
             await self._queue_find_leads_from_text(chat_id, target_count=cnt, hint=hint)
         elif low == "/wave":
-            from core.auto_scheduler import auto_scheduler
-            res = await auto_scheduler.trigger_cycle_now(trigger_source="telegram_dot")
-            await self.send_message(chat_id, f"🚀 Wave Result:\n{json.dumps(res, indent=2)}")
+            if _LOCAL_CAPTURE_SINK.get() is not None:
+                from core.auto_scheduler import auto_scheduler
+                res = await auto_scheduler.trigger_cycle_now(trigger_source="telegram_dot")
+                await self.send_message(chat_id, f"🚀 Wave Result:\n{json.dumps(res, indent=2)}")
+            else:
+                await self.send_message(chat_id, "🚀 Outreach wave started in background — I'll send results when done.")
+                self._track_task(self._run_wave_task(chat_id, "telegram_dot"))
         elif low == "/warmup":
             from core.peer_warmup_engine import peer_warmup_engine
             res = await peer_warmup_engine.execute_p2p_warmup_round()
@@ -1029,6 +1113,7 @@ class TelegramDotAgent:
                 await self._api_call("deleteWebhook", {"drop_pending_updates": False}, timeout=10.0)
                 me = await self._api_call("getMe", {}, timeout=10.0)
                 self._bot_username = ((me.get("result") or {}).get("username") or "").strip()
+                await self.register_bot_commands()
                 self._webhook_cleared = True
                 print(f"[TelegramDot] 🤖 Personal Dot listening on Telegram (@{self._bot_username or 'bot'}).")
             except Exception as exc:
@@ -1072,6 +1157,43 @@ class TelegramDotAgent:
                 print(f"[TelegramDot] Poll retry ({backoff}s): {exc}")
                 await asyncio.sleep(backoff)
                 backoff = min(30, backoff + 5)
+
+    async def run_local_command(self, text: str) -> List[Dict[str, Any]]:
+        """Executes any Dot slash command or plain-English prompt cleanly from the /dot web console."""
+        clean = (text or "").strip()
+        if not clean:
+            return []
+        cid = self.default_reply_chat_id() or "web-dot"
+        sink: List[Dict[str, Any]] = []
+        tok = _LOCAL_CAPTURE_SINK.set(sink)
+        try:
+            await self.handle_message({
+                "chat": {"id": cid},
+                "from": {"id": cid},
+                "text": clean,
+            })
+            return sink
+        finally:
+            _LOCAL_CAPTURE_SINK.reset(tok)
+
+    async def run_local_callback(self, data: str) -> List[Dict[str, Any]]:
+        """Executes any Dot inline action or approval button cleanly from the /dot web console."""
+        clean = (data or "").strip()
+        if not clean:
+            return []
+        cid = self.default_reply_chat_id() or "web-dot"
+        sink: List[Dict[str, Any]] = []
+        tok = _LOCAL_CAPTURE_SINK.set(sink)
+        try:
+            await self.handle_callback_query({
+                "id": "web_cb",
+                "from": {"id": cid},
+                "data": clean,
+                "message": {"chat": {"id": cid}},
+            })
+            return sink
+        finally:
+            _LOCAL_CAPTURE_SINK.reset(tok)
 
     def stop(self) -> None:
         """Signals polling loop and supervised goal tasks to stop cleanly."""

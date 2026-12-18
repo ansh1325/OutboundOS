@@ -28,11 +28,29 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.tmp_db_path = self.tmp_db.name
         self.tmp_db.close()
         self.orig_db_path = settings.DATABASE_PATH
+        self.orig_tg_token = settings.TELEGRAM_BOT_TOKEN
+        self.orig_tg_chat = settings.TELEGRAM_CHAT_ID
+        self.orig_env_tg_token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        self.orig_env_tg_chat = os.environ.get("TELEGRAM_CHAT_ID")
         settings.DATABASE_PATH = self.tmp_db_path
+        settings.TELEGRAM_BOT_TOKEN = ""
+        settings.TELEGRAM_CHAT_ID = ""
+        os.environ["TELEGRAM_BOT_TOKEN"] = ""
+        os.environ["TELEGRAM_CHAT_ID"] = ""
         init_db()
 
     def tearDown(self):
         settings.DATABASE_PATH = self.orig_db_path
+        settings.TELEGRAM_BOT_TOKEN = self.orig_tg_token
+        settings.TELEGRAM_CHAT_ID = self.orig_tg_chat
+        if self.orig_env_tg_token is None:
+            os.environ.pop("TELEGRAM_BOT_TOKEN", None)
+        else:
+            os.environ["TELEGRAM_BOT_TOKEN"] = self.orig_env_tg_token
+        if self.orig_env_tg_chat is None:
+            os.environ.pop("TELEGRAM_CHAT_ID", None)
+        else:
+            os.environ["TELEGRAM_CHAT_ID"] = self.orig_env_tg_chat
         if os.path.exists(self.tmp_db_path):
             try:
                 os.unlink(self.tmp_db_path)
@@ -1651,9 +1669,16 @@ class TestAutonomousGTMAgent(unittest.TestCase):
                 return {"success": True}
 
             intake_mod._RECENT_MISSED_CALL_SMS.clear()
+            tg_alerts = []
+
+            async def _fake_tg_alert(msg, **kw):
+                tg_alerts.append(msg)
+                return True
+
             with patch.object(intake_mod, "CLIENTS_FILE", tmp_clients), \
                  patch.object(intake_mod, "_send_twilio_sms", side_effect=_fake_sms), \
-                 patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_mail):
+                 patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_mail), \
+                 patch("core.notifier.notifier.send_telegram_alert", side_effect=_fake_tg_alert):
                 # 1. Simul-ring TwiML emits both company phones
                 r_dial = client_http.post("/webhook/twilio/voice/multi-shop", data={"From": "+17065559999"})
                 self.assertEqual(r_dial.status_code, 200)
@@ -1681,6 +1706,8 @@ class TestAutonomousGTMAgent(unittest.TestCase):
                 self.assertIn("+17065550101", sent_nums)
                 self.assertIn("(706) 555-0102", sent_nums)
                 self.assertEqual(sorted(emails_sent), ["dispatch1@multishop.example", "dispatch2@multishop.example"])
+                self.assertEqual(len(tg_alerts), 1)
+                self.assertIn("Multi Phone Plumbing", tg_alerts[0])
 
     def test_peer_warmup_exact_reply_dedup_and_active_day_priority(self):
         """Ensure peer warmup never infinitely re-replies to >48h threads, respects active Days 1-7, and picks reply-ready partners."""
@@ -2530,6 +2557,291 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(old_row["status"], "cancelled")
         self.assertIsNotNone(new_row)
         self.assertEqual(new_row["status"], "sent")
+
+    def test_universal_buyer_pain_signals_gate_and_presend_bounce_shield(self):
+        """Verify 4-part buyer quality upgrade: pain/pixel/chat signals across industries, YES/NO + catch-all gates, Maps>Yahoo priority, and Touch-1 pre-send shield."""
+        from types import SimpleNamespace
+        from core.lead_replenisher import (
+            _extract_factual_site_signal,
+            _inspect_site_conversion_signals,
+            _score_lead_priority,
+            evaluate_buyer_yes_no,
+            fetch_site_details,
+            lead_replenisher,
+            qualify_buyer_lead,
+        )
+        from core.sequence_manager import sequence_manager
+        from scrapers.intent_hunter import hunt_hiring_intent_leads
+        from database import add_email_account, get_connection, save_campaign, save_lead, save_outreach
+
+        # 1. Active Pain + Budget signals (home services: 24/7 without chat/SMS + <100 reviews; B2B: pixels without self-booking)
+        hs_html = "<html><body><h1>24/7 Emergency Water Damage</h1><form><input name='phone'></form></body></html>"
+        hs_text = "24/7 emergency water damage restoration and burst pipe dry out in Austin TX"
+        sig_hs = _inspect_site_conversion_signals(raw_html=hs_html, plain_text=hs_text)
+        self.assertTrue(sig_hs["claims_247"])
+        self.assertFalse(sig_hs["has_chat_or_sms_widget"])
+        hs_angle = _extract_factual_site_signal(hs_text, raw_html=hs_html, is_restoration=True)
+        self.assertIn("without instant chat/SMS widget", hs_angle)
+
+        sc_small = _score_lead_priority("tyler@austinwater.com", "Tyler Reed", hs_angle, source="google_maps", phone="512-555-0101", review_count=38)
+        sc_huge = _score_lead_priority("tyler@austinwater.com", "Tyler Reed", hs_angle, source="google_maps", phone="512-555-0101", review_count=460)
+        self.assertGreater(sc_small, sc_huge)
+
+        b2b_html = (
+            "<html><head><script>gtag('config','AW-123');fbq('init','999');</script></head>"
+            "<body><h1>MedSpa Growth & Patient Intake</h1><form><button>Request Consultation</button></form></body></html>"
+        )
+        b2b_text = "MedSpa Growth & Patient Intake Request Consultation fill out the form"
+        sig_b2b = _inspect_site_conversion_signals(raw_html=b2b_html, plain_text=b2b_text)
+        self.assertTrue(sig_b2b["has_ad_pixels"])
+        self.assertFalse(sig_b2b["has_booking_widget"])
+        b2b_angle = _extract_factual_site_signal(b2b_text, raw_html=b2b_html, is_restoration=False)
+        self.assertIn("Active ad tracking", b2b_angle)
+        self.assertIn("no self-booking", b2b_angle)
+
+        # Enterprise / Fortune 500 giant rejected during crawl
+        corp_html = "<html><body><h1>Global Water Corp</h1><p>Fortune 500 Investor Relations NYSE: GWC worldwide locations with 10,000+ employees across 40 countries.</p><a href='mailto:info@globalcorp.com'>info@globalcorp.com</a></body></html>"
+        class _CorpClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def get(self, url, **kw): return SimpleNamespace(status_code=200, text=corp_html, url=url)
+        with patch("core.lead_replenisher.httpx.AsyncClient", _CorpClient):
+            corp_det = asyncio.run(fetch_site_details("https://globalcorp.com/", require_water_icp=False))
+        self.assertTrue(corp_det["rejected_icp"])
+        self.assertEqual(corp_det["email"], "")
+
+        # 2. Binary YES/NO qualification + universal catch-all / person-over-domain gate
+        with patch.object(
+            __import__("core.llm_client", fromlist=["llm"]).llm,
+            "groq_key",
+            "fake-key",
+        ), patch("core.llm_client.llm.generate_json", return_value={"buyer_fit": "NO", "reason": "Software SaaS vendor"}):
+            ok_no, why_no = asyncio.run(evaluate_buyer_yes_no("SoftCo", "softco.io", "HVAC Contractors", "Missed call capture", site_text="Cloud SaaS tool"))
+        self.assertFalse(ok_no)
+        self.assertIn("llm_rejected", why_no)
+
+        ok_ca, _ = qualify_buyer_lead(
+            company_name="CatchAll Roofing",
+            website="https://catchallroof.com",
+            email="john@catchallroof.com",
+            decision_maker="John Doe",
+            verification={"mx_valid": True, "status": "risky_catch_all", "confidence": 68, "high_bounce_risk": False},
+        )
+        self.assertFalse(ok_ca)
+
+        ok_big_role, _ = qualify_buyer_lead(
+            company_name="Big Shop LLC",
+            website="https://bigshop.com",
+            email="info@bigshop.com",
+            decision_maker="Owner",
+            verification={"mx_valid": True, "status": "likely_valid", "confidence": 70, "has_spf": True, "has_dmarc": True, "high_bounce_risk": False},
+            review_count=220,
+        )
+        self.assertFalse(ok_big_role)
+
+        ok_good, _ = qualify_buyer_lead(
+            company_name="Lone Star Plumbing",
+            website="https://lonestarplumb.com",
+            email="mike@lonestarplumb.com",
+            decision_maker="Mike Garza",
+            verification={"mx_valid": True, "status": "verified", "confidence": 94, "has_spf": True, "has_dmarc": True, "high_bounce_risk": False},
+            review_count=44,
+        )
+        self.assertTrue(ok_good)
+
+        # 3. IntentHunter targets bottleneck roles (dispatcher / SDR / intake coordinator) + Replenisher prioritizes Maps over Yahoo SERP for US B2B
+        captured_queries = []
+        def _cap_ddg(q, backends=None, max_results=20, timeout=6, region="us-en", allow_global=False):
+            captured_queries.append(q)
+            return [
+                {"href": "https://acmerestore.com/careers", "title": "Acme Restoration - Hiring Dispatcher", "body": "We need an intake coordinator & dispatcher in Miami FL"},
+                {"href": "https://indianvendor.in/jobs", "title": "India Co", "body": "Bangalore"},
+            ]
+        with patch("scrapers.intent_hunter.ddg_search_clean", side_effect=_cap_ddg), \
+             patch("scrapers.intent_hunter.search_osm_leads", return_value=[]):
+            ih_res = asyncio.run(hunt_hiring_intent_leads("water damage", "Miami, FL", limit=4, mode="missed_call_restoration"))
+        self.assertTrue(any("dispatcher" in q.lower() and "intake coordinator" in q.lower() for q in captured_queries))
+        self.assertEqual([h["website"] for h in ih_res], ["https://acmerestore.com"])
+
+        b2b_cid = save_campaign(
+            "Instant Lead Callback & Intake",
+            "MedSpa clinics running ads",
+            "Austin, TX",
+            name="Austin MedSpas",
+            strategy={"campaign_mode": "general_b2b"},
+        )
+        async def _fake_b2b_maps(*args, **kwargs):
+            return [
+                {
+                    "company_name": f"Glow MedSpa {i}",
+                    "website": f"https://glowmedspa{i}.com/",
+                    "domain": f"glowmedspa{i}.com",
+                    "city": "Austin",
+                    "state": "TX",
+                    "location": "Austin, TX",
+                    "phone": f"512-555-01{i:02d}",
+                    "review_count": 35 if i == 1 else 210,
+                    "source": "google_maps",
+                }
+                for i in range(1, 9)
+            ]
+        async def _fake_b2b_fetch(url, *args, **kwargs):
+            return {
+                "reachable": True,
+                "rejected_icp": False,
+                "email": f"founder@{url.split('//')[1].strip('/')}",
+                "email_on_site": True,
+                "decision_maker": "Sarah Jenkins",
+                "phone": "512-555-0100",
+                "pitch_angle": "Active ad tracking with form-only intake / no self-booking link",
+                "site_text": "MedSpa Austin consultation form",
+                "site_signals_meta": {"is_enterprise_giant": False},
+            }
+        async def _fake_t1(*args, **kwargs):
+            return {"subject": "quick question", "body": "Saw your ad landing page.", "angle_tag": "intake"}
+        async def _fake_empty(*args, **kwargs):
+            return []
+
+        with patch("scrapers.buying_signal_hunter.hunt_buying_signal_leads", side_effect=_fake_empty), \
+             patch("scrapers.intent_hunter.hunt_hiring_intent_leads", side_effect=_fake_empty), \
+             patch("scrapers.social_bio_hunter.hunt_social_bio_leads", side_effect=_fake_empty), \
+             patch("scrapers.lead_discovery.search_osm_leads", side_effect=_fake_empty), \
+             patch("core.lead_replenisher.search_google_maps_contractors", side_effect=_fake_b2b_maps), \
+             patch("core.lead_replenisher._ddg_search") as mock_yahoo, \
+             patch("core.lead_replenisher.fetch_site_details", side_effect=_fake_b2b_fetch), \
+             patch("core.apollo_engine.apollo_engine.playwright_extract_contacts_batch", return_value={}), \
+             patch("core.hunter_engine.verify_email_sync", return_value={"valid": True, "mx_valid": True, "confidence": 94, "status": "verified", "has_spf": True, "has_dmarc": True, "high_bounce_risk": False}), \
+             patch("core.clean_copywriter.generate_dynamic_touch1", side_effect=_fake_t1):
+            b2b_rep = asyncio.run(lead_replenisher.replenish_leads(campaign_id=b2b_cid, target_count=3))
+        self.assertEqual(b2b_rep["added"], 3)
+        mock_yahoo.assert_not_called()
+
+        # 4. Pre-send Touch-1 verification barrier inside SequenceManager blocks legacy risky_catch_all leads
+        acc_id = add_email_account("sender@shieldtest.io", "sender@shieldtest.io", "pw", name="Ansh", is_warmup=0)
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-2 days'), daily_limit = 20 WHERE id = ?", (acc_id,))
+        conn.commit()
+        conn.close()
+
+        ca_lid = save_lead(b2b_cid, {
+            "company_name": "CatchAll Legacy Co",
+            "email": "info@catchalllegacy.com",
+            "website": "https://catchalllegacy.com",
+            "location": "Austin, TX",
+            "email_confidence": 64,
+            "email_verification_status": "risky_catch_all",
+        })
+        save_outreach(ca_lid, "email", "quick note", "Hi there, quick note.\n\n- Ansh", step=1)
+        ok_lid = save_lead(b2b_cid, {
+            "company_name": "Verified MedSpa Co",
+            "email": "sarah@verifiedmedspa.com",
+            "website": "https://verifiedmedspa.com",
+            "location": "Austin, TX",
+            "email_confidence": 95,
+            "email_verification_status": "verified",
+        })
+        save_outreach(ok_lid, "email", "quick question", "Hi Sarah, noticed your ad form in Austin.\n\n- Ansh", step=1)
+
+        async def _no_sleep(*a, **kw):
+            return None
+        with patch("core.imap_poller.imap_poller.poll_all_accounts", return_value={"new_replies_found": 0}), \
+             patch("core.sequence_manager.asyncio.sleep", side_effect=_no_sleep), \
+             patch("core.safe_mailer.safe_mailer.is_within_business_hours", return_value=(True, "ok")), \
+             patch("core.safe_mailer.safe_mailer.send_plain_email", return_value={"success": True, "account_id": acc_id, "message_id": "<ok1@shieldtest.io>"}) as mock_send_t1:
+            cyc_res = asyncio.run(sequence_manager.run_daily_outreach_cycle())
+
+        # Note prior tests/same DB might only have these 2 eligible active leads in Austin or let's verify CatchAll was blocked & Verified was sent
+        sent_to = [kw_or_arg.kwargs.get("to_email") for kw_or_arg in mock_send_t1.call_args_list]
+        self.assertNotIn("info@catchalllegacy.com", sent_to)
+        self.assertIn("sarah@verifiedmedspa.com", sent_to)
+        conn = get_connection()
+        ca_status = conn.execute("SELECT status FROM leads WHERE id = ?", (ca_lid,)).fetchone()["status"]
+        ca_draft = conn.execute("SELECT status FROM outreach WHERE lead_id = ? AND sequence_step = 1", (ca_lid,)).fetchone()["status"]
+        conn.close()
+        self.assertEqual(ca_status, "skipped_low_quality")
+        self.assertEqual(ca_draft, "cancelled")
+
+    def test_dot_console_menu_commands_and_zero_test_telegram_spam(self):
+        from fastapi.testclient import TestClient
+        from app import app
+        from core.notifier import notifier
+        from core.telegram_dot import telegram_dot
+        from database import save_campaign, save_lead
+
+        # 1. Global test isolation ensures tests never accidentally hit live Telegram or fire startup spam
+        self.assertEqual(settings.TELEGRAM_BOT_TOKEN, "")
+        self.assertEqual(settings.TELEGRAM_CHAT_ID, "")
+        self.assertFalse(asyncio.run(notifier.send_startup_alert("unittest_check")))
+
+        # 2. register_bot_commands sends native Telegram '/' Menu commands cleanly
+        api_calls = []
+        async def _fake_api(method, payload=None, timeout=15.0):
+            api_calls.append((method, payload or {}))
+            return {"ok": True}
+
+        with patch.object(settings, "TELEGRAM_BOT_TOKEN", "dummy_tok"), \
+             patch.object(telegram_dot, "_api_call", side_effect=_fake_api):
+            ok_cmd = asyncio.run(telegram_dot.register_bot_commands())
+        self.assertTrue(ok_cmd)
+        self.assertEqual(api_calls[0][0], "setMyCommands")
+        cmd_names = [c["command"] for c in api_calls[0][1]["commands"]]
+        for expected in ("menu", "status", "find", "accounts", "replies", "wave", "poll", "apollo", "pause", "resume"):
+            self.assertIn(expected, cmd_names)
+
+        # 3. /dot web console + /api/dot/command + /api/dot/callback + /menu + natural 'reply to'
+        cid = save_campaign("Water Rescue", "24/7 intake", "Water restoration", "Dallas, TX", "{}")
+        hot_id = save_lead(cid, {"company_name": "Athens Plumbing Co", "email": "liam@athensplumbing.com", "location": "Athens, GA"})
+        conn = get_connection()
+        conn.execute("UPDATE leads SET status = 'hot_deal_in_progress' WHERE id = ?", (hot_id,))
+        conn.commit()
+        conn.close()
+
+        client = TestClient(app)
+        r_page = client.get("/dot")
+        self.assertEqual(r_page.status_code, 200)
+        self.assertIn("Personal Dot", r_page.text)
+
+        r_menu = client.post("/api/dot/command", json={"text": "/menu"})
+        self.assertEqual(r_menu.status_code, 200)
+        msgs_menu = r_menu.json()["messages"]
+        self.assertTrue(msgs_menu and "Quick Commands" in msgs_menu[0]["text"])
+        self.assertIn("inline_keyboard", msgs_menu[0]["reply_markup"])
+
+        r_cb = client.post("/api/dot/callback", json={"data": "dot:accounts"})
+        self.assertEqual(r_cb.status_code, 200)
+        self.assertIn("Fleet Summary", r_cb.json()["messages"][0]["text"])
+
+        r_nl_reply = client.post("/api/dot/command", json={"text": "reply to Athens Plumbing Co | Ready for the call!"})
+        self.assertEqual(r_nl_reply.status_code, 200)
+        self.assertIn("liam@athensplumbing.com", r_nl_reply.json()["messages"][0]["text"])
+
+        # 4. Non-blocking wave & poll callbacks schedule background tasks instead of freezing polling
+        async def _run_bg_cb():
+            sent = []
+            async def _cap(chat_id, txt, reply_markup=None):
+                sent.append(txt)
+                return True
+            with patch.object(settings, "TELEGRAM_BOT_TOKEN", "dummy_tok"), \
+                 patch.object(settings, "TELEGRAM_CHAT_ID", "1782280471"), \
+                 patch.object(telegram_dot, "send_message", side_effect=_cap), \
+                 patch.object(telegram_dot, "answer_callback", return_value=None), \
+                 patch("core.auto_scheduler.auto_scheduler.trigger_cycle_now", return_value={"followups_sent": 2}), \
+                 patch("core.imap_poller.imap_poller.poll_all_accounts", return_value={"checked": 1}):
+                await telegram_dot.process_update({
+                    "update_id": 901,
+                    "callback_query": {"id": "cb_w", "from": {"id": "1782280471"}, "data": "dot:wave", "message": {"chat": {"id": "1782280471"}}},
+                })
+                await telegram_dot.process_update({
+                    "update_id": 902,
+                    "callback_query": {"id": "cb_p", "from": {"id": "1782280471"}, "data": "dot:poll_inbox", "message": {"chat": {"id": "1782280471"}}},
+                })
+                if telegram_dot._background_tasks:
+                    await asyncio.gather(*list(telegram_dot._background_tasks))
+            self.assertTrue(any("Wave Result" in s and "followups_sent" in s for s in sent))
+            self.assertTrue(any("Inbox Poll Done" in s for s in sent))
+
+        asyncio.run(_run_bg_cb())
 
 
 if __name__ == "__main__":

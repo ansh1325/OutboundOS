@@ -607,13 +607,16 @@ class SequenceManager:
         held_cooldown = followup_results.get("held_cooldown", 0)
 
         # Step 2: Fill remaining quota with fresh Touch 1 leads
-        from core.lead_replenisher import FREE_EMAIL_DOMAINS, is_clean_lead_email
+        from core.lead_replenisher import FREE_EMAIL_DOMAINS, GENERIC_ROLE_PREFIXES, _is_generic_brand, is_blocked_candidate_url, is_clean_lead_email
         new_leads_sent = 0
         conn = get_connection()
         try:
             cursor = conn.cursor()
             cursor.execute("""
             SELECT l.id, l.company_name, l.email, l.location, l.campaign_id, l.decision_maker,
+                   COALESCE(l.website, '') as website,
+                   COALESCE(l.email_confidence, 0) as email_confidence,
+                   COALESCE(l.email_verification_status, '') as email_verification_status,
                    COALESCE(l.site_signal, '') as site_signal, COALESCE(l.lead_score, 0) as lead_score,
                    c.icp_description, c.offer_description, c.name as campaign_name, c.strategy_json,
                    o.id as outreach_id, o.subject, o.body, COALESCE(o.action_taken, '') as action_taken
@@ -647,6 +650,30 @@ class SequenceManager:
             finally:
                 c_w.close()
 
+        def _passes_touch1_presend_shield(lead_rec: Dict[str, Any], prof_rec: Dict[str, Any]) -> bool:
+            em_v = (lead_rec.get("email") or "").strip().lower()
+            dom_v = em_v.split("@", 1)[1] if "@" in em_v else ""
+            if dom_v in bounced_domains:
+                return False
+            if not is_clean_lead_email(
+                em_v,
+                allow_career_roles=prof_rec["allow_career_roles"],
+                allow_global_tlds=prof_rec["allow_global_tlds"],
+            ):
+                return False
+            if _is_generic_brand(lead_rec.get("company_name") or ""):
+                return False
+            web_v = (lead_rec.get("website") or "").strip()
+            if web_v and is_blocked_candidate_url(web_v, allow_global_orgs=prof_rec["allow_global_tlds"]):
+                return False
+            v_stat_v = (lead_rec.get("email_verification_status") or "").strip().lower()
+            if v_stat_v in ("invalid", "risky_unverified", "mx_only", "risky_catch_all"):
+                return False
+            if (not prof_rec["allow_career_roles"]) and v_stat_v and v_stat_v != "verified":
+                if em_v.startswith(GENERIC_ROLE_PREFIXES) and int(lead_rec.get("email_confidence") or 0) < 68:
+                    return False
+            return True
+
         from zoneinfo import ZoneInfo
         now_pt_new = datetime.now(ZoneInfo("America/Los_Angeles"))
         late_catchup_new = now_pt_new.hour >= 15
@@ -662,13 +689,7 @@ class SequenceManager:
                 location=lead.get("location") or "",
                 strategy_json=lead.get("strategy_json"),
             )
-            em_low_p = (lead.get("email") or "").strip().lower()
-            em_dom_p = em_low_p.split("@", 1)[1] if "@" in em_low_p else ""
-            is_sendable_new = (em_dom_p not in bounced_domains) and is_clean_lead_email(
-                em_low_p,
-                allow_career_roles=prof_new["allow_career_roles"],
-                allow_global_tlds=prof_new["allow_global_tlds"],
-            )
+            is_sendable_new = _passes_touch1_presend_shield(lead, prof_new)
             ind_hint = f"{lead.get('icp_description') or ''} {lead.get('campaign_name') or ''} {lead.get('company_name') or ''}"
             timing = evaluate_prospect_send_timing(
                 lead.get("location", ""),
@@ -747,16 +768,8 @@ class SequenceManager:
                 await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
 
         for lead, timing, prof_new in scored_new_leads:
-            # Skip already-bounced domains or newly blocked doorway/junk emails cleanly before sending
-            em_low = (lead.get("email") or "").strip().lower()
-            em_dom = em_low.split("@", 1)[1] if "@" in em_low else ""
-            if (em_dom in bounced_domains) or (
-                not is_clean_lead_email(
-                    em_low,
-                    allow_career_roles=prof_new["allow_career_roles"],
-                    allow_global_tlds=prof_new["allow_global_tlds"],
-                )
-            ):
+            # Final pre-send verification & buyer shield right before Touch 1 dispatch
+            if not _passes_touch1_presend_shield(lead, prof_new):
                 _exec_new_write([
                     ("UPDATE leads SET status = 'skipped_low_quality' WHERE id = ?", (lead["id"],)),
                     ("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead["id"],)),
@@ -923,7 +936,9 @@ class SequenceManager:
 
         # Step 3: Run end-of-cycle inbox reply poll (skip if Step 0 just polled)
         poll_res = await imap_poller.poll_all_accounts(skip_if_recent_seconds=60.0)
-        total_replies_detected = int(pre_poll_res.get("new_replies_found", 0) or 0) + int(poll_res.get("new_replies_found", 0) or 0)
+        pre_replies = int(pre_poll_res.get("new_replies_found", 0) or 0) if isinstance(pre_poll_res, dict) else 0
+        post_replies = int(poll_res.get("new_replies_found", 0) or 0) if isinstance(poll_res, dict) else 0
+        total_replies_detected = pre_replies + post_replies
 
         summary = account_pool.get_pool_summary()
 

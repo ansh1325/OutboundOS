@@ -979,6 +979,7 @@ class RemoteNotifier:
     async def send_startup_alert(self, trigger_source: str = "System Startup / Watchdog") -> bool:
         """Sends an autonomous Telegram notification on cold startup (suppressed on silent/frequent reloads)."""
         import os
+        import sys
         import time
         import html as _html
         from zoneinfo import ZoneInfo
@@ -987,7 +988,7 @@ class RemoteNotifier:
         from database import get_connection, get_system_state, set_system_state
         from core.account_pool import account_pool
 
-        if os.environ.get("GTM_SILENT_RESTART") == "1":
+        if os.environ.get("GTM_SILENT_RESTART") == "1" or "unittest" in sys.modules or os.getenv("PYTEST_CURRENT_TEST"):
             return False
 
         # Persist 24h startup alert debounce so routine restarts/supervisors never spam Telegram
@@ -1091,6 +1092,7 @@ class RemoteNotifier:
     async def send_wake_alert(self, asleep_minutes: int = 0) -> bool:
         """Sends a wake alert only after >= 15m real sleep and at most once per 4 hours."""
         import os
+        import sys
         import time
         from zoneinfo import ZoneInfo
         from datetime import datetime
