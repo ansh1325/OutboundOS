@@ -196,6 +196,10 @@ class ApolloSetupRequest(BaseModel):
     apollo_api_key: Optional[str] = None
     hunter_api_key: Optional[str] = None
     anymailfinder_api_key: Optional[str] = None
+    serper_api_key: Optional[str] = None
+    x_bearer_token: Optional[str] = None
+    apify_api_token: Optional[str] = None
+    linkedin_li_at: Optional[str] = None
 
 @app.get("/api/apollo/status")
 async def get_apollo_status():
@@ -205,20 +209,24 @@ async def get_apollo_status():
 
 @app.post("/api/setup/apollo")
 async def save_apollo_setup(req: ApolloSetupRequest):
-    """Stores optional Apollo.io / Hunter.io / AnymailFinder API keys cleanly into runtime & SQLite state."""
+    """Stores optional Apollo / Hunter / AnymailFinder / Serper / X / Apify / LinkedIn tokens cleanly into runtime & SQLite state."""
     from database import set_system_state
     from core.apollo_engine import apollo_engine
-    if req.apollo_api_key is not None:
-        val = req.apollo_api_key.strip()
-        settings.APOLLO_API_KEY = val
-        set_system_state("apollo_api_key", val)
-    if req.hunter_api_key is not None:
-        val = req.hunter_api_key.strip()
-        settings.HUNTER_API_KEY = val
-        set_system_state("hunter_api_key", val)
+    field_map = (
+        (req.apollo_api_key, "APOLLO_API_KEY", "apollo_api_key"),
+        (req.hunter_api_key, "HUNTER_API_KEY", "hunter_api_key"),
+        (req.serper_api_key, "SERPER_API_KEY", "serper_api_key"),
+        (req.x_bearer_token, "X_BEARER_TOKEN", "x_bearer_token"),
+        (req.apify_api_token, "APIFY_API_TOKEN", "apify_api_token"),
+        (req.linkedin_li_at, "LINKEDIN_LI_AT", "linkedin_li_at"),
+    )
+    for raw_v, attr_name, state_k in field_map:
+        if raw_v is not None:
+            val = raw_v.strip()
+            setattr(settings, attr_name, val)
+            set_system_state(state_k, val)
     if req.anymailfinder_api_key is not None:
-        val = req.anymailfinder_api_key.strip()
-        settings.ANYMAILFINDER_API_KEY = val
+        settings.ANYMAILFINDER_API_KEY = req.anymailfinder_api_key.strip()
     return {"success": True, "capabilities": apollo_engine.get_capabilities()}
 
 @app.post("/api/scheduler/trigger")

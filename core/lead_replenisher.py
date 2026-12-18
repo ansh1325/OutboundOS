@@ -61,8 +61,11 @@ def _score_lead_priority(
     pitch_angle: str = "",
     source: str = "web_serp",
     phone: str = "",
+    recency_delta: float = 0.0,
+    has_social: bool = False,
+    active_90d: bool = False,
 ) -> float:
-    """Scores leads 0-100 so nimble owners with high buyer intent (24/7 emergency, missed-call friction, hiring) are contacted FIRST."""
+    """Scores leads 0-100 prioritizing 90-day active decision-makers with live buying signals and multi-platform presence."""
     score = 80.0
     em = (email or "").lower().strip()
     dom = em.split("@", 1)[1] if "@" in em else ""
@@ -84,17 +87,23 @@ def _score_lead_priority(
         score += 6.0
 
     pa_low = (pitch_angle or "").lower()
-    if any(sig in pa_low for sig in ("missed-call", "voicemail", "never called back", "24/7", "after hours", "emergency dispatch")):
+    if any(sig in pa_low for sig in ("missed-call", "voicemail", "never called back", "24/7", "after hours", "emergency dispatch", "active on linkedin", "active on x")):
         score += 8.0
     elif pitch_angle:
         score += 4.0
 
-    if source in ("buying_signal", "hiring_intent"):
+    if source in ("buying_signal", "hiring_intent", "apollo_api", "linkedin_90d", "x_recent", "github_90d", "hn_recent", "news_90d"):
         score += 9.0
     elif source in ("google_maps", "bbb_verified"):
         score += 5.0
     if phone:
         score += 3.0
+    if active_90d:
+        score += 4.0
+    if has_social:
+        score += 3.0
+    if recency_delta:
+        score += float(recency_delta)
     return max(30.0, min(100.0, score))
 
 # 240+ High-Priority US Metros & Suburban Hubs ranked by water loss risk, storm frequency & population
@@ -1008,7 +1017,7 @@ async def fetch_site_details(
     Crawls company site (homepage + focused contact/about/team subpages) to extract email, phone, and decision maker.
     Rejects non-trade sites deterministically when require_water_icp=True.
     """
-    details: Dict[str, Any] = {'email': '', 'email_on_site': False, 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': '', 'domain_pattern': '', 'reachable': False, 'rejected_icp': False}
+    details: Dict[str, Any] = {'email': '', 'email_on_site': False, 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': '', 'domain_pattern': '', 'social_profiles': {}, 'active_90d': False, 'recency_delta': 0, 'reachable': False, 'rejected_icp': False}
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
     parsed = urlparse(url)
     root_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else url.rstrip('/')
@@ -1237,6 +1246,21 @@ async def fetch_site_details(
     if all_clean_candidates and site_host:
         from core.hunter_engine import infer_domain_pattern
         details['domain_pattern'] = infer_domain_pattern(all_clean_candidates, site_host)
+
+    if raw_html_chunks or joined_all:
+        try:
+            from scrapers.social_reach import detect_website_recency, extract_social_profiles_from_html
+            raw_joined = " ".join(raw_html_chunks)
+            details['social_profiles'] = {
+                k: v for k, v in extract_social_profiles_from_html(raw_joined, base_url=root_url).items() if v
+            }
+            rec_audit = detect_website_recency(raw_joined, joined_all)
+            details['active_90d'] = bool(rec_audit.get("active_90d"))
+            details['recency_delta'] = int(rec_audit.get("recency_score_delta") or 0)
+            if rec_audit.get("recency_signal") and not details.get("pitch_angle"):
+                details["pitch_angle"] = rec_audit["recency_signal"]
+        except Exception:
+            pass
 
     return details
 
@@ -1613,7 +1637,22 @@ class LeadReplenisher:
                 if not h_ver.get("mx_valid") or h_ver.get("status") in ("invalid", "risky_unverified") or h_ver.get("high_bounce_risk") or h_ver.get("confidence", 0) <= 0:
                     continue
 
-                base_score = _score_lead_priority(direct_email, dm_name, pitch_val, source=cand.get("source") or "buying_signal", phone=phone_val)
+                merged_social = dict(cand.get("social_profiles") or {})
+                for sk, sv in (s_info.get("social_profiles") or {}).items():
+                    if sv and not merged_social.get(sk):
+                        merged_social[sk] = sv
+                is_90d = bool(cand.get("active_90d") or s_info.get("active_90d"))
+                rec_d = int(s_info.get("recency_delta") or 0)
+                base_score = _score_lead_priority(
+                    direct_email,
+                    dm_name,
+                    pitch_val,
+                    source=cand.get("source") or "buying_signal",
+                    phone=phone_val,
+                    recency_delta=rec_d,
+                    has_social=bool(merged_social),
+                    active_90d=is_90d,
+                )
                 if h_ver["confidence"] >= 85:
                     base_score = min(100.0, base_score + 4.0)
                 elif h_ver["status"] == "risky_catch_all":
@@ -1629,6 +1668,7 @@ class LeadReplenisher:
                     "phone": phone_val,
                     "decision_maker": dm_name,
                     "site_signal": pitch_val,
+                    "social_profiles": merged_social,
                     "email_confidence": h_ver.get("confidence", 0),
                     "email_verification_status": h_ver.get("status", ""),
                     "domain_pattern": s_info.get("domain_pattern", ""),
@@ -2029,6 +2069,16 @@ class LeadReplenisher:
                                 site_info["decision_maker"] = pw_rec["decision_maker"]
                             if pw_rec.get("company_name") and not site_info.get("company_name"):
                                 site_info["company_name"] = pw_rec["company_name"]
+                            if pw_rec.get("social_profiles"):
+                                merged_pw_sp = dict(site_info.get("social_profiles") or {})
+                                for sk, sv in pw_rec["social_profiles"].items():
+                                    if sv and not merged_pw_sp.get(sk):
+                                        merged_pw_sp[sk] = sv
+                                site_info["social_profiles"] = merged_pw_sp
+                            if pw_rec.get("active_90d"):
+                                site_info["active_90d"] = True
+                            if pw_rec.get("recency_delta") and not site_info.get("recency_delta"):
+                                site_info["recency_delta"] = pw_rec["recency_delta"]
                             if is_water_damage and pw_rec.get("text") and len(pw_rec["text"]) >= 140:
                                 if not _is_relevant_trade_site(pw_rec["text"], domain=domain, title=pw_rec.get("company_name") or clean_name):
                                     site_info["email"] = ""
@@ -2099,7 +2149,17 @@ class LeadReplenisher:
                 ):
                     continue
 
-                base_score = _score_lead_priority(email, dm, pitch_angle, source=meta.get("source") or "web_serp", phone=phone)
+                social_sp = {k: v for k, v in (site_info.get("social_profiles") or {}).items() if v}
+                base_score = _score_lead_priority(
+                    email,
+                    dm,
+                    pitch_angle,
+                    source=meta.get("source") or "web_serp",
+                    phone=phone,
+                    recency_delta=int(site_info.get("recency_delta") or 0),
+                    has_social=bool(social_sp),
+                    active_90d=bool(site_info.get("active_90d")),
+                )
                 if h_ver["confidence"] >= 85:
                     base_score = min(100.0, base_score + 4.0)
                 elif h_ver["status"] == "risky_catch_all":
@@ -2115,6 +2175,7 @@ class LeadReplenisher:
                     'phone': phone,
                     'decision_maker': dm,
                     'site_signal': pitch_angle,
+                    'social_profiles': social_sp,
                     'email_confidence': h_ver.get("confidence", 0),
                     'email_verification_status': h_ver.get("status", ""),
                     'domain_pattern': site_info.get("domain_pattern", ""),

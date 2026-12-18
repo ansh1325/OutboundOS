@@ -192,7 +192,10 @@ class TelegramDotAgent:
             "• /replies — Check latest replies & hot deals\n"
             "• /poll — Poll all connected Gmail inboxes right now\n"
             "• /goals — View active & completed Dot tasks\n"
-            "• /apollo — Built-in Apollo lead engine & enricher status\n"
+            "• /apollo — Own-Apollo + LinkedIn/X 90d engine status\n"
+            "• /linkedin <niche | city> — Hunt 30–90d active LinkedIn leads\n"
+            "• /x <niche | city> — Hunt active X/Twitter & builder leads\n"
+            "• /setplatform <serper|x|linkedin|apify|apollo|hunter> <key> — Connect a platform key\n"
             "• /setapollo <api_key> — Plug in optional Apollo.io key securely\n"
             "• /remember <rule> — Save a standing preference\n"
             "• /new_campaign <niche | location | offer> — Plan & approve a new campaign\n"
@@ -202,36 +205,105 @@ class TelegramDotAgent:
         )
 
     def build_apollo_status_text(self) -> str:
-        """Reports built-in $0 Own-Apollo capabilities and external Apollo/Hunter/AMF keys."""
+        """Reports built-in $0 90-day live-signal Own-Apollo capabilities and platform connectors."""
         from core.apollo_engine import apollo_engine
         caps = apollo_engine.get_capabilities()
         return (
-            "🚀 Built-in Apollo Engine Status\n"
-            f"• Built-in Free Waterfall: {'ON' if caps['built_in_free_apollo'] else 'OFF'}\n"
-            f"• Playwright 403/JS Rescue: {'Ready' if caps['playwright_js_browser_extract'] else 'Unavailable'}\n"
-            f"• Port-25 Live SMTP Probing: {caps['port_25_smtp_probing']}\n"
-            f"• Apollo.io API Key: {'Connected' if caps['apollo_api_configured'] else 'Optional (not set)'}\n"
-            f"• Hunter.io API Key: {'Connected' if caps['hunter_configured'] else 'Optional (not set)'}\n"
-            f"• AnymailFinder Key: {'Connected' if caps['anymailfinder_configured'] else 'Optional (not set)'}\n\n"
+            "🚀 Built-in Own-Apollo & 90-Day Multi-Platform Engine\n"
+            f"• 90-Day Site Freshness & On-Site LinkedIn/X Extractor: ON\n"
+            f"• Free 90d Live Feeds (News 90d / GitHub 90d / HN 90d): ON\n"
+            f"• Playwright 403/JS Rescue + Maps/BBB/OSM: {'Ready' if caps.get('playwright_js_browser_extract') else 'Unavailable'}\n"
+            f"• Serper (LinkedIn & X 90d Filter qdr:m3): {'Connected' if caps.get('serper_90d_linkedin_x') else 'Optional'}\n"
+            f"• X Official API v2 (Recent Tweets): {'Connected' if caps.get('x_official_api_v2') else 'Optional'}\n"
+            f"• LinkedIn Session (li_at): {'Connected' if caps.get('linkedin_session_connected') else 'Optional'}\n"
+            f"• Apify Social Actors: {'Connected' if caps.get('apify_social_actors') else 'Optional'}\n"
+            f"• Apollo / Hunter / AMF APIs: {'Apollo' if caps.get('apollo_api_configured') else '-'} / "
+            f"{'Hunter' if caps.get('hunter_configured') else '-'} / {'AMF' if caps.get('anymailfinder_configured') else '-'}\n\n"
             "Commands:\n"
-            "• /find 30 <niche/city> — Hunt & enrich verified decision-makers now\n"
-            "• /setapollo <api_key> — Plug in an optional Apollo.io API key directly"
+            "• /find 30 <niche/city> — Hunt & verify active leads across all channels\n"
+            "• /linkedin <keyword | city> — Hunt <90d active LinkedIn operators\n"
+            "• /x <keyword | city> — Hunt active X founders & <90d builders\n"
+            "• /setplatform <serper|x|linkedin|apify|apollo|hunter> <key>"
         )
 
     async def _handle_set_apollo_key(self, chat_id: str, raw_key: str, message_id: Optional[int]) -> None:
         """Stores an optional Apollo API key cleanly and deletes the plaintext message in chat."""
+        await self._handle_set_platform(chat_id, f"apollo {raw_key}", message_id=message_id)
+
+    async def _handle_set_platform(self, chat_id: str, raw_args: str, message_id: Optional[int]) -> None:
+        """Stores any optional platform token securely (auto-deletes secret message from Telegram chat)."""
         if message_id is not None:
             try:
                 await self._api_call("deleteMessage", {"chat_id": str(chat_id), "message_id": int(message_id)})
             except Exception:
                 pass
-        key = (raw_key or "").strip()
-        if len(key) < 8:
-            await self.send_message(chat_id, "Usage: /setapollo <your_apollo_api_key>")
+        parts = (raw_args or "").strip().split(None, 1)
+        if len(parts) < 2 or len(parts[1].strip()) < 6:
+            await self.send_message(chat_id, "Usage: /setplatform <serper|x|linkedin|apify|apollo|hunter|amf> <token>")
             return
-        settings.APOLLO_API_KEY = key
-        set_system_state("apollo_api_key", key)
-        await self.send_message(chat_id, "✅ Apollo.io API key connected cleanly into OutboundOS!")
+        alias, secret = parts[0].lower().strip(), parts[1].strip()
+        key_map = {
+            "serper": ("SERPER_API_KEY", "serper_api_key", "Serper (90d LinkedIn/X Search)"),
+            "x": ("X_BEARER_TOKEN", "x_bearer_token", "X Official API v2"),
+            "twitter": ("X_BEARER_TOKEN", "x_bearer_token", "X Official API v2"),
+            "linkedin": ("LINKEDIN_LI_AT", "linkedin_li_at", "LinkedIn Session Cookie"),
+            "apify": ("APIFY_API_TOKEN", "apify_api_token", "Apify Social Actors"),
+            "apollo": ("APOLLO_API_KEY", "apollo_api_key", "Apollo.io API"),
+            "hunter": ("HUNTER_API_KEY", "hunter_api_key", "Hunter.io API"),
+            "amf": ("ANYMAILFINDER_API_KEY", "anymailfinder_api_key", "AnymailFinder API"),
+        }
+        target = key_map.get(alias)
+        if not target:
+            await self.send_message(chat_id, f"❌ Unknown platform '{alias}'. Supported: serper, x, linkedin, apify, apollo, hunter, amf")
+            return
+        attr_name, state_k, label = target
+        setattr(settings, attr_name, secret)
+        set_system_state(state_k, secret)
+        await self.send_message(chat_id, f"✅ {label} connected cleanly to OutboundOS!")
+
+    async def _run_social_platform_hunt(self, chat_id: str, platform: str, raw_spec: str) -> None:
+        """Hunts active <90d prospects directly from LinkedIn, X/Twitter, GitHub, Hacker News, or News."""
+        from scrapers.social_bio_hunter import (
+            hunt_linkedin_90d_active,
+            hunt_live_builder_and_news_signals,
+            hunt_x_recent_signals,
+        )
+
+        spec = (raw_spec or "").strip()
+        parts = [p.strip() for p in re.split(r"\s*\|\s*", spec) if p.strip()]
+        keyword = parts[0] if parts else "water damage restoration"
+        location = parts[1] if len(parts) >= 2 else ""
+
+        if platform == "linkedin":
+            items = await hunt_linkedin_90d_active(keyword, location, limit=8)
+            label = "LinkedIn (<90d active)"
+        else:
+            x_hits, live_hits = await asyncio.gather(
+                hunt_x_recent_signals(keyword, location, limit=6),
+                hunt_live_builder_and_news_signals(keyword, location, limit=6),
+                return_exceptions=True,
+            )
+            items = []
+            if isinstance(x_hits, list):
+                items.extend(x_hits)
+            if isinstance(live_hits, list):
+                items.extend(live_hits)
+            label = "X / Live <90d Platforms"
+
+        if not items:
+            hint = (
+                "No <90d results returned right now. Connect a free Serper key (/setplatform serper <key>) "
+                "or X Bearer token (/setplatform x <token>) / LinkedIn session (/setplatform linkedin <li_at>) "
+                "to unlock deep live search on that platform."
+            )
+            await self.send_message(chat_id, f"🔎 {label} search for '{keyword}':\n{hint}")
+            return
+
+        lines = [f"✅ Top {len(items[:6])} {label} matches for '{keyword}':"]
+        for it in items[:6]:
+            sig = (it.get("intent_signal") or it.get("bio_snippet") or "")[:75]
+            lines.append(f"• {it.get('company_name')} — {it.get('email') or it.get('website')}\n  {sig}")
+        await self.send_message(chat_id, "\n".join(lines))
 
     def build_status_text(self) -> str:
         """Builds a concise, verified snapshot directly from AutoScheduler + SQLite."""
@@ -801,6 +873,13 @@ class TelegramDotAgent:
         if "apollo" in low:
             await self.send_message(chat_id, self.build_apollo_status_text())
             return
+        m_plat = re.search(r"\b(?:find|get|search|hunt)\b.*\b(?:on|from)\s+(linkedin|x|twitter)\b(?:\s+for)?\s*(.*)", low)
+        if m_plat:
+            plat = "linkedin" if m_plat.group(1) == "linkedin" else "x"
+            spec = (m_plat.group(2) or "").strip()
+            self._track_task(self._run_social_platform_hunt(chat_id, plat, spec))
+            await self.send_message(chat_id, f"🔎 Hunting active <90d leads on {plat.title()}...")
+            return
         if low.startswith(("remember ", "note ", "always ", "never ")):
             key = f"rule_{uuid.uuid4().hex[:6]}"
             set_dot_memory(key, text)
@@ -902,6 +981,16 @@ class TelegramDotAgent:
             await self.send_message(chat_id, self.build_apollo_status_text())
         elif low.startswith("/setapollo "):
             await self._handle_set_apollo_key(chat_id, text[len("/setapollo "):], message_id=message_id)
+        elif low.startswith("/setplatform "):
+            await self._handle_set_platform(chat_id, text[len("/setplatform "):], message_id=message_id)
+        elif low.startswith("/linkedin"):
+            spec = text[len("/linkedin"):].strip()
+            await self.send_message(chat_id, "🔎 Hunting LinkedIn (<90d active profiles)...")
+            self._track_task(self._run_social_platform_hunt(chat_id, "linkedin", spec))
+        elif low == "/x" or low.startswith("/x "):
+            spec = text[len("/x"):].strip()
+            await self.send_message(chat_id, "🔎 Hunting active X / Live <90d builders & catalysts...")
+            self._track_task(self._run_social_platform_hunt(chat_id, "x", spec))
         elif low.startswith("/remember "):
             rule = text[len("/remember "):].strip()
             if rule:

@@ -59,6 +59,7 @@ class ApolloEngine:
     def get_capabilities(self) -> Dict[str, Any]:
         """Reports which enrichment layers are currently active without exposing secrets."""
         from core.nominative_enricher import is_port_25_blocked
+        from scrapers.social_bio_hunter import get_social_platform_capabilities
 
         pw_ok = False
         try:
@@ -67,7 +68,7 @@ class ApolloEngine:
         except Exception:
             pw_ok = False
 
-        return {
+        caps = {
             "built_in_free_apollo": True,
             "playwright_js_browser_extract": pw_ok,
             "apollo_api_configured": bool(self.apollo_key),
@@ -75,6 +76,8 @@ class ApolloEngine:
             "hunter_configured": bool(self.hunter_key),
             "port_25_smtp_probing": "blocked_by_local_isp" if is_port_25_blocked() else "available_when_reachable",
         }
+        caps.update(get_social_platform_capabilities())
+        return caps
 
     async def search_apollo_leads(
         self,
@@ -323,6 +326,9 @@ class ApolloEngine:
                             "phone": "",
                             "decision_maker": "",
                             "company_name": "",
+                            "social_profiles": {},
+                            "active_90d": False,
+                            "recency_delta": 0,
                             "text": "",
                         }
                         page = None
@@ -346,6 +352,18 @@ class ApolloEngine:
                                     rec["reachable"] = True
                                     if len(rec["text"]) < 3500:
                                         rec["text"] = f"{rec['text']} {title_txt} {body_txt}".strip()[:4000]
+                                    try:
+                                        from scrapers.social_reach import detect_website_recency, extract_social_profiles_from_html
+                                        sp = extract_social_profiles_from_html(html_src, base_url=root_url)
+                                        for sk, sv in sp.items():
+                                            if sv and not rec["social_profiles"].get(sk):
+                                                rec["social_profiles"][sk] = sv
+                                        r_sig = detect_website_recency(html_src, body_txt)
+                                        rec["active_90d"] = rec["active_90d"] or bool(r_sig.get("active_90d"))
+                                        if abs(int(r_sig.get("recency_score_delta") or 0)) > abs(int(rec.get("recency_delta") or 0)):
+                                            rec["recency_delta"] = int(r_sig.get("recency_score_delta") or 0)
+                                    except Exception:
+                                        pass
 
                                     decoded = _html.unescape(html_src).replace("%40", "@")
                                     cf_ems = [_decode_cfemail(hx) for hx in re.findall(r'data-cfemail=["\']([0-9a-fA-F]{6,})["\']', decoded)]

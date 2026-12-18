@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     ANYMAILFINDER_API_KEY: str = os.getenv("ANYMAILFINDER_API_KEY", "")
     APOLLO_API_KEY: str = os.getenv("APOLLO_API_KEY", "")
     HUNTER_API_KEY: str = os.getenv("HUNTER_API_KEY", "")
+    SERPER_API_KEY: str = os.getenv("SERPER_API_KEY", "")
+    APIFY_API_TOKEN: str = os.getenv("APIFY_API_TOKEN", "")
+    X_BEARER_TOKEN: str = os.getenv("X_BEARER_TOKEN", "")
+    LINKEDIN_LI_AT: str = os.getenv("LINKEDIN_LI_AT", "")
     
     ZHIPU_API_KEY: str = os.getenv("ZHIPU_API_KEY", "")
     GLM_MODEL: str = os.getenv("GLM_MODEL", "glm-4-flash")
