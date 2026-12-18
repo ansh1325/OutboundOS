@@ -1806,16 +1806,36 @@ class TestAutonomousGTMAgent(unittest.TestCase):
                     "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', ?)",
                     (dummy_lead_id, acc_id, sent_ts),
                 )
+        # 1 minor historical bounce out of ~30 sends must NOT demote a graduated Day-29+ inbox below 30/day
+        cur.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'bounced', ?)",
+            (dummy_lead_id, warm_id, (now_utc - timedelta(days=3)).strftime("%Y-%m-%d %H:%M:%S")),
+        )
+        # Still-warming account (Day 10, warmup_mode=1) stays on ramp (< 30) until it finishes Day 28
+        cur.execute(
+            """
+            INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, created_at)
+            VALUES ('ramping@example.com', 'Ramping', 'ramping@example.com', 'pwd', 30, 1, 'active', '2026-01-01 00:00:00')
+            """
+        )
+        ramp_id = cur.lastrowid
+        for d in range(1, 10):
+            cur.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', ?)",
+                (dummy_lead_id, ramp_id, (now_utc - timedelta(days=d)).strftime("%Y-%m-%d %H:%M:%S")),
+            )
         conn.commit()
 
         cur.execute("SELECT * FROM email_accounts WHERE id IN (?, ?, ?)", (aged_id, fast_id, warm_id))
         accounts = [dict(r) for r in cur.fetchall()]
+        ramp_acc = dict(cur.execute("SELECT * FROM email_accounts WHERE id = ?", (ramp_id,)).fetchone())
         conn.close()
 
         for acc in accounts:
             limit = account_pool.calculate_effective_limit(acc)
             self.assertGreaterEqual(limit, 30, f"Expected >=30 for {acc['email']}, got {limit}")
             self.assertLessEqual(limit, 32, f"Expected <=32 for {acc['email']}, got {limit}")
+        self.assertLess(account_pool.calculate_effective_limit(ramp_acc), 30)
 
         # Verify doorway & roofer exclusions and buyer-intent scoring prioritization
         self.assertTrue(is_doorway_slug_str("sumppumprepairlafayette"))

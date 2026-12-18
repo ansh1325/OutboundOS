@@ -315,9 +315,6 @@ class AccountPoolManager:
                 print(f"[HealthGate] ⚠️ Account {account['email']} degraded (Bounces: {bounces}, Blocks: {blocks}). Dropping daily volume by 50%.")
             base_limit = max(3, base_limit // 2)
 
-        if warmup_mode == 1 and days_active > 28 and not health["clean_last_7d"]:
-            base_limit = min(base_limit, 25)
-
         if warmup_mode == 0:
             if gate["warning"]:
                 return max(3, min(max_limit, base_limit))
@@ -329,7 +326,7 @@ class AccountPoolManager:
 
         is_fully_warmed = (
             not gate["warning"]
-            and ((warmup_mode == 2 and days_active > 14) or (warmup_mode == 1 and days_active > 28 and health["clean_last_7d"]))
+            and ((warmup_mode == 2 and days_active > 14) or (warmup_mode == 1 and days_active > 28))
         )
         if is_fully_warmed:
             return max(30, min(max(32, max_limit), max_limit + day_rng.choice([0, 1, 2])))
