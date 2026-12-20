@@ -265,12 +265,15 @@ class AutoScheduler:
         return False
 
     async def _maybe_send_warmup_report(self) -> bool:
-        """Sends a daily (once every 24h) Warmup Readiness & Days-Left-to-30/day report on Telegram."""
+        """Sends a daily (once every 24h) Warmup report only when accounts are still warming."""
         if not self._elapsed_hours_since("last_warmup_report_run", min_hours=24.0):
             return False
         try:
             from core.notifier import notifier
             summary = notifier.build_warmup_report_summary(window_hours=24)
+            if not summary.get("inboxes"):
+                set_system_state("last_warmup_report_run", datetime.now().isoformat())
+                return False
             if await notifier.send_warmup_daily_report(summary):
                 set_system_state("last_warmup_report_run", datetime.now().isoformat())
                 print(

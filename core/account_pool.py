@@ -262,10 +262,10 @@ class AccountPoolManager:
             return "Aged & Active (Full)"
         days = days_active if days_active is not None else self.get_account_active_days(account["id"])
         if mode == 2:
-            return f"Aged Ramp (Day {days}/14)" if days <= 14 else "Aged (Warmed)"
+            return f"Aged Ramp (Day {days}/14)" if days <= 14 else "Aged & Active (Full)"
         if days <= 7:
             return f"Pure Warmup (Day {days}/7 - No Cold)"
-        return f"Warmup (Day {days}/28)" if days <= 28 else "Warmed (Ready)"
+        return f"Warmup (Day {days}/28)" if days <= 28 else "Aged & Active (Full)"
 
     def calculate_effective_limit(self, account: Dict[str, Any]) -> int:
         """

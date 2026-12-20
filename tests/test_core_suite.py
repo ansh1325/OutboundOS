@@ -3078,5 +3078,111 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertNotIn("- Ansh. Do you want", healed["body"])
 
 
+    def test_warmed_accounts_never_mentioned_in_telegram(self):
+        """Once an account finishes warming (or is auth_required), Telegram warmup & startup alerts stop mentioning it as warming/warmed."""
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import AsyncMock
+        from database import get_connection, get_system_state
+        from core.notifier import notifier
+        from core.auto_scheduler import auto_scheduler
+        from core.account_pool import account_pool
+
+        conn = get_connection()
+        cur = conn.cursor()
+
+        def _insert_acc(email, mode, days_active, status="active"):
+            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+            created = (now_utc - timedelta(days=max(days_active + 2, 2))).strftime("%Y-%m-%d %H:%M:%S")
+            cur.execute(
+                """
+                INSERT INTO email_accounts (email, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, created_at)
+                VALUES (?, ?, 'pw', 30, ?, ?, ?)
+                """,
+                (email, email, mode, status, created),
+            )
+            acc_id = cur.lastrowid
+            # Seed synthetic lead + distinct past outreach dates so get_account_active_days == days_active
+            cur.execute("INSERT INTO leads (company_name, email, status) VALUES (?, ?, 'contacted')", (f"Co-{acc_id}", f"lead-{acc_id}@example.com"))
+            lid = cur.lastrowid
+            for d in range(days_active):
+                ts = (now_utc - timedelta(days=d + 1)).strftime("%Y-%m-%d 12:00:00")
+                cur.execute(
+                    "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', 0, ?)",
+                    (lid, acc_id, ts),
+                )
+            return acc_id
+
+        id_fast_grad = _insert_acc("fastgrad@example.com", 2, 15, "active")
+        id_std_grad = _insert_acc("stdgrad@example.com", 1, 29, "active")
+        _insert_acc("brokenauth@example.com", 1, 4, "auth_required")
+        conn.commit()
+        conn.close()
+
+        # 1. Graduated/warmed + auth_required accounts must NOT appear in build_warmup_report_summary
+        summary = notifier.build_warmup_report_summary(window_hours=24)
+        self.assertEqual(summary["inboxes"], [])
+        self.assertEqual(summary["newly_graduated_ids"], [])
+        known_raw = get_system_state("warmup_graduated_account_ids", "") or ""
+        self.assertIn(str(id_fast_grad), known_raw.split(","))
+        self.assertIn(str(id_std_grad), known_raw.split(","))
+
+        # 2. Neither send_warmup_daily_report nor _maybe_send_warmup_report should hit Telegram when nothing is ramping
+        with patch.object(notifier, "send_telegram_alert", new_callable=AsyncMock) as mock_tg:
+            self.assertFalse(asyncio.run(notifier.send_warmup_daily_report(summary)))
+            self.assertFalse(
+                asyncio.run(
+                    notifier.send_warmup_daily_report(
+                        {
+                            "window_hours": 24,
+                            "warmup_24h_total": 12,
+                            "warmup_lifetime_total": 50,
+                            "inboxes": [{"id": id_fast_grad, "email": "fastgrad@example.com", "status": "active", "days_left_to_30": 0, "graduated_today": True}],
+                        }
+                    )
+                )
+            )
+            self.assertFalse(asyncio.run(auto_scheduler._maybe_send_warmup_report()))
+            mock_tg.assert_not_called()
+        self.assertTrue(bool(get_system_state("last_warmup_report_run", "")))
+
+        # 3. Genuine still-warming account MUST still report while skipping graduated/auth_required accounts
+        conn = get_connection()
+        cur = conn.cursor()
+        _insert_acc("stillwarming@example.com", 1, 5, "active")
+        conn.commit()
+        conn.close()
+
+        summary_warming = notifier.build_warmup_report_summary(window_hours=24)
+        self.assertEqual([b["email"] for b in summary_warming["inboxes"]], ["stillwarming@example.com"])
+
+        sent_msgs = []
+        async def _capture_tg(text, *args, **kwargs):
+            sent_msgs.append(text)
+            return True
+
+        notifier._last_startup_alert_at = 0.0
+        with patch.object(notifier, "send_telegram_alert", side_effect=_capture_tg):
+            self.assertTrue(asyncio.run(notifier.send_warmup_daily_report(summary_warming)))
+            with patch.dict(sys.modules):
+                sys.modules.pop("unittest", None)
+                self.assertTrue(asyncio.run(notifier.send_startup_alert("manual_boot")))
+
+        self.assertEqual(len(sent_msgs), 2)
+        warmup_msg, startup_msg = sent_msgs
+        self.assertIn("stillwarming@example.com", warmup_msg)
+        self.assertNotIn("fastgrad@example.com", warmup_msg)
+        self.assertNotIn("stdgrad@example.com", warmup_msg)
+        self.assertNotIn("brokenauth@example.com", warmup_msg)
+        self.assertNotIn("FULLY AGED", warmup_msg)
+
+        # Startup alert never says "Warmed" anywhere, and only shows ramp stage for stillwarming@
+        self.assertNotIn("Warmed", startup_msg)
+        self.assertIn("stillwarming@example.com", startup_msg)
+        self.assertRegex(startup_msg, r"Pure Warmup \(Day [56]/7")
+        self.assertIn("fastgrad@example.com", startup_msg)
+        self.assertNotIn("Aged (Warmed)", account_pool.get_warmup_stage_label({"id": id_fast_grad, "status": "active", "is_warmup_enabled": 2}, days_active=16))
+        self.assertNotIn("Warmed", account_pool.get_warmup_stage_label({"id": id_std_grad, "status": "active", "is_warmup_enabled": 1}, days_active=30))
+
+
 if __name__ == "__main__":
     unittest.main()

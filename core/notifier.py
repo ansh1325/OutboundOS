@@ -289,11 +289,12 @@ class RemoteNotifier:
 
     def build_warmup_report_summary(self, window_hours: int = 24) -> dict:
         """
-        Collects 24h warmup volume and exact sending days remaining to reach 30/day.
-        Excludes already-aged accounts (warmup_mode=0) and previously-graduated accounts,
-        surfacing a graduated account ONLY on the day it finishes warming to 30/day.
+        Collects 24h warmup volume and exact sending days remaining for accounts still warming.
+        Excludes already-aged (warmup_mode=0), already-warmed (days_left == 0), and
+        non-warming (auth_required/paused/disabled) accounts so warmed inboxes are never
+        mentioned again in Telegram warmup reports.
         """
-        from database import get_connection, get_system_state
+        from database import get_connection, get_system_state, set_system_state
         from core.account_pool import account_pool
 
         announced_raw = get_system_state("warmup_graduated_account_ids", "") or ""
@@ -312,6 +313,10 @@ class RemoteNotifier:
             for r in rows:
                 acc = dict(r)
                 acc_id = acc["id"]
+                status = str(acc.get("status") or "active").lower()
+                if status not in ("active", "warmup_only"):
+                    continue
+
                 mode = acc.get("is_warmup_enabled", 1)
                 if mode is None:
                     mode = 1
@@ -329,13 +334,18 @@ class RemoteNotifier:
                     days_left = max(0, 29 - days_active)
                     ramp_label = f"New Warmup Day {days_active}/28"
 
-                graduated_today = (days_left == 0)
-                if graduated_today and acc_id in already_announced:
-                    # Already announced as fully aged on a prior day — never mention again
+                if days_left == 0:
+                    # Once warmed, silently track completion and never mention in Telegram
+                    if acc_id not in already_announced:
+                        already_announced.add(acc_id)
+                        set_system_state(
+                            "warmup_graduated_account_ids",
+                            ",".join(str(x) for x in sorted(already_announced)),
+                        )
                     continue
 
                 target_daily = int(acc.get("daily_limit") or 30)
-                eff_limit = account_pool.calculate_effective_limit(acc) if acc.get("status") == "active" else 0
+                eff_limit = account_pool.calculate_effective_limit(acc) if status == "active" else 0
 
                 w24 = cur.execute(
                     """
@@ -358,18 +368,15 @@ class RemoteNotifier:
                 warmup_24h_total += int(w24 or 0)
                 warmup_lifetime_total += int(wtot or 0)
 
-                if graduated_today:
-                    newly_graduated_ids.append(acc_id)
-
                 inboxes.append({
                     "id": acc_id,
                     "email": acc.get("email", ""),
-                    "status": acc.get("status", "active"),
+                    "status": status,
                     "warmup_mode": mode,
                     "ramp_label": ramp_label,
                     "days_active": days_active,
                     "days_left_to_30": days_left,
-                    "graduated_today": graduated_today,
+                    "graduated_today": False,
                     "current_limit": eff_limit,
                     "target_limit": target_daily,
                     "warmup_24h": int(w24 or 0),
@@ -387,58 +394,51 @@ class RemoteNotifier:
             conn.close()
 
     async def send_warmup_daily_report(self, summary: dict) -> bool:
-        """Pushes the once-every-24h Warmup Progress & Newly-Aged Readiness Report to Telegram."""
+        """Pushes the 24h Warmup Progress report ONLY while accounts are still warming."""
         import html as _html
-        from database import get_system_state, set_system_state
 
         win_h = int(summary.get("window_hours", 24) or 24)
         w24_total = int(summary.get("warmup_24h_total", 0) or 0)
         wlife_total = int(summary.get("warmup_lifetime_total", 0) or 0)
-        inboxes = summary.get("inboxes") or []
+        inboxes = [
+            box for box in (summary.get("inboxes") or [])
+            if int(box.get("days_left_to_30", 0) or 0) > 0
+            and not box.get("graduated_today")
+            and str(box.get("status", "active")).lower() in ("active", "warmup_only")
+        ]
+        if not inboxes:
+            return False
 
         lines = [
             f"<b>🔥 GTM Daily Warmup Report ({win_h}h)</b>",
             "",
             f"• <b>Warmup Emails Exchanged (Last {win_h}h):</b> {w24_total}",
             f"• <b>Warming Inboxes Lifetime Warmups:</b> {wlife_total}",
+            "",
+            "<b>Warming Inboxes (Target: 30/day):</b>",
         ]
-        if inboxes:
-            lines.extend(["", "<b>Warming Inboxes (Target: 30/day):</b>"])
-            for box in inboxes:
-                em = _html.escape(str(box.get("email", "")))
-                st = str(box.get("status", "active"))
-                ramp = _html.escape(str(box.get("ramp_label", "")))
-                w24 = int(box.get("warmup_24h", 0) or 0)
-                wtot = int(box.get("warmup_total", 0) or 0)
-                cur_lim = int(box.get("current_limit", 0) or 0)
-                tgt = int(box.get("target_limit", 30) or 30)
-                d_left = int(box.get("days_left_to_30", 0) or 0)
-                grad_today = bool(box.get("graduated_today", False))
+        for box in inboxes:
+            em = _html.escape(str(box.get("email", "")))
+            st = str(box.get("status", "active")).lower()
+            ramp = _html.escape(str(box.get("ramp_label", "")))
+            w24 = int(box.get("warmup_24h", 0) or 0)
+            wtot = int(box.get("warmup_total", 0) or 0)
+            cur_lim = int(box.get("current_limit", 0) or 0)
+            tgt = int(box.get("target_limit", 30) or 30)
+            d_left = int(box.get("days_left_to_30", 0) or 0)
 
-                if st != "active":
-                    readiness = "🌱 Auto-Rehabilitating (resumes autonomously)"
-                elif grad_today or d_left == 0:
-                    readiness = f"🎓 FULLY AGED TODAY — Ready for {tgt}/day! (now {cur_lim}/day)"
-                else:
-                    readiness = f"⏳ {d_left} sending days left → {tgt}/day (now {cur_lim}/day)"
+            if st != "active":
+                readiness = "🌱 Auto-Rehabilitating (resumes autonomously)"
+            else:
+                readiness = f"⏳ {d_left} sending days left → {tgt}/day (now {cur_lim}/day)"
 
-                lines.append(
-                    f"• <code>{em}</code> ({ramp})\n"
-                    f"   Warmups: {w24} in {win_h}h / {wtot} total | {readiness}"
-                )
-        else:
-            lines.extend(["", "✅ All active accounts are fully aged at 30/day (no accounts currently ramping)."])
+            lines.append(
+                f"• <code>{em}</code> ({ramp})\n"
+                f"   Warmups: {w24} in {win_h}h / {wtot} total | {readiness}"
+            )
 
         lines.extend(["", "✅ Agent alive 24/7 — autonomous warmup & outreach running."])
-        ok = await self.send_telegram_alert("\n".join(lines))
-        if ok and summary.get("newly_graduated_ids"):
-            existing_raw = get_system_state("warmup_graduated_account_ids", "") or ""
-            known = {int(x) for x in existing_raw.split(",") if x.strip().isdigit()}
-            for gid in summary["newly_graduated_ids"]:
-                if isinstance(gid, int) or str(gid).isdigit():
-                    known.add(int(gid))
-            set_system_state("warmup_graduated_account_ids", ",".join(str(x) for x in sorted(known)))
-        return ok
+        return await self.send_telegram_alert("\n".join(lines))
 
     def build_daily_digest_summary(self, window_hours: int = 6) -> dict:
         """Collects last-N-hours work + daily outreach, reply, pipeline, and inbox health telemetry."""
@@ -1041,7 +1041,7 @@ class RemoteNotifier:
         # Inboxes
         accounts = []
         try:
-            accounts = c.execute("SELECT id, email, status, is_warmup_enabled, cooldown_until FROM email_accounts ORDER BY id ASC").fetchall()
+            accounts = c.execute("SELECT id, email, status, is_warmup_enabled, cooldown_until, created_at FROM email_accounts ORDER BY id ASC").fetchall()
         except Exception:
             pass
         conn.close()
@@ -1054,10 +1054,22 @@ class RemoteNotifier:
             st = acc["status"]
             if st == "active":
                 active_count += 1
+                acc_dict = dict(acc)
                 days = account_pool.get_account_active_days(acc["id"])
-                eff = account_pool.calculate_effective_limit(dict(acc))
-                stage_lbl = account_pool.get_warmup_stage_label(dict(acc), days_active=days)
-                inbox_lines.append(f"  • <code>{em}</code>: <b>Active</b> ({stage_lbl} | {eff}/day limit)")
+                eff = account_pool.calculate_effective_limit(acc_dict)
+                mode = acc_dict.get("is_warmup_enabled", 1)
+                if mode is None:
+                    mode = 1
+                still_warming = (
+                    account_pool.is_in_soak_period(acc_dict, soak_hours=12.0)
+                    or (mode == 2 and days <= 14)
+                    or (mode == 1 and days <= 28)
+                )
+                if still_warming:
+                    stage_lbl = account_pool.get_warmup_stage_label(acc_dict, days_active=days)
+                    inbox_lines.append(f"  • <code>{em}</code>: <b>Active</b> ({stage_lbl} | {eff}/day limit)")
+                else:
+                    inbox_lines.append(f"  • <code>{em}</code>: <b>Active</b> ({eff}/day limit)")
             elif st == "warmup_only":
                 cooldown_count += 1
                 cu = acc["cooldown_until"]
