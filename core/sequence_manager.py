@@ -37,19 +37,42 @@ class SequenceManager:
     @staticmethod
     def _compute_adaptive_cooldown_seconds(remaining_capacity: int, active_accounts: int) -> int:
         """
-        Spreads daily quota across US morning -> midday -> late-day audience reply peaks
-        instead of blasting 100% in the first hour, accelerating automatically if < 4.5h remain.
+        Spreads daily quota across US windows on full days, and automatically accelerates
+        when starting late in the day (or with heavy per-account backlog) so every active
+        inbox still finishes 30+ sends before business close.
         """
         if remaining_capacity <= 0 or active_accounts <= 0:
-            return 240
+            return 180
         from zoneinfo import ZoneInfo
         now_pt = datetime.now(ZoneInfo("America/Los_Angeles"))
         close_pt = now_pt.replace(hour=19, minute=30, second=0, microsecond=0)
         secs_left = max(300.0, (close_pt - now_pt).total_seconds())
         per_acc_remaining = max(1, (remaining_capacity + active_accounts - 1) // active_accounts)
-        if secs_left <= 4.5 * 3600.0:
-            return max(45, min(180, int((secs_left * 0.65) / per_acc_remaining)))
-        return max(240, min(900, int((secs_left * 0.55) / per_acc_remaining)))
+
+        # Late afternoon (<4.5h left) or past 1 PM PT: compress waves to finish cleanly before close
+        if secs_left <= 4.5 * 3600.0 or now_pt.hour >= 13:
+            target_secs = min(secs_left * 0.60, 2700.0)
+            return max(45, min(120, int(target_secs / per_acc_remaining)))
+
+        # Midday late laptop boot (10 AM–1 PM PT with >=12/inbox remaining): finish in ~55 mins
+        # while East/Central workdays are still open instead of stalling 6 mins per send
+        if now_pt.hour >= 10 and per_acc_remaining >= 12:
+            return max(60, min(135, int(3300.0 / per_acc_remaining)))
+
+        # Full-day early start: natural spacing across morning -> lunch -> afternoon peaks
+        return max(150, min(360, int((secs_left * 0.45) / per_acc_remaining)))
+
+    @classmethod
+    def compute_effective_cooldown_seconds(
+        cls,
+        remaining_capacity: int,
+        active_accounts: int,
+        explicit_cooldown: Optional[int] = None,
+    ) -> int:
+        """Single source of truth for per-account cooldown spacing across cadence and Touch 1."""
+        if explicit_cooldown is not None:
+            return int(explicit_cooldown)
+        return cls._compute_adaptive_cooldown_seconds(remaining_capacity, active_accounts)
 
     @staticmethod
     def _get_dead_domains(cursor) -> set:
@@ -174,20 +197,8 @@ class SequenceManager:
         pool_pre = account_pool.get_pool_summary()
         active_cnt = max(1, sum(1 for a in pool_pre.get("accounts", []) if a.get("status") == "active"))
         rem_cap_pre = int(pool_pre.get("remaining_capacity", 0) or 0)
-        base_cd = self._compute_adaptive_cooldown_seconds(rem_cap_pre, active_cnt)
-        if cooldown_seconds is not None:
-            eff_cooldown = cooldown_seconds
-        else:
-            from zoneinfo import ZoneInfo as _ZI
-            pt_hr_c = datetime.now(_ZI("America/Los_Angeles")).hour
-            per_acc_rem = rem_cap_pre / max(1, active_cnt)
-            if pt_hr_c >= 14:
-                eff_cooldown = min(base_cd, 240)
-            elif per_acc_rem >= 12:
-                eff_cooldown = min(base_cd, 360)
-            else:
-                eff_cooldown = min(base_cd, 420)
-        is_catchup = eff_cooldown < 180
+        eff_cooldown = self.compute_effective_cooldown_seconds(rem_cap_pre, active_cnt, cooldown_seconds)
+        is_catchup = eff_cooldown <= 150
 
         # Group by lead ID to find the highest completed step
         lead_highest_step = {}
@@ -226,7 +237,7 @@ class SequenceManager:
         # Evaluate timing across interleaved leads so prospects currently in Peak Reply Windows always send first
         from zoneinfo import ZoneInfo
         now_pt_cad = datetime.now(ZoneInfo("America/Los_Angeles"))
-        late_catchup_cad = now_pt_cad.hour >= 15
+        late_catchup_cad = (now_pt_cad.hour >= 12) or (now_pt_cad.hour >= 10 and rem_cap_pre >= active_cnt * 12)
         scored_interleaved = []
         has_peak_fu_peers = False
         for idx_yield, (lead_id, latest) in enumerate(interleaved_leads):
@@ -584,17 +595,8 @@ class SequenceManager:
         pool_now = account_pool.get_pool_summary()
         active_cnt = max(1, sum(1 for a in pool_now.get("accounts", []) if a.get("status") == "active"))
         rem_cap_now = int(pool_now.get("remaining_capacity", 0) or 0)
-        base_cd_now = self._compute_adaptive_cooldown_seconds(rem_cap_now, active_cnt)
-        from zoneinfo import ZoneInfo as _ZI
-        pt_hr_now = datetime.now(_ZI("America/Los_Angeles")).hour
-        per_acc_now = rem_cap_now / max(1, active_cnt)
-        if pt_hr_now >= 14:
-            eff_cooldown = min(base_cd_now, 240)
-        elif per_acc_now >= 12:
-            eff_cooldown = min(base_cd_now, 360)
-        else:
-            eff_cooldown = min(base_cd_now, 420)
-        is_catchup = eff_cooldown < 180
+        eff_cooldown = self.compute_effective_cooldown_seconds(rem_cap_now, active_cnt)
+        is_catchup = eff_cooldown <= 150
 
         # Step 0: Poll inbound replies FIRST so replied/auto-acked leads cancel follow-ups before Touch 2-5 sends
         from core.imap_poller import imap_poller
@@ -678,7 +680,7 @@ class SequenceManager:
 
         from zoneinfo import ZoneInfo
         now_pt_new = datetime.now(ZoneInfo("America/Los_Angeles"))
-        late_catchup_new = now_pt_new.hour >= 15
+        late_catchup_new = (now_pt_new.hour >= 12) or (now_pt_new.hour >= 10 and rem_cap_now >= active_cnt * 12)
         scored_new_leads = []
         has_peak_new_peers = False
         for lead in pending_new_leads:

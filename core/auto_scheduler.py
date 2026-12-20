@@ -25,6 +25,7 @@ class AutoScheduler:
         self._task: Optional[asyncio.Task] = None
         self._imap_task: Optional[asyncio.Task] = None
         self._replenish_task: Optional[asyncio.Task] = None
+        self._replenish_lock: asyncio.Lock = asyncio.Lock()
         self._telegram_task: Optional[asyncio.Task] = None
         self._cycle_lock: asyncio.Lock = asyncio.Lock()
         self._is_active: bool = False
@@ -135,7 +136,7 @@ class AutoScheduler:
             # If same day, check if pool still has remaining quota and wave retry pacing elapsed
             from core.account_pool import account_pool
             pool_summary = account_pool.get_pool_summary()
-            min_wave_gap = 1.25 if self._held_retry_until is not None else 5.0
+            min_wave_gap = 0.65 if self._held_retry_until is not None else 3.0
             if pool_summary.get("remaining_capacity", 0) > 0 and elapsed_minutes >= min_wave_gap:
                 return True
 
@@ -360,25 +361,26 @@ class AutoScheduler:
             set_system_state("last_daily_cycle_run", now_str)
             set_system_state("last_cycle_stats", str(res))
             if (sent_count > 0 or held_cooldown > 0) and remaining_after > 0:
-                eff_cd = int(res.get("effective_cooldown_seconds") or 240)
+                eff_cd = int(res.get("effective_cooldown_seconds") or 180)
                 min_wait = account_pool.get_min_wait_for_available_account(min_cooldown_seconds=eff_cd)
                 max_wait = max(300, eff_cd)
-                if min_wait is not None and min_wait > 90:
-                    retry_secs = max(90, min(max_wait, int(min_wait) + 2))
+                min_floor = 45 if eff_cd <= 150 else 90
+                if min_wait is not None and min_wait > min_floor:
+                    retry_secs = max(min_floor, min(max_wait, int(min_wait) + 2))
                 elif held_cooldown > 0 and sent_count == 0:
-                    retry_secs = max(90, min(max_wait, eff_cd))
+                    retry_secs = max(min_floor, min(max_wait, eff_cd))
                 else:
-                    retry_secs = 90
+                    retry_secs = min_floor
                 self._held_retry_until = datetime.now() + timedelta(seconds=retry_secs)
                 print(f"[AutoScheduler] Wave dispatched {sent_count} email(s) (Cooldown-queued: {held_cooldown}, Remaining capacity: {remaining_after}). Next wave in {retry_secs}s.")
             elif held_outside > 0 and remaining_after > 0:
                 # Prospects waiting for audience-custom peak reply windows or US business hours
-                self._held_retry_until = datetime.now() + timedelta(minutes=10)
-                print(f"[AutoScheduler] {held_outside} prospect(s) held for audience peak reply windows (Remaining capacity: {remaining_after}). Retrying in 10 mins.")
+                self._held_retry_until = datetime.now() + timedelta(minutes=8)
+                print(f"[AutoScheduler] {held_outside} prospect(s) held for audience peak reply windows (Remaining capacity: {remaining_after}). Retrying in 8 mins.")
             elif remaining_after > 0:
-                # Capacity remains today (e.g. replenisher reservoir ran thin); check again when replenish cooldown expires
-                self._held_retry_until = datetime.now() + timedelta(minutes=12)
-                print(f"[AutoScheduler] Capacity remains today ({remaining_after}); retrying lead replenishment & dispatch in 12 mins.")
+                # Capacity remains today (e.g. replenisher reservoir ran thin); check again promptly
+                self._held_retry_until = datetime.now() + timedelta(minutes=4)
+                print(f"[AutoScheduler] Capacity remains today ({remaining_after}); retrying lead replenishment & dispatch in 4 mins.")
             else:
                 self._held_retry_until = None
                 print(f"[AutoScheduler] Daily cycle 100% completed! Next run scheduled after Pacific midnight / 24h.")
@@ -407,69 +409,76 @@ class AutoScheduler:
 
     async def _run_replenish_if_due(self, now_str: str) -> int:
         """Maintains a campaign-scaled lead reservoir proportioned linearly to each campaign's active inbox fleet."""
+        if self._replenish_lock.locked():
+            return 0
         from core.lead_replenisher import lead_replenisher
         from core.account_pool import account_pool
         from core.campaign_profile import resolve_profile_for_lead
-        try:
-            camp_ids = self._get_active_campaign_ids()
-            if not camp_ids:
-                return 0
+        async with self._replenish_lock:
+            try:
+                camp_ids = self._get_active_campaign_ids()
+                if not camp_ids:
+                    return 0
 
-            # Compute per-campaign fleet capacity (linearly scaled to active accounts—no artificial 500/80 ceiling)
-            camp_plans = []
-            any_low = False
-            for cid in camp_ids:
-                prof = resolve_profile_for_lead({"campaign_id": cid}, campaign_id=cid)
-                allow_shared = not bool(prof["strategy"].get("strict_inbox_isolation"))
-                scoped_sum = account_pool.get_pool_summary(
-                    allowed_account_ids=prof["allowed_account_ids"],
-                    account_tag=prof["account_tag"],
-                    allow_shared_fallback=allow_shared,
-                )
-                pool_daily = scoped_sum.get("total_capacity_today", 0) or 30
-                pool_rem = scoped_sum.get("remaining_capacity", 0)
-                if len(camp_ids) > 1 and not prof["allowed_account_ids"] and not prof["account_tag"]:
-                    pool_daily = max(20, pool_daily // len(camp_ids))
-                    pool_rem = pool_rem // len(camp_ids)
-                camp_threshold = max(20, max(pool_daily, pool_rem) * 2)
-                current_buf = lead_replenisher.get_uncontacted_lead_count(cid)
-                if current_buf < camp_threshold:
-                    any_low = True
-                camp_plans.append((cid, camp_threshold, current_buf))
+                camp_plans = []
+                any_low = False
+                any_critical = False
+                for cid in camp_ids:
+                    prof = resolve_profile_for_lead({"campaign_id": cid}, campaign_id=cid)
+                    allow_shared = not bool(prof["strategy"].get("strict_inbox_isolation"))
+                    scoped_sum = account_pool.get_pool_summary(
+                        allowed_account_ids=prof["allowed_account_ids"],
+                        account_tag=prof["account_tag"],
+                        allow_shared_fallback=allow_shared,
+                    )
+                    pool_daily = scoped_sum.get("total_capacity_today", 0) or 30
+                    pool_rem = scoped_sum.get("remaining_capacity", 0)
+                    if len(camp_ids) > 1 and not prof["allowed_account_ids"] and not prof["account_tag"]:
+                        pool_daily = max(20, pool_daily // len(camp_ids))
+                        pool_rem = pool_rem // len(camp_ids)
+                    camp_threshold = max(20, max(pool_daily, pool_rem) * 2)
+                    current_buf = lead_replenisher.get_uncontacted_lead_count(cid)
+                    if current_buf < max(30, pool_daily):
+                        any_critical = True
+                    if current_buf < camp_threshold:
+                        any_low = True
+                    camp_plans.append((cid, camp_threshold, current_buf))
 
-            is_daily_due = self._hours_since_state("last_replenish_run", min_hours=20.0)
-            should_replenish = is_daily_due or (
-                any_low and self._hours_since_state("last_replenish_run", min_hours=0.25)
-            )
-            if not should_replenish:
-                return 0
-            total_added = 0
-            for cid, camp_threshold, current_buf in camp_plans:
-                if current_buf >= camp_threshold and not is_daily_due:
-                    continue
-                deficit = max(15, camp_threshold - current_buf)
-                dynamic_batch = max(15, min(300, deficit))
-                wave_timeout = min(300.0, max(110.0, float(dynamic_batch) * 2.0))
-                replenish_res = await asyncio.wait_for(
-                    lead_replenisher.ensure_lead_buffer(
-                        campaign_id=cid,
-                        min_buffer=camp_threshold,
-                        batch_size=dynamic_batch,
-                    ),
-                    timeout=wave_timeout,
+                is_daily_due = self._hours_since_state("last_replenish_run", min_hours=20.0)
+                min_gap_hrs = 0.05 if any_critical else 0.25
+                should_replenish = is_daily_due or (
+                    any_low and self._hours_since_state("last_replenish_run", min_hours=min_gap_hrs)
                 )
-                added = int(replenish_res.get("added", 0) or 0)
-                if added > 0:
-                    total_added += added
-                    print(f"[AutoScheduler] Lead replenishment (campaign #{cid}): +{added} fresh leads added to reservoir (target buffer={camp_threshold}).")
-            set_system_state("last_replenish_run", now_str)
-            return total_added
-        except asyncio.TimeoutError:
-            set_system_state("last_replenish_run", now_str)
-            print("[AutoScheduler] Lead replenishment wave timeboxed cleanly; wrapping.")
-        except Exception as e:
-            print(f"[AutoScheduler] Lead replenishment notice: {e}")
-        return 0
+                if not should_replenish:
+                    return 0
+                set_system_state("last_replenish_run", now_str)
+                total_added = 0
+                for cid, camp_threshold, current_buf in camp_plans:
+                    if current_buf >= camp_threshold and not is_daily_due:
+                        continue
+                    deficit = max(15, camp_threshold - current_buf)
+                    dynamic_batch = max(15, min(300, deficit))
+                    wave_timeout = min(300.0, max(110.0, float(dynamic_batch) * 2.0))
+                    replenish_res = await asyncio.wait_for(
+                        lead_replenisher.ensure_lead_buffer(
+                            campaign_id=cid,
+                            min_buffer=camp_threshold,
+                            batch_size=dynamic_batch,
+                        ),
+                        timeout=wave_timeout,
+                    )
+                    added = int(replenish_res.get("added", 0) or 0)
+                    if added > 0:
+                        total_added += added
+                        print(f"[AutoScheduler] Lead replenishment (campaign #{cid}): +{added} fresh leads added to reservoir (target buffer={camp_threshold}).")
+                set_system_state("last_replenish_run", datetime.now().isoformat())
+                return total_added
+            except asyncio.TimeoutError:
+                set_system_state("last_replenish_run", datetime.now().isoformat())
+                print("[AutoScheduler] Lead replenishment wave timeboxed cleanly; wrapping.")
+            except Exception as e:
+                print(f"[AutoScheduler] Lead replenishment notice: {e}")
+            return 0
 
     async def _run_autonomous_background_jobs(self, now_str: str, include_warmup_and_replenish: bool = False):
         """Runs quota-independent self-healing (warmup, bounce rescue, reactivation, SecondBrain, lead buffer)."""
@@ -582,7 +591,8 @@ class AutoScheduler:
                 # Only alert after real >= 15 min standby (with 4h cooldown inside send_wake_alert)
                 if elapsed_sleep > 960.0:
                     asleep_mins = max(15, int(round((elapsed_sleep - 60.0) / 60.0)))
-                    print(f"[AutoScheduler] ⚡ System resumed from real sleep/standby (was suspended for ~{asleep_mins} mins).")
+                    self._held_retry_until = None
+                    print(f"[AutoScheduler] ⚡ System resumed from real sleep/standby (was suspended for ~{asleep_mins} mins); accelerating catch-up.")
                     try:
                         from core.notifier import notifier
                         await notifier.send_wake_alert(asleep_minutes=asleep_mins)

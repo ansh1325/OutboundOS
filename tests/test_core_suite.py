@@ -2539,7 +2539,8 @@ class TestAutonomousGTMAgent(unittest.TestCase):
                 "message_id": "<t2@rescueops.io>",
             }
 
-        with patch("core.safe_mailer.safe_mailer.is_within_business_hours", return_value=(True, "ok")), \
+        with patch("core.sequence_manager.should_hold_for_audience_peak", return_value=(False, "ok")), \
+             patch("core.safe_mailer.safe_mailer.is_within_business_hours", return_value=(True, "ok")), \
              patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_send) as mock_send:
             cad_res = asyncio.run(sequence_manager.process_active_cadence(cooldown_seconds=0))
 
@@ -2747,6 +2748,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             return None
         with patch("core.imap_poller.imap_poller.poll_all_accounts", return_value={"new_replies_found": 0}), \
              patch("core.sequence_manager.asyncio.sleep", side_effect=_no_sleep), \
+             patch("core.sequence_manager.should_hold_for_audience_peak", return_value=(False, "ok")), \
              patch("core.safe_mailer.safe_mailer.is_within_business_hours", return_value=(True, "ok")), \
              patch("core.safe_mailer.safe_mailer.send_plain_email", return_value={"success": True, "account_id": acc_id, "message_id": "<ok1@shieldtest.io>"}) as mock_send_t1:
             cyc_res = asyncio.run(sequence_manager.run_daily_outreach_cycle())
@@ -2944,6 +2946,106 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         orp_row = conn.execute("SELECT status FROM leads WHERE id = ?", (orphan_lid,)).fetchone()
         conn.close()
         self.assertEqual(orp_row["status"], "skipped_low_quality")
+
+    def test_late_start_catchup_pacing_replenish_lock_and_dot_catchup(self):
+        from datetime import datetime as _real_dt
+        from zoneinfo import ZoneInfo
+        from fastapi.testclient import TestClient
+        from app import app
+        from core.auto_scheduler import auto_scheduler
+        from core.sequence_manager import SequenceManager
+        from core.telegram_dot import telegram_dot
+        from database import add_email_account, get_connection, save_campaign, set_system_state
+
+        pt_tz = ZoneInfo("America/Los_Angeles")
+
+        class _MockDatetime(_real_dt):
+            fixed_now = _real_dt(2026, 12, 21, 8, 0, 0, tzinfo=pt_tz)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fixed_now if tz is None else cls.fixed_now.astimezone(tz)
+
+        # 1. Early start (8 AM PT) stays human-paced >= 150s; midday late boot (11 AM PT) compresses to <= 135s;
+        #    afternoon catchup (4 PM PT) compresses to <= 120s so all 30/inbox finish before close
+        with patch("core.sequence_manager.datetime", _MockDatetime):
+            _MockDatetime.fixed_now = _real_dt(2026, 12, 21, 8, 0, 0, tzinfo=pt_tz)
+            cd_early = SequenceManager.compute_effective_cooldown_seconds(remaining_capacity=390, active_accounts=13)
+            self.assertGreaterEqual(cd_early, 150)
+
+            _MockDatetime.fixed_now = _real_dt(2026, 12, 21, 11, 0, 0, tzinfo=pt_tz)
+            cd_midday_late = SequenceManager.compute_effective_cooldown_seconds(remaining_capacity=390, active_accounts=13)
+            self.assertGreaterEqual(cd_midday_late, 60)
+            self.assertLessEqual(cd_midday_late, 135)
+
+            _MockDatetime.fixed_now = _real_dt(2026, 12, 21, 16, 0, 0, tzinfo=pt_tz)
+            cd_afternoon = SequenceManager.compute_effective_cooldown_seconds(remaining_capacity=390, active_accounts=13)
+            self.assertGreaterEqual(cd_afternoon, 45)
+            self.assertLessEqual(cd_afternoon, 120)
+
+        # 2. AutoScheduler honors 45s fast-catchup retry floor and deduplicates concurrent replenish calls
+        acc_id = add_email_account("fast@catchup.io", "fast@catchup.io", "pw", daily_limit=30, is_warmup=0)
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-30 days') WHERE id = ?", (acc_id,))
+        conn.commit()
+        conn.close()
+        account_pool.invalidate_cache()
+
+        async def _fake_fast_cycle():
+            return {
+                "followups_sent": 1,
+                "new_leads_contacted": 0,
+                "held_outside_hours": 0,
+                "held_cooldown": 3,
+                "effective_cooldown_seconds": 90,
+                "remaining_daily_capacity": 29,
+            }
+
+        auto_scheduler._held_retry_until = None
+        with patch("core.sequence_manager.sequence_manager.run_daily_outreach_cycle", side_effect=_fake_fast_cycle), \
+             patch("core.account_pool.account_pool.get_min_wait_for_available_account", return_value=52.0), \
+             patch.object(auto_scheduler, "_run_replenish_if_due", return_value=0), \
+             patch.object(auto_scheduler, "_run_autonomous_background_jobs", return_value=None):
+            asyncio.run(auto_scheduler.trigger_cycle_now(trigger_source="test_fast"))
+        fast_wait = (_real_dt.fromisoformat(auto_scheduler._held_retry_until.isoformat()) - _real_dt.now()).total_seconds()
+        self.assertGreater(fast_wait, 35.0)
+        self.assertLess(fast_wait, 75.0)
+
+        cid = save_campaign("Water Catchup", "24/7 intake", "Water restoration", "Dallas, TX", "{}")
+        set_system_state("last_replenish_run", "")
+        calls_rep = 0
+
+        async def _slow_ensure(**kw):
+            nonlocal calls_rep
+            calls_rep += 1
+            await asyncio.sleep(0.08)
+            return {"added": 5}
+
+        async def _run_concurrent_rep():
+            with patch("core.lead_replenisher.lead_replenisher.get_uncontacted_lead_count", return_value=0), \
+                 patch("core.lead_replenisher.lead_replenisher.ensure_lead_buffer", side_effect=_slow_ensure):
+                r1, r2 = await asyncio.gather(
+                    auto_scheduler._run_replenish_if_due("2026-12-21T11:00:00"),
+                    auto_scheduler._run_replenish_if_due("2026-12-21T11:00:01"),
+                )
+                return r1, r2
+
+        res_rep = asyncio.run(_run_concurrent_rep())
+        self.assertEqual(calls_rep, 1)
+        self.assertEqual(sorted(res_rep), [0, 5])
+
+        # 3. Dot /catchup & web console dot:catchup clear retry waits and trigger catch-up wave
+        auto_scheduler._held_retry_until = _real_dt(2099, 1, 1, 0, 0, 0)
+        client = TestClient(app)
+
+        async def _fake_catchup_cycle(trigger_source="auto"):
+            return {"followups_sent": 0, "new_leads_contacted": 0, "remaining_daily_capacity": 29}
+
+        with patch("core.auto_scheduler.auto_scheduler.trigger_cycle_now", side_effect=_fake_catchup_cycle):
+            r_cu = client.post("/api/dot/callback", json={"data": "dot:catchup"})
+            self.assertEqual(r_cu.status_code, 200)
+            self.assertIn("Late-Start Catch-Up Activated", r_cu.json()["messages"][0]["text"])
+            self.assertIsNone(auto_scheduler._held_retry_until)
 
 
 if __name__ == "__main__":

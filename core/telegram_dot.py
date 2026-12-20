@@ -175,6 +175,7 @@ class TelegramDotAgent:
         commands = [
             {"command": "menu", "description": "Open Personal Dot quick-action buttons"},
             {"command": "status", "description": "Live sends, quota, buffer & replies"},
+            {"command": "catchup", "description": "Clear wait timers & finish today's 30/acc quota"},
             {"command": "find", "description": "Find & verify new leads (/find 25)"},
             {"command": "accounts", "description": "Check all 21 Gmail accounts & limits"},
             {"command": "replies", "description": "Hot deals & latest prospect replies"},
@@ -227,6 +228,7 @@ class TelegramDotAgent:
             "Text me any goal in plain English or tap a button below.\n\n"
             "Quick Commands:\n"
             "• /status — Live sends, quota, buffer & replies\n"
+            "• /catchup — Clear hold timers & catch up to 30/inbox today\n"
             "• /accounts — All 21 inboxes (30–32/d, throttled, auth issues)\n"
             "• /test_accounts — Live SMTP check on blocked/auth accounts\n"
             "• /find 30 in Florida — Find & verify new leads in background\n"
@@ -787,6 +789,10 @@ class TelegramDotAgent:
             await self.send_message(chat_id, "🚀 Outreach wave started in background — I'll report back as soon as it finishes.")
             self._track_task(self._run_wave_task(chat_id, "telegram_dot"))
             return
+        if data == "dot:catchup":
+            await self.answer_callback(cb_id, "Catch-up started")
+            await self._start_catchup_wave(chat_id, "telegram_dot_catchup")
+            return
         if data == "dot:poll_inbox":
             await self.answer_callback(cb_id, "Polling inboxes...")
             await self.send_message(chat_id, "📬 Polling connected Gmail inboxes now...")
@@ -971,6 +977,9 @@ class TelegramDotAgent:
             await self._queue_find_leads_from_text(chat_id, target_count=cnt, hint=hint)
             return
 
+        if re.search(r"\b(catch\s*up|started late|finish today|30 leads|30 per account)\b", low):
+            await self._start_catchup_wave(chat_id, "telegram_dot_catchup_nl")
+            return
         if re.search(r"\b(run wave|send wave|send emails now|trigger wave|start sending)\b", low):
             if _LOCAL_CAPTURE_SINK.get() is not None:
                 from core.auto_scheduler import auto_scheduler
@@ -1050,6 +1059,8 @@ class TelegramDotAgent:
             else:
                 await self.send_message(chat_id, "🚀 Outreach wave started in background — I'll send results when done.")
                 self._track_task(self._run_wave_task(chat_id, "telegram_dot"))
+        elif low == "/catchup":
+            await self._start_catchup_wave(chat_id, "telegram_dot_catchup")
         elif low == "/warmup":
             from core.peer_warmup_engine import peer_warmup_engine
             res = await peer_warmup_engine.execute_p2p_warmup_round()
@@ -1154,9 +1165,36 @@ class TelegramDotAgent:
                 self._running = False
                 break
             except Exception as exc:
-                print(f"[TelegramDot] Poll retry ({backoff}s): {exc}")
+                print(f"[TelegramDot] Poll retry ({backoff}s): {exc!r}")
                 await asyncio.sleep(backoff)
                 backoff = min(30, backoff + 5)
+
+    async def _start_catchup_wave(self, chat_id: str, trigger_source: str = "telegram_dot_catchup") -> None:
+        """Clears hold timers and launches catch-up waves so active inboxes finish 30+/day cleanly."""
+        if get_kill_switch_status():
+            await self.send_message(chat_id, "🛑 Kill Switch is ON — send /resume first to catch up.")
+            return
+        from core.auto_scheduler import auto_scheduler
+        from core.account_pool import account_pool
+
+        auto_scheduler._held_retry_until = None
+        account_pool.check_and_resume_cooldown_accounts()
+        account_pool.invalidate_cache()
+        st = auto_scheduler.get_status()
+        pool = account_pool.get_pool_summary()
+        auth_req = [a for a in (pool.get("accounts") or []) if a.get("status") == "auth_required"]
+        auth_note = f"\nNote: {len(auth_req)} account(s) need new App Passwords (/accounts to list)." if auth_req else ""
+        msg = (
+            f"⚡ Late-Start Catch-Up Activated\n"
+            f"• Remaining Today: {st.get('remaining_daily_capacity', 0)} emails across {st.get('active_accounts', 0)} active inbox(es)\n"
+            f"• Ready Lead Buffer: {st.get('ready_leads_buffer', 0)} drafted{auth_note}\n"
+            "Dispatching accelerated waves now (~45–90s spacing until today's 30+/inbox quota completes)."
+        )
+        await self.send_message(chat_id, msg, reply_markup=self.main_menu_keyboard())
+        if _LOCAL_CAPTURE_SINK.get() is None:
+            self._track_task(self._run_wave_task(chat_id, trigger_source))
+        else:
+            self._track_task(auto_scheduler.trigger_cycle_now(trigger_source=trigger_source))
 
     async def run_local_command(self, text: str) -> List[Dict[str, Any]]:
         """Executes any Dot slash command or plain-English prompt cleanly from the /dot web console."""
