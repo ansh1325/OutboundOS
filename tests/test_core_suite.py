@@ -3047,6 +3047,36 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             self.assertIn("Late-Start Catch-Up Activated", r_cu.json()["messages"][0]["text"])
             self.assertIsNone(auto_scheduler._held_retry_until)
 
+    def test_substantive_touch1_length_variation_and_garbled_llm_rejection(self):
+        from core.clean_copywriter import generate_dynamic_touch1
+        from core.sales_qa_gate import sales_qa_gate
+
+        bodies = []
+        with patch("core.clean_copywriter.llm.generate_json", side_effect=RuntimeError("offline")):
+            for idx in range(4):
+                res = asyncio.run(
+                    generate_dynamic_touch1(
+                        company_name="Acme Restoration",
+                        city="Dallas, TX",
+                        decision_maker="Tyler Lee",
+                        lead_idx=idx,
+                    )
+                )
+                wc = len(res["body"].split())
+                qa = sales_qa_gate.grade_email(res["subject"], res["body"], step=1)
+                self.assertGreaterEqual(wc, 62)
+                self.assertLessEqual(wc, 125)
+                self.assertTrue(qa["passed"], f"Touch 1 QA failed idx={idx}: {qa}")
+                bodies.append(res["body"])
+        self.assertEqual(len(set(bodies)), 4)
+
+        # Garbled mid-signature or short (<48 word) LLM response must fall back to substantive copy
+        bad_llm = {"subject": "acme dispatch", "body": "Hey Acme team,\n\n- Ansh. Do you want the live preview link on your phone?\n\n- Ansh"}
+        with patch("core.clean_copywriter.llm.generate_json", return_value=bad_llm):
+            healed = asyncio.run(generate_dynamic_touch1(company_name="Acme Restoration", city="Dallas, TX", lead_idx=1))
+        self.assertGreaterEqual(len(healed["body"].split()), 62)
+        self.assertNotIn("- Ansh. Do you want", healed["body"])
+
 
 if __name__ == "__main__":
     unittest.main()

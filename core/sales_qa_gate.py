@@ -266,9 +266,9 @@ class SalesQAGate:
             issues.append("cold_url_in_body")
             score -= 25
 
-        # 5. Word count ceiling (up to 100 words allowed across all touches)
+        # 5. Word count ceiling (Touch 1 allows up to 125 words for full pain+proof clarity; follow-ups <= 100 words)
         words = len(txt.split())
-        max_words = 100
+        max_words = 125 if step == 1 else 100
         if words > max_words:
             issues.append(f"too_long:{words}_words")
             score -= 15

@@ -261,9 +261,9 @@ def sanitize_subject(raw_subject: str, company_name: str) -> str:
     return clean
 
 
-def sanitize_body(body: str, max_words: int = 100, append_signature: bool = True, sender_name: str = "Ansh") -> str:
+def sanitize_body(body: str, max_words: int = 120, append_signature: bool = True, sender_name: str = "Ansh") -> str:
     """Strips URLs, markdown links, banned cliches, normalizes dashes/paragraphs, and preserves clean sender signature."""
-    max_words = min(max_words, 100)
+    max_words = min(max_words, 130)
     text = spin_text((body or "").strip())
     text = text.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")
 
@@ -652,10 +652,10 @@ async def generate_dynamic_touch1(
 
     if is_water:
         named_hypotheses = [
-            ("live_preview_page", f"tangible proof-first note to {prompt_company} in {city}: reference the exact concrete site detail if available (NEVER write 'Saw X handles Y in City'), state clearly you built a working 1-tap after-hours photo & address intake page for {prompt_company} (runs behind their existing number, straight to dispatch phone), and ask simply if they want the live preview link to try on their own phone"),
-            ("preview_phone_test", f"specific site-gap note to {prompt_company} in {city}: point out one real site/after-hours detail if known, mention you already staged a live branded photo & address intake preview for {prompt_company} that fires straight to an on-call cell, and ask if you can send over the live test link"),
-            ("after_hours_intake_build", f"direct proof offer to {prompt_company}: explain in 1 short plain sentence that when urgent calls hit voicemail you built a working 1-tap photo & address page for {prompt_company} that sends jobs right to dispatch with zero crew apps, and ask if they want to test the live preview link on their phone"),
-            ("missed_call_live_page", f"low-friction preview invite to {prompt_company} in {city}: reference their dispatch coverage cleanly without mail-merge cliches, explain you built a working 1-tap missed-call photo & address page for {prompt_company}, and ask whether sending the live preview link is helpful"),
+            ("live_preview_page", f"thoughtful 3-paragraph note to {prompt_company} in {city}: (1) open with a concrete site observation if available and point out why emergency callers hitting voicemail while techs are on a job immediately dial the next contractor on Google; (2) explain plainly it runs behind their existing business phone line with zero crew apps, automatically texting callers to capture their street address and damage photo straight to dispatch; (3) mention you staged a custom preview for {prompt_company} and ask if they want the link to test on their own phone"),
+            ("preview_phone_test", f"speed-to-lead note to {prompt_company} in {city}: (1) reference their local dispatch setup and the cost of missing calls during active dry-outs or after hours when homeowners call the next listing; (2) explain clearly that an automatic missed-call text sent from their current number collects the caller's address and flood/leak photo before they bounce; (3) offer the live branded preview staged for {prompt_company} to try directly on their cell phone"),
+            ("after_hours_intake_build", f"zero-friction company-phones note to {prompt_company} in {city}: (1) highlight how missed after-hours calls usually mean lost emergency jobs or vague voicemails; (2) clarify this plugs quietly behind their existing company phones without changing numbers or making field crews install an app, routing address and damage photos straight to the on-call cell; (3) ask if you can send over a live preview built for {prompt_company} to test on their phone"),
+            ("missed_call_live_page", f"first-trip dispatch note to {prompt_company} in {city}: (1) describe how voicemails rarely include the street address or severity photo techs need before heading out; (2) explain how answering missed calls with a quick automated text behind their existing line captures the photo and address upfront for dispatch; (3) ask if they want the working preview link staged for {prompt_company} to test on their phone"),
         ]
     elif is_job:
         named_hypotheses = [
@@ -742,7 +742,7 @@ async def generate_dynamic_touch1(
         identity_rule = f'2. NEVER repeat an adjective twice, NEVER say "plain-text walkthrough", "money-back guarantee", "missed-call recovery" (unless in offer), "intake log", or "capture flow".'
 
     prompt = f"""
-Write a crisp, high-reply human first-touch email (38 to 75 words max, including greeting and "- {sender_name}" signature) from {sender_name} to a {target_role}.
+Write a clear, substantive, high-reply human first-touch email (70 to 105 words across 3 short scannable paragraphs, including greeting and "- {sender_name}" signature) from {sender_name} to a {target_role}.
 
 PROSPECT:
 - Exact greeting line to start with: "{greeting}"
@@ -755,13 +755,14 @@ PROSPECT:
 HIGH-REPLY RULES (CRITICAL):
 {clarity_rule}
 {identity_rule}
-3. Sound like a real person ({sender_name}) typing quickly in Gmail - plain ASCII hyphens '-' only (zero unicode em-dashes), zero flattery ("trusted partner", "top-notch"), and zero fabricated events.
-4. Zero URLs/links, zero dollar numbers, max 1 question mark '?', and ALWAYS put "- {sender_name}" or "Thanks,\n{sender_name}" on its own signature line at the bottom.
-5. Return ONLY JSON with keys: "subject", "body".
+3. Explain BOTH the operational problem (why prospects drop off or lose jobs) AND how cleanly this works behind their existing workflow without disrupting their team, before asking 1 simple low-pressure question. Always write in direct 1st/2nd person ("I" and "you"), never 3rd person ("they").
+4. Sound like a real person ({sender_name}) typing carefully in Gmail - plain ASCII hyphens '-' only (zero unicode em-dashes), zero flattery ("trusted partner", "top-notch"), and zero fabricated events or concrete numbers.
+5. Zero URLs/links, zero dollar numbers, max 1 question mark '?', and ALWAYS put "- {sender_name}" or "Thanks,\n{sender_name}" on its own final signature line at the bottom (never inside the middle of the email).
+6. Return ONLY JSON with keys: "subject", "body".
 """
     try:
         from core.sales_qa_gate import FAKE_EVENT_REGEX
-        res = await llm.generate_json(prompt, f"You write clear, natural human outreach emails (up to 100 words max) with concrete clarity and zero fabricated events.")
+        res = await llm.generate_json(prompt, f"You write clear, natural 70-105 word human outreach emails with concrete clarity and zero fabricated events.")
         subj = sanitize_subject(res.get("subject", "") or default_subj_hint, clean_company)
         if city_short and len(city_short) >= 4 and city_short not in subj and any(
             abs(len(w) - len(city_short)) <= 1 and w[:2] == city_short[:2] and w != city_short
@@ -781,8 +782,10 @@ HIGH-REPLY RULES (CRITICAL):
             if raw_body[0].islower():
                 raw_body = raw_body[0].upper() + raw_body[1:]
             raw_body = f"{greeting}\n\n{raw_body}"
-        body = sanitize_body(raw_body, max_words=100, sender_name=sender_name)
+        body = sanitize_body(raw_body, max_words=120, sender_name=sender_name)
         b_low = body.lower()
+        body_no_sig = "\n".join(body.splitlines()[:-1]).lower() if len(body.splitlines()) > 2 else b_low
+        has_mid_sig = any(tok in body_no_sig for tok in (f"- {sender_name.lower()}.", "- ansh.", "if they want to try", "concrete benefit for you"))
         has_dup_curious = b_low.count("curious") > 1
         common_bad_tokens = (
             "riverside st", "maple st", "main st", "you posted", "posted last week", "instagram post",
@@ -808,10 +811,11 @@ HIGH-REPLY RULES (CRITICAL):
             mode_bad = any(t in b_low for t in ("software builder", "i am a developer", "i'm a developer"))
         else:
             mode_bad = any(t in b_low for t in ("homeowner", "damage photo", "water damage", "restoration crew", "dispatch phone"))
-        has_bad = body.count("?") > 1 or has_dup_curious or mode_bad or any(tok in b_low for tok in common_bad_tokens) or bool(FAKE_TEMPLATE_OPENER_RE.search(body))
+        has_bad = body.count("?") > 1 or has_mid_sig or has_dup_curious or mode_bad or any(tok in b_low for tok in common_bad_tokens) or bool(FAKE_TEMPLATE_OPENER_RE.search(body))
         has_fake_event = bool(FAKE_EVENT_REGEX.search(body))
         has_jargon = any(j in b_low for j in JARGON_PHRASES)
-        if subj and body and len(body.split()) >= 16 and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
+        min_llm_words = 48 if is_water else 28
+        if subj and body and len(body.split()) >= min_llm_words and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
             return {"subject": subj, "body": body, "angle_tag": angle_tag}
     except Exception:
         pass
@@ -835,28 +839,33 @@ HIGH-REPLY RULES (CRITICAL):
         fallbacks = [
             (
                 default_subj_hint,
-                f"{greeting}\n\n{sig_hook}We help {profile['icp']} with {offer_bit} without adding extra overhead to your team.\n\nOpen to a brief example of how it works for {prompt_company}?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}We help {profile['icp']} convert incoming inquiries with {offer_bit} while keeping your current workflow simple and avoiding wasted leads on delays.\n\nOpen to seeing a brief example of how teams set this up for {prompt_company}?\n\n- {sender_name}"
             ),
         ]
     else:
         co_label = prompt_company if has_real_brand else f"your {city_clean or 'local'} crew"
+        city_phrase = f" in {city_clean}" if city_clean else ""
         fallbacks = [
             (
-                f"{co_short} preview",
-                f"{greeting}\n\n{sig_hook}Built a working 1-tap after-hours photo & address intake page for {co_label} so missed calls capture job details straight to dispatch.\n\nWant me to send the live preview link so you can try it on your own phone?\n\n- {sender_name}"
+                f"{co_short} dispatch",
+                f"{greeting}\n\n{sig_hook}When emergency water calls hit voicemail while your crew is already on a job{city_phrase}, callers rarely wait and quickly call the next listing on Google.\n\nI set up a missed-call text backup behind {co_label}'s current business line that texts callers right away for their address and a damage photo, sending both straight to dispatch.\n\nWant the live preview link for {co_label} to try on your phone?\n\n- {sender_name}"
             ),
             (
-                f"quick q - {co_short}",
-                f"{greeting}\n\n{sig_hook}Put together a live 1-tap after-hours photo & address intake page for {co_label} that works right behind your current phone number.\n\nOpen to trying the live preview link on your phone?\n\nThanks,\n{sender_name}"
+                f"after hours - {co_short}",
+                f"{greeting}\n\n{sig_hook}Missed calls at night or on weekends usually go straight to whichever local shop replies first{city_phrase}.\n\nInstead of changing numbers or forcing techs onto new software, this works behind your existing company phone and texts unanswered callers for their address and damage photos straight to your on-call cell.\n\nOpen to testing a live preview on your phone, or already covered?\n\nThanks,\n{sender_name}"
             ),
             (
-                f"{city_short} dispatch",
-                f"{greeting}\n\n{sig_hook}Staged a working 1-tap damage photo and address intake preview for {co_label} - nothing for field crews to install.\n\nWant the live link to test it directly on your cell?\n\n- {sender_name}"
+                f"question for {co_short}",
+                f"{greeting}\n\n{sig_hook}Even when callers leave a voicemail, crews often drive out blind without knowing the damage scope or street details.\n\nI staged a custom missed-call page for {co_label} behind standard forwarding or company phones - callers tap once to send their address, issue type, and photos straight to your dispatch cell.\n\nHappy to share the preview link to try on your phone if helpful?\n\n- {sender_name}"
+            ),
+            (
+                f"{city_short} after hours",
+                f"{greeting}\n\n{sig_hook}When techs are tied up on site or calls come in late{city_phrase}, unanswered rings rolling to voicemail quietly leak high-ticket jobs.\n\nI built a live preview for {co_label} that sends an automatic text behind your current number so homeowners send their address and leak photo straight to dispatch.\n\nWant to try the preview on your phone and see how it fits your line?\n\n- {sender_name}"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]
     return {
         "subject": sanitize_subject(subj_fb, prompt_company),
-        "body": sanitize_body(body_fb, max_words=100, sender_name=sender_name),
+        "body": sanitize_body(body_fb, max_words=125, sender_name=sender_name),
         "angle_tag": angle_tag,
     }
