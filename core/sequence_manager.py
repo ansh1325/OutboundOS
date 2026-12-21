@@ -37,9 +37,9 @@ class SequenceManager:
     @staticmethod
     def _compute_adaptive_cooldown_seconds(remaining_capacity: int, active_accounts: int) -> int:
         """
-        Spreads daily quota across US windows on full days, and automatically accelerates
-        when starting late in the day (or with heavy per-account backlog) so every active
-        inbox still finishes 30+ sends before business close.
+        Enforces a <=150 minute daily outreach completion window while pacing each inbox
+        cleanly at ~3.75-4.5 minutes apart (rotated concurrently across all active accounts).
+        Compresses further on midday/afternoon catchups to finish before US close.
         """
         if remaining_capacity <= 0 or active_accounts <= 0:
             return 180
@@ -54,13 +54,49 @@ class SequenceManager:
             target_secs = min(secs_left * 0.60, 2700.0)
             return max(45, min(120, int(target_secs / per_acc_remaining)))
 
-        # Midday late laptop boot (10 AM–1 PM PT with >=12/inbox remaining): finish in ~55 mins
-        # while East/Central workdays are still open instead of stalling 6 mins per send
+        # Midday late laptop boot (10 AM-1 PM PT with >=12/inbox remaining): finish in ~55 mins
         if now_pt.hour >= 10 and per_acc_remaining >= 12:
             return max(60, min(135, int(3300.0 / per_acc_remaining)))
 
-        # Full-day early start: natural spacing across morning -> lunch -> afternoon peaks
-        return max(150, min(360, int((secs_left * 0.45) / per_acc_remaining)))
+        # Full-day budget: reserve 7650s (~127.5m) across all per-account sends so even with
+        # up to ~44s per-inbox jitter + ~20s scheduler tick, all 30/inbox finish under 150 mins.
+        budget_cd = int((7650.0 / per_acc_remaining) - 25.0)
+        return max(150, min(225, budget_cd))
+
+    @staticmethod
+    def _is_immediate_full_day_burst() -> bool:
+        """
+        Returns True when >=20h (1 day) elapsed since the previous outbound cold email (or already
+        activated for today's Pacific date), enabling immediate full-batch laptop-open dispatch
+        without multi-hour business-hour holds while still ordering peak timezones first.
+        """
+        from zoneinfo import ZoneInfo
+        from database import get_system_state, set_system_state
+        today_pt = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
+        if (get_system_state("daily_immediate_burst_pt", "") or "").strip() == today_pt:
+            return True
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                "SELECT MAX(sent_at) AS last_sent FROM outreach WHERE status = 'sent' AND COALESCE(is_warmup, 0) = 0"
+            ).fetchone()
+        finally:
+            conn.close()
+        last_str = (row["last_sent"] if row else None) or ""
+        if not last_str:
+            return False
+        try:
+            last_dt = datetime.fromisoformat(str(last_str).replace("Z", "+00:00"))
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+            hrs = (datetime.now(timezone.utc) - last_dt).total_seconds() / 3600.0
+            last_pt = last_dt.astimezone(ZoneInfo("America/Los_Angeles")).date().isoformat()
+            if hrs >= 20.0 or (today_pt > last_pt and hrs >= 12.0):
+                set_system_state("daily_immediate_burst_pt", today_pt)
+                return True
+        except Exception:
+            pass
+        return False
 
     @classmethod
     def compute_effective_cooldown_seconds(
@@ -237,7 +273,8 @@ class SequenceManager:
         # Evaluate timing across interleaved leads so prospects currently in Peak Reply Windows always send first
         from zoneinfo import ZoneInfo
         now_pt_cad = datetime.now(ZoneInfo("America/Los_Angeles"))
-        late_catchup_cad = (now_pt_cad.hour >= 12) or (now_pt_cad.hour >= 10 and rem_cap_pre >= active_cnt * 12)
+        immediate_cad = self._is_immediate_full_day_burst()
+        late_catchup_cad = immediate_cad or (now_pt_cad.hour >= 12) or (now_pt_cad.hour >= 10 and rem_cap_pre >= active_cnt * 12)
         scored_interleaved = []
         has_peak_fu_peers = False
         for idx_yield, (lead_id, latest) in enumerate(interleaved_leads):
@@ -423,6 +460,10 @@ class SequenceManager:
                     has_peak_peers=has_peak_fu_peers,
                     allow_late_catchup=late_catchup_cad,
                 )
+                if hold_peak and immediate_cad and prof_cad["allow_sundays"]:
+                    hold_peak = False
+                elif hold_peak and immediate_cad and "sunday" not in tz_desc.lower():
+                    hold_peak = False
                 if hold_peak:
                     held_outside_hours += 1
                     print(f"[Cadence] Holding Touch {next_step} for {latest['company_name']}: {tz_desc}")
@@ -674,13 +715,14 @@ class SequenceManager:
             if (not (lead_rec.get("body") or "").strip()) and (not v_stat_v) and em_v.startswith(GENERIC_ROLE_PREFIXES):
                 return False
             if (not prof_rec["allow_career_roles"]) and v_stat_v and v_stat_v != "verified":
-                if em_v.startswith(GENERIC_ROLE_PREFIXES) and int(lead_rec.get("email_confidence") or 0) < 68:
+                if em_v.startswith(GENERIC_ROLE_PREFIXES) and int(lead_rec.get("email_confidence") or 0) < 66:
                     return False
             return True
 
         from zoneinfo import ZoneInfo
         now_pt_new = datetime.now(ZoneInfo("America/Los_Angeles"))
-        late_catchup_new = (now_pt_new.hour >= 12) or (now_pt_new.hour >= 10 and rem_cap_now >= active_cnt * 12)
+        immediate_new = self._is_immediate_full_day_burst()
+        late_catchup_new = immediate_new or (now_pt_new.hour >= 12) or (now_pt_new.hour >= 10 and rem_cap_now >= active_cnt * 12)
         scored_new_leads = []
         has_peak_new_peers = False
         for lead in pending_new_leads:
@@ -805,6 +847,10 @@ class SequenceManager:
                 has_peak_peers=has_peak_new_peers,
                 allow_late_catchup=late_catchup_new,
             )
+            if hold_peak and immediate_new and prof_new["allow_sundays"]:
+                hold_peak = False
+            elif hold_peak and immediate_new and "sunday" not in _tz_desc.lower():
+                hold_peak = False
             if hold_peak:
                 held_outside_hours += 1
                 continue

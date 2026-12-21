@@ -341,10 +341,18 @@ class AutoScheduler:
                 except Exception as e:
                     print(f"[AutoScheduler] Warmup round warning: {e}")
 
-            # 2. Dispatch ready emails FIRST, then replenish buffer if low and dispatch newly found leads
+            # 2. Dispatch ready emails FIRST; only block on replenisher when buffer is critically low (<15)
+            #    so active 4-min waves finish all daily sends within <=150 mins without stalling on web scrapes.
             res = await sequence_manager.run_daily_outreach_cycle()
 
-            added_this_wave = await self._run_replenish_if_due(now_str)
+            from core.lead_replenisher import lead_replenisher as _lr_now
+            _cids_now = self._get_active_campaign_ids()
+            _min_buf_now = min((_lr_now.get_uncontacted_lead_count(cid) for cid in _cids_now), default=0) if _cids_now else 0
+            added_this_wave = 0
+            if _min_buf_now < 15:
+                added_this_wave = await self._run_replenish_if_due(now_str)
+            elif not self._replenish_task or self._replenish_task.done():
+                self._replenish_task = asyncio.create_task(self._run_replenish_if_due(now_str))
 
             # 3. Immediately dispatch newly replenished Touch 1 leads in the same wave
             if added_this_wave > 0 and account_pool.get_pool_summary(use_cache=False).get("remaining_capacity", 0) > 0:
@@ -549,9 +557,9 @@ class AutoScheduler:
                 print(f"[AutoScheduler] Second Brain evolution notice: {e}")
 
     async def _imap_loop(self):
-        """Dedicated continuous 2.5-minute inbox listener so reply closing & Telegram alerts never stall during sends."""
+        """Dedicated continuous 90-second inbox listener so reply closing & Telegram alerts never stall when laptop is open."""
         from core.imap_poller import imap_poller
-        await asyncio.sleep(8)
+        await asyncio.sleep(1.5)
         while self._is_active:
             try:
                 await imap_poller.poll_all_accounts()
@@ -560,7 +568,7 @@ class AutoScheduler:
             except Exception as e:
                 print(f"[AutoScheduler] IMAP poll loop warning: {e}")
             try:
-                await asyncio.sleep(150)
+                await asyncio.sleep(90)
             except asyncio.CancelledError:
                 break
 
@@ -587,20 +595,26 @@ class AutoScheduler:
         while self._is_active:
             try:
                 sleep_start = _time.time()
-                await asyncio.sleep(60)
+                await asyncio.sleep(20)
                 sleep_end = _time.time()
                 elapsed_sleep = sleep_end - sleep_start
 
-                # Only alert after real >= 15 min standby (with 4h cooldown inside send_wake_alert)
-                if elapsed_sleep > 960.0:
-                    asleep_mins = max(15, int(round((elapsed_sleep - 60.0) / 60.0)))
+                # Wake/resume catchup whenever laptop re-opens after sleep (>2m), plus alert after >=15m standby
+                if elapsed_sleep > 120.0:
+                    asleep_mins = max(2, int(round((elapsed_sleep - 20.0) / 60.0)))
                     self._held_retry_until = None
-                    print(f"[AutoScheduler] ⚡ System resumed from real sleep/standby (was suspended for ~{asleep_mins} mins); accelerating catch-up.")
+                    print(f"[AutoScheduler] ⚡ System resumed from sleep/standby (was suspended ~{asleep_mins}m); polling all inboxes & accelerating catch-up.")
                     try:
-                        from core.notifier import notifier
-                        await notifier.send_wake_alert(asleep_minutes=asleep_mins)
-                    except Exception as e:
-                        print(f"[AutoScheduler] Wake alert error: {e}")
+                        from core.imap_poller import imap_poller
+                        await imap_poller.poll_all_accounts()
+                    except Exception as poll_err:
+                        print(f"[AutoScheduler] Wake inbox poll notice: {poll_err}")
+                    if elapsed_sleep > 960.0:
+                        try:
+                            from core.notifier import notifier
+                            await notifier.send_wake_alert(asleep_minutes=max(15, asleep_mins))
+                        except Exception as e:
+                            print(f"[AutoScheduler] Wake alert error: {e}")
 
                 from core.account_pool import account_pool
                 account_pool.check_and_resume_cooldown_accounts()

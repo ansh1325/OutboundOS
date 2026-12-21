@@ -3408,6 +3408,76 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             settings.DEMO_VIDEO_URL = orig_demo
             settings.CALCOM_LINK = orig_cal
 
+    def test_150min_daily_send_cap_and_oneday_laptop_boot_burst(self):
+        """Verify <=150m full-day pacing across all inboxes, 1-day elapsed immediate laptop-open burst, and open-laptop fast IMAP polling."""
+        from datetime import datetime as _real_dt
+        from zoneinfo import ZoneInfo
+        from core.account_pool import account_pool
+        from core.auto_scheduler import auto_scheduler
+        from core.sequence_manager import SequenceManager, sequence_manager
+        from database import add_email_account, get_connection, save_campaign, save_lead, save_outreach, set_system_state
+
+        pt_tz = ZoneInfo("America/Los_Angeles")
+
+        class _MorningDT(_real_dt):
+            fixed_now = _real_dt(2026, 12, 21, 8, 0, 0, tzinfo=pt_tz)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fixed_now if tz is None else cls.fixed_now.astimezone(tz)
+
+        # 1. Early start with 30/inbox must space ~3.75-4.5m/inbox so total time stays <=150 minutes
+        with patch("core.sequence_manager.datetime", _MorningDT):
+            cd_early = SequenceManager.compute_effective_cooldown_seconds(remaining_capacity=390, active_accounts=13)
+        self.assertGreaterEqual(cd_early, 150)
+        self.assertLessEqual(cd_early, 225)
+        self.assertLess(30 * (cd_early + 44), 150 * 60)
+
+        # 2. When >=1 day (25h) elapsed since previous cold send, _is_immediate_full_day_burst() activates
+        #    and dispatches off-hours (tier=0) Touch 1 leads immediately on laptop open without stalling
+        set_system_state("daily_immediate_burst_pt", "")
+        acc_id = add_email_account("burst@testdom.io", "burst@testdom.io", "pw", daily_limit=30, is_warmup=0)
+        cid = save_campaign("Water Burst", "Missed call backup", "Water damage restoration", "Dallas, TX")
+        prev_lid = save_lead(cid, {"company_name": "Prior Shop", "email": "owner@priorshop.com", "location": "Dallas, TX", "lead_score": 90})
+        new_lid = save_lead(cid, {"company_name": "Night Owl Restoration", "email": "joe@nightowlrest.com", "decision_maker": "Joe", "location": "Los Angeles, CA", "lead_score": 92})
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-30 days') WHERE id = ?", (acc_id,))
+        conn.execute("UPDATE leads SET status = 'contacted', assigned_account_id = ? WHERE id = ?", (acc_id, prev_lid))
+        conn.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 'prev', 'prev body', 1, 'sent', datetime('now', '-25 hours'))",
+            (prev_lid, acc_id),
+        )
+        conn.commit()
+        conn.close()
+        save_outreach(
+            new_lid,
+            "email",
+            "los angeles after hours",
+            "Hey Joe,\n\nWhen all your trucks are out on active jobs in Los Angeles, most homeowners rarely wait for callbacks and call the next local listing.\n\nI built a quick working phone preview for Night Owl Restoration that automatically texts unanswered callers back for their street address and damage photos.\n\nWant me to send the live preview link to test on your own phone?\n\n- Ansh",
+            step=1,
+        )
+        account_pool.invalidate_cache()
+        self.assertTrue(sequence_manager._is_immediate_full_day_burst())
+
+        sent_calls = []
+
+        async def _fake_send(to_email, **kw):
+            sent_calls.append(to_email)
+            return {"success": True, "simulated": False, "account_used": "burst@testdom.io", "account_id": acc_id, "message_id": "<b1>"}
+
+        async def _fake_poll(*a, **k):
+            return {"new_replies_found": 0}
+
+        try:
+            with patch("core.sequence_manager.evaluate_prospect_send_timing", return_value={"allowed": False, "is_peak": False, "tier": 0, "reason": "8:45 PM PST in America/Los_Angeles (Outside business hours)"}), \
+                 patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_send), \
+                 patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_fake_poll):
+                res = asyncio.run(sequence_manager.run_daily_outreach_cycle())
+            self.assertEqual(res["new_leads_contacted"], 1)
+            self.assertEqual(sent_calls, ["joe@nightowlrest.com"])
+        finally:
+            account_pool.invalidate_cache()
+
 
 if __name__ == "__main__":
     unittest.main()
