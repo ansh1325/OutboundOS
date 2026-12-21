@@ -652,7 +652,11 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                 "reasoning": "Prospect closed the thread or declined politely; respecting boundary without pushing.",
             }
         else:
-            analysis = await llm.generate_json(prompt, system_prompt)
+            try:
+                analysis = await llm.generate_json(prompt, system_prompt)
+            except Exception as _llm_err:
+                print(f"[ReplyAgent] LLM analysis fallback notice: {_llm_err}")
+                analysis = {"raw_response": str(_llm_err)}
 
         # If LLM failed or returned unparsed/mock output, NEVER auto-send canned fallback copy!
         llm_failed = (
@@ -661,6 +665,9 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
             or not analysis.get("intent")
         )
         if llm_failed:
+            fresh_low = fresh_reply.lower()
+            no_go_toks = ("no thanks", "not interested", "stop", "unsubscribe", "remove me", "wrong email", "wrong person")
+            has_no_go = any(tok in fresh_low for tok in no_go_toks)
             explicit_booking = bool(
                 re.search(
                     r"\b(?:booked|scheduled\s+(?:on\s+)?calendly|calendar\s+invite|confirmed\s+(?:for|on)|see\s+you\s+(?:on|at)|locked\s+in)\b"
@@ -669,13 +676,20 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                     re.IGNORECASE,
                 )
             )
+            explicit_demo_ask = bool(
+                (not has_no_go)
+                and (
+                    re.search(r"\b(?:preview|demo|video|walkthrough|loom|clip|sample|mockup|show\s+(?:me|us)|how\s+(?:it|this)\s+works)\b", fresh_low)
+                    or re.search(r"\b(?:send|share)\s+(?:me\s+|us\s+)?(?:the\s+)?(?:preview|demo|video|walkthrough|link)\b", fresh_low)
+                )
+            ) and not bool(re.search(r"\b(?:calendar\s+link|calendly|book\s+a\s+call|schedule\s+a\s+call)\b", fresh_low))
             explicit_sched_ask = bool(
                 re.search(
                     r"\b(?:calendar\s+link|calendly|contact\s+(?:detail|info)|send\s+(?:me\s+)?(?:the\s+)?link|when\s+can\s+we\s+(?:talk|chat|call)|what\s+times?\s+work|hop\s+on\s+a\s+call|schedule\s+a\s+call|let'?s\s+(?:talk|chat|meet|connect))\b",
                     fresh_reply,
                     re.IGNORECASE,
                 )
-            ) and not any(tok in fresh_reply.lower() for tok in ("no thanks", "not interested", "stop", "unsubscribe", "video", "recorded"))
+            ) and (not has_no_go) and not any(tok in fresh_low for tok in ("video", "recorded"))
             if explicit_booking:
                 intent = "MEETING_READY"
                 is_hot = True
@@ -685,6 +699,17 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                     "chosen_actions": ["NONE"],
                     "recommended_response": "Got that locked in on the calendar—look forward to connecting soon.\n\n- Ansh",
                     "reasoning": "Explicit Calendly/time confirmation preserved cleanly while LLM was unavailable.",
+                }
+            elif explicit_demo_ask:
+                intent = "QUESTION"
+                is_hot = True
+                demo_actions = ["ATTACH_DEMO_VIDEO", "BUILD_CUSTOM_INTAKE_MOCKUP"] if is_restoration else ["ATTACH_DEMO_VIDEO"]
+                analysis = {
+                    "intent": "QUESTION",
+                    "is_hot_lead": True,
+                    "chosen_actions": demo_actions,
+                    "recommended_response": "",
+                    "reasoning": "Explicit preview/demo request handled deterministically with video & preview delivery while LLM was unavailable.",
                 }
             elif explicit_sched_ask and cal_link.startswith("http") and "your-agency" not in cal_link.lower():
                 intent = "MEETING_READY"
@@ -832,13 +857,36 @@ Return JSON: {{"recommended_response": string}}
             except Exception as e:
                 print(f"[ReplyAgent] Grounded compose notice: {e}")
 
-        # Zero canned fallback copy: enforce non-price rule by clean rewrite or safe NEEDS_HUMAN_REVIEW hold
+        # Zero canned fallback copy: enforce non-price rule by clean rewrite or safe NEEDS_HUMAN_REVIEW hold,
+        # while NEVER dropping an explicit requested demo/preview delivery when LLM is down/rate-limited.
         allow_trial_quote = (
             asks_free_or_trial
             or intent == "ASYNC_DEAL_READY"
             or "BUILD_CUSTOM_INTAKE_MOCKUP" in executed_actions
             or "ATTACH_DEMO_VIDEO" in executed_actions
         )
+        if not response_draft and is_restoration and ("ATTACH_DEMO_VIDEO" in executed_actions or "BUILD_CUSTOM_INTAKE_MOCKUP" in executed_actions):
+            ext_demo = str(getattr(settings, "DEMO_VIDEO_URL", "") or "").strip()
+            dm_first = ""
+            raw_dm_f = (lead.get("decision_maker") or "").strip()
+            if raw_dm_f and raw_dm_f.lower() not in ("owner", "team", "dispatch", "manager", "unknown"):
+                dm_first = raw_dm_f.split()[0].strip(",.")
+            greet_line = f"Hi {dm_first}," if dm_first else "Hi there,"
+            parts_fb = [greet_line]
+            if ext_demo.startswith("http"):
+                parts_fb.append(
+                    f"Here is the quick 1-minute walkthrough video showing how it works for a local restoration business ({ext_demo}), along with the attached clip and sample preview for {lead.get('company_name') or 'your team'}."
+                )
+            else:
+                parts_fb.append(
+                    f"Attached the short walkthrough demo and sample preview tailored for {lead.get('company_name') or 'your team'}."
+                )
+            parts_fb.append(
+                "You can test it free on your own company phone for 7 days first ($97/mo only if you keep it, zero contract). Want me to send it to your cell to test, or grab any quick time this week?"
+            )
+            parts_fb.append(f"Thanks,\n{sender_name}")
+            response_draft = "\n\n".join(parts_fb)
+
         if intent in ("OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW"):
             response_draft = ""
         elif (

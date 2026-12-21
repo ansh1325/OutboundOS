@@ -2539,7 +2539,8 @@ class TestAutonomousGTMAgent(unittest.TestCase):
                 "message_id": "<t2@rescueops.io>",
             }
 
-        with patch("core.sequence_manager.should_hold_for_audience_peak", return_value=(False, "ok")), \
+        with patch("core.llm_client.llm.generate_json", side_effect=RuntimeError("offline")), \
+             patch("core.sequence_manager.should_hold_for_audience_peak", return_value=(False, "ok")), \
              patch("core.safe_mailer.safe_mailer.is_within_business_hours", return_value=(True, "ok")), \
              patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_send) as mock_send:
             cad_res = asyncio.run(sequence_manager.process_active_cadence(cooldown_seconds=0))
@@ -3258,6 +3259,154 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         t2_b = asyncio.run(sequence_manager.generate_just_in_time_followup({"id": lid_b, "campaign_id": cid_t, "company_name": "Apex Restoration", "decision_maker": "Dan", "location": "Austin, TX", "subject": "austin calls"}, 2, None, None, skip_llm=True))
         self.assertTrue(sales_qa_gate.grade_email(t2_a["subject"], t2_a["body"], step=2)["passed"])
         self.assertNotEqual(t2_a["body"], t2_b["body"])
+
+    def test_primp_waf_rescue_customerservice_block_and_demo_reply_llm_fallback(self):
+        """Verify customerservice@ block, @media-safe primp 403 multi-page rescue, Proofpoint/custom MX role scoring, slug/DM fixes, and LLM-down demo fallback."""
+        import sys
+        from types import ModuleType, SimpleNamespace
+        from core.clean_copywriter import _safe_first_name
+        from core.hunter_engine import _classify_mx_provider, score_email_confidence
+        from core.lead_replenisher import (
+            _segment_concatenated_slug,
+            fetch_site_details,
+            is_clean_lead_email,
+        )
+        from core.reply_agent import reply_agent
+
+        # 1. Bureaucratic prefix block + slug '&' guard + non-person DM guard
+        self.assertFalse(is_clean_lead_email("customerservice@legacyresto.com"))
+        self.assertEqual(_segment_concatenated_slug("wdrgarland"), "Wdrgarland")
+        self.assertEqual(_segment_concatenated_slug("brentsplumbingandheating"), "Brents Plumbing & Heating")
+        self.assertEqual(_safe_first_name("Achievements"), "")
+        self.assertEqual(_safe_first_name("Ratcliff Construction"), "")
+
+        # 2. Proofpoint/Enterprise Gateway & custom SPF+DMARC MX pass on-site non-high-risk roles
+        pp_provider = _classify_mx_provider("mx1-usg2.ppe-hosted.com")
+        self.assertEqual(pp_provider, "Enterprise Gateway")
+        c_pp, st_pp, _ = score_email_confidence(
+            "info@borrichardson.com",
+            {
+                "domain": "borrichardson.com",
+                "mx_valid": True,
+                "mx_host": "mx1-usg2.ppe-hosted.com",
+                "provider": pp_provider,
+                "has_spf": True,
+                "has_dmarc": True,
+                "self_hosted_mx": False,
+                "forwarding_mx": False,
+            },
+            on_site=True,
+            smtp_state="unprobed",
+        )
+        self.assertEqual(st_pp, "likely_valid")
+        self.assertGreaterEqual(c_pp, 66)
+
+        c_cust, st_cust, _ = score_email_confidence(
+            "info@masterrestorationguys.com",
+            {
+                "domain": "masterrestorationguys.com",
+                "mx_valid": True,
+                "mx_host": "masterrestorationguys.com",
+                "provider": _classify_mx_provider("masterrestorationguys.com"),
+                "has_spf": True,
+                "has_dmarc": True,
+                "self_hosted_mx": True,
+                "forwarding_mx": False,
+            },
+            on_site=True,
+            smtp_state="unprobed",
+        )
+        self.assertEqual(st_cust, "likely_valid")
+        self.assertGreaterEqual(c_cust, 66)
+
+        # 3. primp fallback rescues httpx 403 and still visits /contact even when homepage has CSS @media
+        class _BlockedHttpxClient:
+            def __init__(self, *a, **kw):
+                pass
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+            async def get(self, url, **kw):
+                return SimpleNamespace(status_code=403, text="Forbidden", url=url)
+
+        home_html = (
+            "<html><head><title>Shield Water Restoration | Richardson TX</title>"
+            "<style>@media (max-width:600px){body{margin:0;}}</style></head>"
+            "<body><h1>24/7 Emergency Water Damage Restoration &amp; Flood Cleanup</h1>"
+            "<p>Serving local homeowners fast.</p></body></html>"
+        )
+        contact_html = (
+            "<html><body><h2>Contact Shield Water Restoration</h2>"
+            "<p>Owned by Sam Miller. Reach dispatch at "
+            "<a href='mailto:sam@shieldwater.com'>sam@shieldwater.com</a> or (469) 555-0192.</p>"
+            "</body></html>"
+        )
+
+        class _FakePrimpClient:
+            def __init__(self, *a, **kw):
+                pass
+            def get(self, u):
+                if u.rstrip("/").endswith("/contact"):
+                    return SimpleNamespace(status_code=200, text=contact_html, url=u)
+                return SimpleNamespace(status_code=200, text=home_html, url=u)
+
+        fake_primp_mod = ModuleType("primp")
+        fake_primp_mod.Client = _FakePrimpClient
+
+        with patch("core.lead_replenisher.httpx.AsyncClient", _BlockedHttpxClient), \
+             patch.dict(sys.modules, {"primp": fake_primp_mod}), \
+             patch("core.apollo_engine.apollo_engine.enrich_person_email", return_value={"email": ""}):
+            det = asyncio.run(fetch_site_details("https://shieldwater.com/", require_water_icp=True))
+        self.assertTrue(det["reachable"])
+        self.assertEqual(det["email"], "sam@shieldwater.com")
+        self.assertTrue(det["email_on_site"])
+        self.assertEqual(det["decision_maker"], "Sam Miller")
+
+        # 4. Hot-reply demo/preview fallback sends Loom + $97/mo trial even when Groq LLM raises 429
+        orig_demo = settings.DEMO_VIDEO_URL
+        orig_cal = settings.CALCOM_LINK
+        settings.DEMO_VIDEO_URL = "https://www.loom.com/share/a6b0bf21350648dd910175b672adcf8f"
+        settings.CALCOM_LINK = "https://calendly.com/example/15min"
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Restoration Test', 'Missed-call capture', 'Water Damage', 'active')"
+            )
+            cid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, website, email, decision_maker, status) VALUES (?, 'Shield Water Restoration', 'https://shieldwater.com', 'sam@shieldwater.com', 'Sam Miller', 'contacted')",
+                (cid,),
+            )
+            lid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status) VALUES (?, 'email', 'after hours calls', 'hi', 1, 'sent')",
+                (lid,),
+            )
+            conn.commit()
+            conn.close()
+
+            with patch("core.reply_agent.llm.generate_json", side_effect=RuntimeError("groq_429")):
+                res = asyncio.run(
+                    reply_agent.analyze_and_respond(
+                        lead_id=lid,
+                        reply_text="Yes please send the preview link",
+                        reply_from_email="sam@shieldwater.com",
+                        reply_from_name="Sam Miller",
+                        dry_run=True,
+                    )
+                )
+            self.assertIn("ATTACH_DEMO_VIDEO", res.get("executed_actions") or [])
+            self.assertIn("BUILD_CUSTOM_INTAKE_MOCKUP", res.get("executed_actions") or [])
+            self.assertNotEqual(res.get("intent"), "NEEDS_HUMAN_REVIEW")
+            body = res.get("recommended_response") or ""
+            self.assertIn("https://www.loom.com/share/a6b0bf21350648dd910175b672adcf8f", body)
+            self.assertIn("$97/mo", body)
+            self.assertIn("7 days", body.lower())
+        finally:
+            settings.DEMO_VIDEO_URL = orig_demo
+            settings.CALCOM_LINK = orig_cal
 
 
 if __name__ == "__main__":

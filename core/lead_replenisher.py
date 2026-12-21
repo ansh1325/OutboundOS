@@ -114,14 +114,14 @@ BLOCKED_DOMAINS = [
 
 GENERIC_ROLE_PREFIXES = (
     'info@', 'contact@', 'office@', 'support@', 'admin@', 'service@', 'sales@', 'hello@',
-    'custservice@', 'quotes@', 'reception@', 'dispatch@', 'estimates@', 'inquiries@',
+    'custservice@', 'customerservice@', 'quotes@', 'reception@', 'dispatch@', 'estimates@', 'inquiries@',
     'inquiry@', 'team@', 'mail@', 'booking@', 'workorders@', 'frontdesk@', 'billing@',
 )
 HIGH_BOUNCE_ROLE_PREFIXES = (
     'contact@', 'inquiries@', 'inquiry@', 'admin@', 'support@', 'reception@',
     'booking@', 'workorders@', 'frontdesk@',
 )
-BUREAUCRATIC_PREFIXES = ('custservice@', 'quotes@', 'reception@', 'inquiry@', 'support@')
+BUREAUCRATIC_PREFIXES = ('custservice@', 'customerservice@', 'quotes@', 'reception@', 'inquiry@', 'support@')
 
 
 def _score_lead_priority(
@@ -260,6 +260,69 @@ TARGET_METROS = [
     ("College Station", "TX"), ("Midland", "TX"), ("Odessa", "TX"), ("Abilene", "TX"), ("San Angelo", "TX"),
     ("Pueblo", "CO"), ("Grand Junction", "CO"), ("Greeley", "CO"), ("Longmont", "CO"),
     ("Flagstaff", "AZ"), ("Yuma", "AZ"), ("Prescott", "AZ"), ("Chandler", "AZ"),
+    # Fresh Wave — High-Value US Suburbs & Secondary Metros
+    ("Richardson", "TX"), ("Carrollton", "TX"), ("Lewisville", "TX"), ("Allen", "TX"), ("Pearland", "TX"),
+    ("League City", "TX"), ("Pasadena", "TX"), ("Midlothian", "TX"), ("Mansfield", "TX"), ("Conroe", "TX"),
+    ("Spring", "TX"), ("Temple", "TX"), ("Killeen", "TX"), ("Bryan", "TX"), ("Victoria", "TX"),
+    ("Brandon", "FL"), ("Palm Bay", "FL"), ("Palm Coast", "FL"), ("Spring Hill", "FL"), ("Winter Haven", "FL"),
+    ("Sanford", "FL"), ("Boca Raton", "FL"), ("Deerfield Beach", "FL"), ("Coral Springs", "FL"), ("Pompano Beach", "FL"),
+    ("Boynton Beach", "FL"), ("West Palm Beach", "FL"), ("Fort Pierce", "FL"), ("Vero Beach", "FL"), ("Stuart", "FL"),
+    ("Kennesaw", "GA"), ("Smyrna", "GA"), ("Lawrenceville", "GA"), ("Peachtree City", "GA"), ("Newnan", "GA"),
+    ("Gainesville", "GA"), ("Rome", "GA"), ("Dalton", "GA"), ("Brunswick", "GA"), ("Johns Creek", "GA"),
+    ("Gastonia", "NC"), ("Huntersville", "NC"), ("Mooresville", "NC"), ("Apex", "NC"), ("Wake Forest", "NC"),
+    ("Hickory", "NC"), ("Burlington", "NC"), ("Chapel Hill", "NC"), ("Goldsboro", "NC"), ("Rocky Mount", "NC"),
+    ("Anderson", "SC"), ("Florence", "SC"), ("Aiken", "SC"), ("Bluffton", "SC"), ("Hilton Head Island", "SC"),
+    ("Brentwood", "TN"), ("Smyrna", "TN"), ("Gallatin", "TN"), ("Lebanon", "TN"), ("Cookeville", "TN"),
+    ("Jackson", "TN"), ("Kingsport", "TN"), ("Cleveland", "TN"), ("Bartlett", "TN"), ("Collierville", "TN"),
+    ("Tuscaloosa", "AL"), ("Hoover", "AL"), ("Dothan", "AL"), ("Auburn", "AL"), ("Madison", "AL"),
+    ("Decatur", "AL"), ("Florence", "AL"), ("Biloxi", "MS"), ("Tupelo", "MS"), ("Meridian", "MS"),
+    ("Fishers", "IN"), ("Noblesville", "IN"), ("Greenwood", "IN"), ("Bloomington", "IN"), ("Lafayette", "IN"),
+    ("Kokomo", "IN"), ("Terre Haute", "IN"), ("Elkhart", "IN"), ("Muncie", "IN"), ("Valparaiso", "IN"),
+    ("Dublin", "OH"), ("Westerville", "OH"), ("Grove City", "OH"), ("Mason", "OH"), ("West Chester", "OH"),
+    ("Hamilton", "OH"), ("Kettering", "OH"), ("Springfield", "OH"), ("Youngstown", "OH"), ("Mansfield", "OH"),
+    ("Troy", "MI"), ("Livonia", "MI"), ("Dearborn", "MI"), ("Canton", "MI"), ("Novi", "MI"),
+    ("Royal Oak", "MI"), ("Kalamazoo", "MI"), ("Saginaw", "MI"), ("Traverse City", "MI"), ("Holland", "MI"),
+    ("Schaumburg", "IL"), ("Arlington Heights", "IL"), ("Evanston", "IL"), ("Elgin", "IL"), ("Bloomington", "IL"),
+    ("Champaign", "IL"), ("Springfield", "IL"), ("Decatur", "IL"), ("Tinley Park", "IL"), ("Oak Lawn", "IL"),
+    ("Eau Claire", "WI"), ("La Crosse", "WI"), ("Oshkosh", "WI"), ("Janesville", "WI"), ("Racine", "WI"),
+    ("Sheboygan", "WI"), ("Fond du Lac", "WI"), ("Brookfield", "WI"), ("West Bend", "WI"), ("Wausau", "WI"),
+    ("Eagan", "MN"), ("Eden Prairie", "MN"), ("Plymouth", "MN"), ("Maple Grove", "MN"), ("Woodbury", "MN"),
+    ("St. Cloud", "MN"), ("Mankato", "MN"), ("Burnsville", "MN"), ("Lakeville", "MN"), ("Blaine", "MN"),
+    ("O'Fallon", "MO"), ("St. Charles", "MO"), ("Lee's Summit", "MO"), ("Blue Springs", "MO"), ("Joplin", "MO"),
+    ("St. Joseph", "MO"), ("Cape Girardeau", "MO"), ("Chesterfield", "MO"), ("Jefferson City", "MO"), ("Wentzville", "MO"),
+    ("Iowa City", "IA"), ("Waterloo", "IA"), ("Ames", "IA"), ("West Des Moines", "IA"), ("Ankeny", "IA"),
+    ("Dubuque", "IA"), ("Council Bluffs", "IA"), ("Lawrence", "KS"), ("Shawnee", "KS"), ("Manhattan", "KS"),
+    ("Surprise", "AZ"), ("Goodyear", "AZ"), ("Avondale", "AZ"), ("Buckeye", "AZ"), ("Casa Grande", "AZ"),
+    ("Lake Havasu City", "AZ"), ("Kingman", "AZ"), ("Sierra Vista", "AZ"), ("Marana", "AZ"), ("Oro Valley", "AZ"),
+    ("Thornton", "CO"), ("Westminster", "CO"), ("Arvada", "CO"), ("Centennial", "CO"), ("Littleton", "CO"),
+    ("Broomfield", "CO"), ("Loveland", "CO"), ("Parker", "CO"), ("Castle Rock", "CO"), ("Brighton", "CO"),
+    ("Sandy", "UT"), ("South Jordan", "UT"), ("Lehi", "UT"), ("Draper", "UT"), ("Layton", "UT"),
+    ("Logan", "UT"), ("Murray", "UT"), ("Taylorsville", "UT"), ("Bountiful", "UT"), ("Spanish Fork", "UT"),
+    ("North Las Vegas", "NV"), ("Summerlin", "NV"), ("Carson City", "NV"), ("Elko", "NV"), ("Pahrump", "NV"),
+    ("Broken Arrow", "OK"), ("Moore", "OK"), ("Midwest City", "OK"), ("Stillwater", "OK"), ("Enid", "OK"),
+    ("Lawton", "OK"), ("Bartlesville", "OK"), ("Conway", "AR"), ("Bentonville", "AR"), ("Rogers", "AR"),
+    ("Hot Springs", "AR"), ("Texarkana", "AR"), ("Mandeville", "LA"), ("Covington", "LA"), ("Slidell", "LA"),
+    ("Houma", "LA"), ("Monroe", "LA"), ("Alexandria", "LA"), ("Hammond", "LA"), ("Bossier City", "LA"),
+    ("Renton", "WA"), ("Kent", "WA"), ("Federal Way", "WA"), ("Kirkland", "WA"), ("Redmond", "WA"),
+    ("Olympia", "WA"), ("Lacey", "WA"), ("Bellingham", "WA"), ("Kennewick", "WA"), ("Yakima", "WA"),
+    ("Beaverton", "OR"), ("Tigard", "OR"), ("Lake Oswego", "OR"), ("Medford", "OR"), ("Grants Pass", "OR"),
+    ("Corvallis", "OR"), ("Springfield", "OR"), ("Roseville", "CA"), ("Folsom", "CA"), ("Elk Grove", "CA"),
+    ("Chico", "CA"), ("Redding", "CA"), ("Clovis", "CA"), ("Visalia", "CA"), ("Bakersfield", "CA"),
+    ("Temecula", "CA"), ("Murrieta", "CA"), ("Corona", "CA"), ("Ontario", "CA"), ("Rancho Cucamonga", "CA"),
+    ("San Marcos", "CA"), ("Escondido", "CA"), ("Oceanside", "CA"), ("Chula Vista", "CA"), ("Santa Rosa", "CA"),
+    ("Cranberry Township", "PA"), ("Monroeville", "PA"), ("State College", "PA"), ("Bethlehem", "PA"), ("West Chester", "PA"),
+    ("King of Prussia", "PA"), ("Mechanicsburg", "PA"), ("Carlisle", "PA"), ("Chambersburg", "PA"), ("Williamsport", "PA"),
+    ("Columbia", "MD"), ("Ellicott City", "MD"), ("Towson", "MD"), ("Silver Spring", "MD"), ("Bethesda", "MD"),
+    ("Annapolis", "MD"), ("Waldorf", "MD"), ("Hagerstown", "MD"), ("Salisbury", "MD"), ("Bowie", "MD"),
+    ("Leesburg", "VA"), ("Manassas", "VA"), ("Woodbridge", "VA"), ("Reston", "VA"), ("Fairfax", "VA"),
+    ("Ashburn", "VA"), ("Williamsburg", "VA"), ("Lynchburg", "VA"), ("Harrisonburg", "VA"), ("Suffolk", "VA"),
+    ("Morristown", "NJ"), ("Paramus", "NJ"), ("Wayne", "NJ"), ("Brick", "NJ"), ("Freehold", "NJ"),
+    ("Mount Laurel", "NJ"), ("Princeton", "NJ"), ("Woodbridge", "NJ"), ("Somerset", "NJ"), ("Clifton", "NJ"),
+    ("Poughkeepsie", "NY"), ("Binghamton", "NY"), ("Utica", "NY"), ("Ithaca", "NY"), ("Saratoga Springs", "NY"),
+    ("Amherst", "NY"), ("Tonawanda", "NY"), ("Hicksville", "NY"), ("Huntington", "NY"), ("Hauppauge", "NY"),
+    ("Danbury", "CT"), ("Waterbury", "CT"), ("West Hartford", "CT"), ("Middletown", "CT"), ("Milford", "CT"),
+    ("Warwick", "RI"), ("Cranston", "RI"), ("Nashua", "NH"), ("Concord", "NH"), ("Portsmouth", "NH"),
+    ("Bangor", "ME"), ("Lewiston", "ME"), ("Newark", "DE"), ("Dover", "DE"), ("Martinsburg", "WV"),
 ]
 
 NON_US_TLDS = (
@@ -451,16 +514,16 @@ async def search_google_maps_contractors(
 
                     feed = await page.query_selector('div[role="feed"]')
                     if feed:
-                        for _ in range(6):
+                        for _ in range(10):
                             if _time.monotonic() >= deadline - 2.0:
                                 break
                             await feed.evaluate("(el) => { el.scrollBy(0, el.scrollHeight); }")
-                            await page.wait_for_timeout(500)
+                            await page.wait_for_timeout(450)
 
                     cards_data = await page.evaluate("""() => {
                         const out = [];
                         const cards = document.querySelectorAll('div.Nv2PK');
-                        for (let i = 0; i < Math.min(cards.length, 48); i++) {
+                        for (let i = 0; i < Math.min(cards.length, 72); i++) {
                             const c = cards[i];
                             const web = c.querySelector("a[data-value='Website']");
                             const nameEl = c.querySelector('a.hfpxzc') || c.querySelector('div.qBF1Pd');
@@ -791,7 +854,7 @@ def is_clean_lead_email(
         return False
     if (not allow_career_roles) and el.startswith((
         'booking@', 'pressrelease@', 'press@', 'pr@', 'inquiries@', 'inquiry@',
-        'custservice@', 'reception@', 'workorders@', 'frontdesk@',
+        'custservice@', 'customerservice@', 'reception@', 'workorders@', 'frontdesk@',
     )):
         return False
     if email_domain in FREE_EMAIL_DOMAINS:
@@ -947,7 +1010,14 @@ def _segment_concatenated_slug(text: str) -> str:
                 # Avoid splitting a 2-letter state inside a longer name unless at start/end
                 if len(w) <= 2 and pos != 0 and pos + len(w) != n:
                     continue
-                # Avoid eating trailing 's' off 'Brents' if preceded by consonant
+                # Never split 'and' out of an unknown word or at start/end (e.g. 'wdrgarland' -> 'Wdrgarl &')
+                if w == "and" and (
+                    bool(unknown_buf)
+                    or pos == 0
+                    or pos + 3 >= n
+                    or not any(s.startswith(nxt, pos + 3) for nxt in _SLUG_SPLIT_WORDS if len(nxt) >= 3)
+                ):
+                    continue
                 matched = w
                 break
         if matched:
@@ -1421,42 +1491,50 @@ async def fetch_site_details(
             candidate_urls.append(u)
 
     raw_html_chunks: List[str] = []
+
+    def _absorb_response(resp_text: str) -> None:
+        details['reachable'] = True
+        if len(raw_html_chunks) < 2:
+            raw_html_chunks.append(resp_text[:15000])
+        chosen, phone, dm = extract_from_html(resp_text)
+        if chosen:
+            is_curr_generic = (not details['email']) or details['email'].startswith(GENERIC_ROLE_PREFIXES)
+            is_new_personal = not chosen.startswith(GENERIC_ROLE_PREFIXES)
+            if (not details['email']) or (is_curr_generic and is_new_personal):
+                details['email'] = chosen
+                details['email_on_site'] = True
+        if phone and not details['phone']:
+            details['phone'] = phone
+        if dm and not details['decision_maker']:
+            details['decision_maker'] = dm
+        if len(collected_text_chunks) < 3:
+            title_m = re.search(r"<title[^>]*>(.*?)</title>", resp_text, re.IGNORECASE | re.DOTALL)
+            meta_m = re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']', resp_text, re.IGNORECASE | re.DOTALL)
+            head_hint = " ".join(
+                re.sub(r"\s+", " ", m.group(1)).strip()
+                for m in (title_m, meta_m)
+                if m and m.group(1)
+            ).strip()
+            no_script = re.sub(r"<(?:script|style|noscript|head)\b[^>]*>.*?</(?:script|style|noscript|head)>|<!--.*?-->", " ", resp_text, flags=re.IGNORECASE | re.DOTALL)
+            txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", no_script)).strip()
+            combined_txt = f"{head_hint} {txt}".strip()
+            if combined_txt:
+                collected_text_chunks.append(combined_txt[:3500])
+
+    waf_blocked_or_reset = False
     try:
-        async with httpx.AsyncClient(timeout=4.2, follow_redirects=True, headers=headers) as client:
+        async with httpx.AsyncClient(timeout=5.2, follow_redirects=True, headers=headers) as client:
             async def _get_and_extract(target_url: str) -> bool:
+                nonlocal waf_blocked_or_reset
                 try:
                     resp = await client.get(target_url)
                     if resp.status_code == 200 and resp.text:
-                        details['reachable'] = True
-                        if len(raw_html_chunks) < 2:
-                            raw_html_chunks.append(resp.text[:15000])
-                        chosen, phone, dm = extract_from_html(resp.text)
-                        if chosen:
-                            is_curr_generic = (not details['email']) or details['email'].startswith(GENERIC_ROLE_PREFIXES)
-                            is_new_personal = not chosen.startswith(GENERIC_ROLE_PREFIXES)
-                            if (not details['email']) or (is_curr_generic and is_new_personal):
-                                details['email'] = chosen
-                                details['email_on_site'] = True
-                        if phone and not details['phone']:
-                            details['phone'] = phone
-                        if dm and not details['decision_maker']:
-                            details['decision_maker'] = dm
-                        if len(collected_text_chunks) < 3:
-                            title_m = re.search(r"<title[^>]*>(.*?)</title>", resp.text, re.IGNORECASE | re.DOTALL)
-                            meta_m = re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\'](.*?)["\']', resp.text, re.IGNORECASE | re.DOTALL)
-                            head_hint = " ".join(
-                                re.sub(r"\s+", " ", m.group(1)).strip()
-                                for m in (title_m, meta_m)
-                                if m and m.group(1)
-                            ).strip()
-                            no_script = re.sub(r"<(?:script|style|noscript|head)\b[^>]*>.*?</(?:script|style|noscript|head)>|<!--.*?-->", " ", resp.text, flags=re.IGNORECASE | re.DOTALL)
-                            txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", no_script)).strip()
-                            combined_txt = f"{head_hint} {txt}".strip()
-                            if combined_txt:
-                                collected_text_chunks.append(combined_txt[:3500])
+                        _absorb_response(resp.text)
                         return True
+                    if resp.status_code in (403, 429, 503):
+                        waf_blocked_or_reset = True
                 except Exception:
-                    pass
+                    waf_blocked_or_reset = True
                 return False
 
             home_ok = await _get_and_extract(candidate_urls[0])
@@ -1464,11 +1542,34 @@ async def fetch_site_details(
             if home_ok:
                 if (not has_personal or not details['decision_maker']) and len(candidate_urls) > 1:
                     await asyncio.gather(*[_get_and_extract(u) for u in candidate_urls[1:7]], return_exceptions=True)
-            elif len(candidate_urls) > 1:
-                # Homepage timed out/403/404: probe only /contact and /contact-us instead of firing 9 wasted requests
+            elif (not waf_blocked_or_reset) and len(candidate_urls) > 1:
                 await asyncio.gather(*[_get_and_extract(u) for u in candidate_urls[1:3]], return_exceptions=True)
     except Exception:
         pass
+
+    # Chrome-TLS bypass (primp) for sites that blocked httpx with 403/WAF or TLS disconnect
+    if (not details['reachable']) and waf_blocked_or_reset:
+        try:
+            import primp as _primp
+            loop_p = asyncio.get_running_loop()
+
+            def _fetch_primp_batch():
+                cl = _primp.Client(timeout=5.5, follow_redirects=True)
+                out_pages = []
+                for pu in candidate_urls[:4]:
+                    try:
+                        pr = cl.get(pu)
+                        if getattr(pr, "status_code", 0) == 200 and getattr(pr, "text", ""):
+                            out_pages.append(pr.text)
+                    except Exception:
+                        continue
+                return out_pages
+
+            primp_pages = await asyncio.wait_for(loop_p.run_in_executor(None, _fetch_primp_batch), timeout=10.0)
+            for pt in primp_pages:
+                _absorb_response(pt)
+        except Exception:
+            pass
 
     joined_all = " ".join(collected_text_chunks)
     raw_joined = " ".join(raw_html_chunks)
@@ -1954,7 +2055,7 @@ class LeadReplenisher:
         else:
             max_attempts_per_cycle = min(len(combined_metros) * 2 if not is_water_damage else len(combined_metros), max(24, (int(target_count) // 4) + 12))
         start_mono = time.monotonic()
-        metro_budget_sec = min(240.0, max(75.0, float(target_count) * 1.5))
+        metro_budget_sec = min(240.0, max(120.0, float(target_count) * 2.5))
         metro_deadline = start_mono + metro_budget_sec
 
         # 0. Hunt high-buyer-intent signals FIRST (24/7 operators, missed-call friction, active hiring, OSM)
@@ -2472,7 +2573,7 @@ class LeadReplenisher:
                         pass
 
             # 3. Only hit Yahoo/Bing HTML SERP when real directories aren't applicable or yielded < 8 candidates
-            need_html_serp = (not use_maps) or (len(candidate_sites) < 8 and serp_dead_streak < 2)
+            need_html_serp = (not use_maps) or (len(candidate_sites) < 8 and serp_dead_streak < 1)
             serp_coros = [_throttled_search(q) for _, _, _, q in search_entries] if need_html_serp else []
             search_batches = await asyncio.gather(*serp_coros, return_exceptions=True) if serp_coros else []
             if not isinstance(search_batches, list):
@@ -2523,7 +2624,7 @@ class LeadReplenisher:
                     candidate_sites.append((href, domain, clean_name, city, state, full_loc, snippet_emails[0] if snippet_emails else ""))
 
             # Crawl candidate websites concurrently with per-site timeouts scaled to target volume
-            crawl_sem = asyncio.Semaphore(min(20, max(8, int(target_count) // 3)))
+            crawl_sem = asyncio.Semaphore(min(20, max(12, int(target_count) // 2)))
 
             async def _crawl_one(item):
                 href, domain, clean_name, c_m, s_m, fl_m, snip_em = item
@@ -2538,7 +2639,7 @@ class LeadReplenisher:
                                 icp_description=camp_icp,
                                 campaign_mode=profile["mode"],
                             ),
-                            timeout=11.0,
+                            timeout=22.0,
                         )
                         return href, domain, clean_name, c_m, s_m, fl_m, info
                     except Exception:
@@ -2554,7 +2655,7 @@ class LeadReplenisher:
                 for href, domain, _cn, _c, _s, _fl, s_info in crawled_batch
                 if not s_info.get("rejected_icp")
                 and (not s_info.get("reachable") or not (s_info.get("email") or "").strip())
-            ][:12]
+            ][:20]
             if pw_rescue_urls and time.monotonic() < metro_deadline - 10.0:
                 try:
                     from core.apollo_engine import apollo_engine
@@ -2563,7 +2664,7 @@ class LeadReplenisher:
                         require_water_icp=is_water_damage,
                         allow_career_roles=allow_career,
                         allow_global_tlds=allow_global,
-                        timeout_sec=26.0,
+                        timeout_sec=40.0,
                     )
                     updated_batch = []
                     for entry in crawled_batch:

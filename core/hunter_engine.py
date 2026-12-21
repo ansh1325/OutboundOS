@@ -97,7 +97,7 @@ def _classify_mx_provider(mx_host: str) -> str:
         return "Zoho Mail"
     if "secureserver" in h:
         return "GoDaddy"
-    if "mimecast" in h or "pphosted" in h or "proofpoint" in h:
+    if "mimecast" in h or "pphosted" in h or "ppe-hosted" in h or "proofpoint" in h or "barracuda" in h:
         return "Enterprise Gateway"
     if "Titan" in mx_host or "titan.email" in h or "privateemail" in h:
         return "Hostinger / Namecheap"
@@ -243,10 +243,13 @@ def score_email_confidence(
                 return 64, "likely_valid", signals
             signals.append("High bounce risk: unprobed role prefix (contact@/admin@/support@)")
             return 42, "risky_unverified", signals
-        if on_site and domain_dns.get("has_spf") and domain_dns.get("has_dmarc") and domain_dns.get("provider") in ("Google Workspace", "Microsoft 365"):
-            signals.append("On-site generic role on SPF+DMARC Workspace/M365 domain (unprobed)")
-            return 68, "likely_valid", signals
-        signals.append("High bounce risk: unprobed generic role without verified SMTP or Workspace/M365 + SPF+DMARC auth")
+        if on_site and domain_dns.get("mx_valid") and domain_dns.get("has_spf") and domain_dns.get("has_dmarc") and not domain_dns.get("forwarding_mx"):
+            if domain_dns.get("provider") in ("Google Workspace", "Microsoft 365", "Enterprise Gateway"):
+                signals.append("On-site generic role on SPF+DMARC Workspace/M365/Gateway domain (unprobed)")
+                return 68, "likely_valid", signals
+            signals.append("On-site generic role on SPF+DMARC authenticated domain (unprobed)")
+            return 66, "likely_valid", signals
+        signals.append("High bounce risk: unprobed generic role without verified SMTP or SPF+DMARC auth")
         return 46, "risky_unverified", signals
 
     if on_site:

@@ -117,6 +117,11 @@ BAD_NAME_TOKENS = {
     "apex", "summit", "allied", "american", "national", "united", "reliable", "trusted",
     "metro", "city", "county", "state", "pacific", "atlantic", "liberty", "eagle", "shield",
     "scottgray", "jesussaves", "aquavantage", "aircare", "caprock", "dryzone", "protrust",
+    "achievements", "awards", "certification", "certifications", "construction", "contractors",
+    "contracting", "solutions", "properties", "company", "builders", "mitigation", "flood",
+    "experts", "specialists", "group", "industries", "enterprises", "management", "engineering",
+    "mechanical", "environmental", "heating", "cooling", "sewer", "septic", "roofing",
+    "cleaning", "waterproofing",
 }
 
 
@@ -162,6 +167,15 @@ def _safe_first_name(decision_maker: Optional[str], company_name: str = "") -> s
     if co_compact and len(f_low) >= 4 and (f_low == co_compact[:len(f_low)] or f_low in co_compact):
         return ""
     if any(t.lower() in ("yemailform", "document", "operated", "ship", "shipfundinginfo") for t in tokens):
+        return ""
+    if len(tokens) >= 2 and any(
+        t.lower() in {
+            "construction", "restoration", "plumbing", "services", "service", "company",
+            "solutions", "properties", "contracting", "contractors", "builders", "mitigation",
+            "remediation", "cleaning", "group", "llc", "inc", "corp",
+        }
+        for t in tokens[1:]
+    ):
         return ""
     return first.capitalize()
 
@@ -873,7 +887,7 @@ HIGH-REPLY RULES (CRITICAL):
         fallbacks = [
             (
                 f"{co_short} after hours",
-                f"{greeting}\n\n{sig_hook}{{When all trucks are tied up|When an urgent call hits voicemail}}{city_phrase}, {{homeowners rarely wait around and|most callers simply}} {{ring the next local listing|move on to the next number on Google}}.\n\nI {{built|put together}} a working phone preview tailored for {co_label} that {{automatically texts missed callers|triggers an instant text from your existing line}} so their address and damage photo land straight on your on-call phone.\n\n{{Want me to send the live preview link to test on your phone|Open to trying the quick preview link on your own phone}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}{{When all your trucks are out on active jobs|When an urgent call hits voicemail after hours}}{city_phrase}, {{most homeowners rarely wait for callbacks and call the next local listing|almost every urgent caller immediately tries the next company listed on Google}}.\n\nI {{built a quick|put together a}} working phone preview specifically for {co_label} that {{automatically texts unanswered callers back|triggers an instant text from your existing line}} so their street address and damage photos land straight on your on-call phone with zero crew apps.\n\n{{Want me to send the live preview link to test on your own phone|Open to trying the quick preview link directly on your own phone}}?\n\n- {sender_name}"
             ),
             (
                 f"quick q - {city_short}",

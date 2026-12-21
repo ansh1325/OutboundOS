@@ -267,7 +267,7 @@ class ApolloEngine:
         (Wix, Squarespace, Cloudflare email-protection, React/SPA) in one shared browser session.
         Maps normalized URL -> {reachable, email, email_on_site, phone, decision_maker, text, company_name}.
         """
-        clean_urls = [u for u in (urls or []) if isinstance(u, str) and u.startswith(("http://", "https://"))][:16]
+        clean_urls = [u for u in (urls or []) if isinstance(u, str) and u.startswith(("http://", "https://"))][:20]
         if not clean_urls:
             return {}
 
@@ -288,7 +288,7 @@ class ApolloEngine:
         from core.clean_copywriter import _safe_first_name
 
         results: Dict[str, Dict[str, Any]] = {}
-        sem = asyncio.Semaphore(4)
+        sem = asyncio.Semaphore(5)
 
         try:
             async with async_playwright() as p:
@@ -334,9 +334,9 @@ class ApolloEngine:
                         page = None
                         try:
                             page = await context.new_page()
-                            for target in (base_url, f"{root_url}/contact", f"{root_url}/contact-us"):
+                            for target in (base_url, f"{root_url}/contact"):
                                 try:
-                                    resp = await page.goto(target, wait_until="domcontentloaded", timeout=7500)
+                                    resp = await page.goto(target, wait_until="domcontentloaded", timeout=7000)
                                     await page.wait_for_timeout(650)
                                     status_code = resp.status if resp else 200
                                     if status_code >= 400 and status_code not in (403,):
