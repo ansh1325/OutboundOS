@@ -3,6 +3,7 @@ import time
 import httpx
 from typing import Dict, Any, Optional
 from config import settings
+import os
 
 _GROQ_TPD_EXHAUSTED_UNTIL: Dict[str, float] = {}
 _OLLAMA_UNAVAILABLE_UNTIL: float = 0.0
@@ -30,6 +31,10 @@ class LLMClient:
         self.gemini_key = settings.GEMINI_API_KEY
         self.openai_key = settings.OPENAI_API_KEY
         self.openai_model = settings.OPENAI_MODEL
+        self.cerebras_key = (os.getenv("CEREBRAS_API_KEY") or "").strip()
+        self.cerebras_model = (os.getenv("CEREBRAS_MODEL") or "gpt-oss-120b").strip()
+        self.nvidia_key = (os.getenv("NVIDIA_API_KEY") or "").strip()
+        self.nvidia_model = (os.getenv("NVIDIA_MODEL") or "meta/llama-3.3-70b-instruct").strip()
         self.anthropic_key = settings.ANTHROPIC_API_KEY
         self.anthropic_model = settings.ANTHROPIC_MODEL
         self.ollama_url = settings.OLLAMA_BASE_URL
@@ -75,12 +80,14 @@ class LLMClient:
         preferred_map = {
             "glm": ("glm", self.zhipu_key, self._call_zhipu_glm),
             "groq": ("groq", self.groq_key, self._call_groq),
-            "openrouter": ("openrouter", self.openrouter_key, self._call_openrouter),
+            "cerebras": ("cerebras", self.cerebras_key, self._call_cerebras),
             "gemini": ("gemini", self.gemini_key, self._call_gemini),
+            "nvidia": ("nvidia", self.nvidia_key, self._call_nvidia),
+            "openrouter": ("openrouter", self.openrouter_key, self._call_openrouter),
             "openai": ("openai", self.openai_key, self._call_openai),
             "anthropic": ("anthropic", self.anthropic_key, self._call_anthropic),
         }
-        default_chain = ("glm", "groq", "openrouter", "gemini", "openai", "anthropic")
+        default_chain = ("glm", "groq", "cerebras", "gemini", "nvidia", "openrouter", "openai", "anthropic")
         if prov in preferred_map:
             providers_ordered.append(preferred_map[prov])
         for name in default_chain:
@@ -91,7 +98,7 @@ class LLMClient:
             if not key:
                 continue
             try:
-                if name in ("groq", "glm", "openrouter", "openai"):
+                if name in ("groq", "glm", "openrouter", "openai", "cerebras", "nvidia"):
                     return await caller(prompt, system_prompt, json_mode=json_mode)
                 return await caller(prompt, system_prompt)
             except Exception as e:
@@ -242,18 +249,61 @@ class LLMClient:
             raise Exception(f"OpenRouter API error {resp.status_code}: {resp.text}")
 
     async def _call_gemini(self, prompt: str, system_prompt: str) -> str:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={self.gemini_key}"
         payload = {
             "contents": [
                 {"role": "user", "parts": [{"text": f"{system_prompt}\n\n{prompt}" if system_prompt else prompt}]}
             ]
         }
+        last_err = None
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(url, json=payload)
+            for model_id in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={self.gemini_key}"
+                resp = await client.post(url, json=payload)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return data["candidates"][0]["content"]["parts"][0]["text"]
+                last_err = f"Gemini API error {resp.status_code} ({model_id}): {resp.text[:180]}"
+                if resp.status_code not in (404, 429):
+                    break
+        raise Exception(last_err or "Gemini API failed")
+
+    async def _call_cerebras(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
+        url = "https://api.cerebras.ai/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {self.cerebras_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": self.cerebras_model,
+            "messages": [
+                {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.4,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
-                data = resp.json()
-                return data["candidates"][0]["content"]["parts"][0]["text"]
-            raise Exception(f"Gemini API error {resp.status_code}: {resp.text}")
+                return resp.json()["choices"][0]["message"]["content"]
+            raise Exception(f"Cerebras API error {resp.status_code}: {resp.text[:180]}")
+
+    async def _call_nvidia(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
+        url = "https://integrate.api.nvidia.com/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {self.nvidia_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": self.nvidia_model,
+            "messages": [
+                {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.4,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code == 200:
+                return resp.json()["choices"][0]["message"]["content"]
+            raise Exception(f"NVIDIA NIM API error {resp.status_code}: {resp.text[:180]}")
 
     async def _call_openai(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
         url = "https://api.openai.com/v1/chat/completions"

@@ -1116,30 +1116,27 @@ HUMAN VOICE & UTILITY RULES:
                 else:
                     body = sanitize_body(f"Won't keep crowding your inbox at {safe_company} - if this comes back up later, feel free to reply anytime.\n\nThanks,\n{sender_name}", max_words=80, sender_name=sender_name)
             elif step == 2:
-                body = sanitize_body(
-                    f"{greeting}\n\n"
-                    f"I put together a quick 1-minute walkthrough for a local restoration business showing how an unanswered call automatically sends the homeowner a text for their address and a damage photo.\n\n"
-                    f"{{Want me to send that clip over so you can see how it runs|Worth taking a quick look at that workflow}}?\n\n- {sender_name}",
-                    max_words=80,
-                    sender_name=sender_name,
-                )
+                v2_pool = [
+                    f"{greeting}\n\n{{Instead of guessing what a caller needs from a missed voicemail|When a storm or night leak comes in while techs are busy}}, a {{30-second|quick}} automatic text grabs their street address and damage photo upfront before they hang up.\n\n{{Worth sending over a 1-minute clip showing how it lands on your cell|Want to see the 1-minute example}}?\n\n- {sender_name}",
+                    f"{greeting}\n\nQuick thought on {safe_company} - {{most answering services still just write down a callback number|voicemails rarely include damage photos}}, whereas an instant text from your own line gets the photo and address on the spot.\n\n{{Happy to send the quick walkthrough if useful|Open to seeing a short 1-minute clip}}?\n\nThanks,\n{sender_name}",
+                    f"{greeting}\n\nFollowing up briefly - recorded a {{short 1-minute|quick}} example for a local crew showing the exact homeowner text and photo alert on a dispatcher's phone.\n\n{{Want me to send that link over|Should I drop that clip here}}?\n\n- {sender_name}",
+                ]
+                body = sanitize_body(v2_pool[int(lead.get("id") or 0) % len(v2_pool)], max_words=80, sender_name=sender_name)
             elif step == 3:
-                body = sanitize_body(
-                    f"{greeting}\n\n"
-                    f"Everything runs quietly behind your existing phone number with zero new apps for your crew and sets up inside a day.\n\nWant to run a quick test to see it on your own phone, or covered cleanly right now at {safe_company}?\n\nThanks,\n{sender_name}",
-                    max_words=80,
-                    sender_name=sender_name,
-                )
+                v3_pool = [
+                    f"{greeting}\n\n{{Just to clarify -|No need to change anything on your end:}} this plugs behind {safe_company}'s existing business line {{via simple forwarding|quietly}} with zero new numbers for callers and zero apps for your field techs.\n\n{{Open to testing how it looks on your own phone|Want to run a quick test to your cell}}?\n\nThanks,\n{sender_name}",
+                    f"{greeting}\n\nOne quick note on setup for {safe_company}: your crew does not need another login or app, and callers still dial the exact same company number.\n\n{{Worth testing a sample text on your phone, or already covered cleanly|Open to trying a quick sample, or all set live 24/7}}?\n\n- {sender_name}",
+                ]
+                body = sanitize_body(v3_pool[int(lead.get("id") or 0) % len(v3_pool)], max_words=80, sender_name=sender_name)
             elif step == 4:
-                body = sanitize_body(
-                    f"{greeting}\n\n"
-                    f"Should I keep this on my radar for {safe_company}, or {{is every after-hours call already handled live|are you all set on incoming calls right now}}?\n\n- {sender_name}",
-                    max_words=80,
-                    sender_name=sender_name,
-                )
+                v4_pool = [
+                    f"{greeting}\n\nShould I keep missed-call photo backup on my radar for {safe_company}, or {{is every after-hours call already answered live|are incoming calls already covered 24/7}}?\n\n- {sender_name}",
+                    f"{greeting}\n\nQuick check for {safe_company} - {{worth sending two lines on how it works behind your phones|still open to seeing that quick phone sample}}, or {{all set for now|covered live already}}?\n\n- {sender_name}",
+                ]
+                body = sanitize_body(v4_pool[int(lead.get("id") or 0) % len(v4_pool)], max_words=80, sender_name=sender_name)
             else:
                 body = sanitize_body(
-                    f"{{Won't keep crowding your inbox|Leaving things here}} for {safe_company} - {{if catching missed after-hours calls moves up your list later|if overflow call coverage ever becomes useful}}, {{just reply anytime|feel free to reach back out}}.\n\nThanks,\n{sender_name}",
+                    f"{{Won't keep crowding your inbox|Leaving this here}} for {safe_company} - {{if catching after-hours calls ever moves up your list|if overflow call coverage becomes helpful later}}, {{just reply anytime|feel free to reach back out}}.\n\nThanks,\n{sender_name}",
                     max_words=80,
                     sender_name=sender_name,
                 )

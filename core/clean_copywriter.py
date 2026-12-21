@@ -53,7 +53,7 @@ def _extract_concrete_site_fact(
     first_name: str = "",
     is_water: bool = True,
 ) -> str:
-    """Builds a specific, grounded site observation without mail-merge templates like 'Saw X handles Y in City'."""
+    """Builds a specific, grounded site observation without mail-merge templates or robotic wording."""
     raw = (site_signal or "").strip()
     if not raw:
         return ""
@@ -63,7 +63,7 @@ def _extract_concrete_site_fact(
     cleaned = re.sub(r"^(?:the\s+company|we)\s+(?:provide|provides|offer|offers|operates?)\s+", "", raw, flags=re.IGNORECASE).strip().rstrip(".")
     if is_water:
         if any(h in low for h in ("mon-fri", "monday", "8am", "8:00", "weekday")):
-            return "Saw your site lists weekday daytime hours, so night leak callers only have a web form or voicemail to wait on."
+            return "{Noticed|Saw} your site lists daytime office hours, so urgent night callers wait on voicemail."
         if "24/7" in low or "after hours" in low or "after-hours" in low or "emergency" in low:
             spec = ""
             for term in ("mold remediation", "crawl space", "fire damage", "sewage", "flood", "water damage"):
@@ -71,15 +71,15 @@ def _extract_concrete_site_fact(
                     spec = term
                     break
             if spec and city:
-                return f"Checking your {spec} dispatch setup in {city} - looks like callers hitting a busy 24/7 line still don't get an instant photo & address prompt."
-            return "Saw you run 24/7 emergency dispatch, though callers hitting a busy line still have no quick photo & address text path."
+                return f"{{Noticed|Saw}} your crew runs 24/7 {spec} calls in {city}."
+            return "{Saw your team handles 24/7 emergency work|Noticed you advertise 24/7 emergency dispatch} - {when two lines ring at once|when a call goes unanswered}, callers move on fast."
         if any(k in low for k in ("family", "president", "founder", "years of")):
-            return "Looks like an owner-run operation without layers of corporate call centers between the homeowner and dispatch."
+            return "Looks like an owner-run shop where speed on the first call matters way more than big-franchise red tape."
         if 10 <= len(cleaned) <= 90 and not FAKE_TEMPLATE_OPENER_RE.search(raw):
             spec_short = re.sub(rf"\b{re.escape(company_name)}\b", "", cleaned, flags=re.IGNORECASE).strip(" ,.-")
             spec_short = re.sub(r"^(?:a\s+wide\s+range\s+of\s+|residential\s+and\s+commercial\s+)", "", spec_short, flags=re.IGNORECASE).strip()
             if 6 <= len(spec_short) <= 55:
-                return f"Looking closely at your {spec_short.lower()} page, callers on hold after hours currently lack a 1-tap photo & address intake option."
+                return f"Looking at your {spec_short.lower()} page, callers on hold after hours currently have to leave a voicemail and wait."
     elif 10 <= len(cleaned) <= 95 and not FAKE_TEMPLATE_OPENER_RE.search(raw):
         return f"Saw the note on your site around {cleaned.lower()}."
     return ""
@@ -100,7 +100,7 @@ BAD_NAME_TOKENS = {
     "no", "not", "more", "most", "best", "top", "new", "local", "same", "about",
     "page", "site", "menu", "call", "click", "read", "learn", "next", "back",
     "privacy", "policy", "terms", "copyright", "licensed", "insured", "bonded",
-    "certified", "nearby",
+    "certified", "nearby", "led", "based", "built", "serving", "located", "locally", "family", "veteran", "proudly", "years",
     "sent", "thanks", "thank", "regards", "sincerely", "cheers", "fwd", "re",
     "outlook", "iphone", "android", "get", "wrote", "monday", "tuesday",
     "wednesday", "thursday", "friday", "saturday", "sunday", "mon", "tue",
@@ -112,7 +112,7 @@ BAD_NAME_TOKENS = {
     "take", "goes", "comes", "every", "someone", "anyone", "nobody", "people",
     "locale", "request", "default", "homeowner", "resident", "wordpress", "elementor",
     "theme", "widget", "schema", "estimates", "quote", "quotes", "general",
-    "drypro", "servpro", "puroclean", "roto", "pro", "mr", "concrete", "contractor",
+    "drypro", "servpro", "puroclean", "roto", "pro", "mr", "concrete", "contractor", "glass",
     "driven", "rapid", "peak", "pure", "direct", "elite", "premier", "priority", "first",
     "apex", "summit", "allied", "american", "national", "united", "reliable", "trusted",
     "metro", "city", "county", "state", "pacific", "atlantic", "liberty", "eagle", "shield",
@@ -167,14 +167,19 @@ def _safe_first_name(decision_maker: Optional[str], company_name: str = "") -> s
 
 
 def _normalize_company_label(company_name: str) -> str:
-    clean = re.sub(r"^[›»•|\-–—\s]+", "", (company_name or "").strip())
-    return re.sub(r"\s*\(24/7\)\s*$", "", clean, flags=re.IGNORECASE).strip()
+    import html as _html
+    clean = _html.unescape(company_name or "").strip(" \t\r\n|-,/")
+    clean = re.sub(r"^[›»•|\-–—\s]+", "", clean)
+    clean = re.sub(r"\s*/\s*(?:ESP|Main|ENG|EN)\b", "", clean, flags=re.IGNORECASE).strip()
+    clean = re.sub(r"\s*\((?:Main|24/7)\)\s*$", "", clean, flags=re.IGNORECASE).strip()
+    clean = re.sub(r",?\s*\b(?:LLC|L\.L\.C\.|Inc\.?|Corp\.?|Co\.?|Ltd\.?)\s*\.?$", "", clean, flags=re.IGNORECASE).strip(" ,.-/")
+    return clean
 
 
 def is_valid_company_brand(company_name: str) -> bool:
     """Returns True only when company_name reads like a genuine business brand safe for greetings."""
     clean = _normalize_company_label(company_name)
-    if not clean or not (4 <= len(clean) <= 28) or "@" in clean:
+    if not clean or not (4 <= len(clean) <= 34) or "@" in clean or "/" in clean:
         return False
     if not clean[0].isalnum():
         return False
@@ -203,11 +208,18 @@ def is_valid_company_brand(company_name: str) -> bool:
         )
     ) or bool(re.search(r"\bin\s+[a-z\s]+(?:,\s*[a-z]{2}|\s+[a-z]{2})$", low)) or bool(
         re.match(r"^(?:plumber|plumbers|plumbing|water damage|restoration|mold)\b.*\s(?:[A-Za-z]{2}|#\d+)$", clean, re.IGNORECASE)
-    ) or low in ("request an",)
+    ) or low in ("request an", "pro", "clean", "service", "restore")
     is_domain_like = any(tld in low for tld in (".com", ".net", ".org", ".io", ".co", ".us"))
     is_city_state = bool(re.match(r"^[a-z .'-]+,\s*[a-z]{2}$", low))
-    is_unspaced_slug = len(clean) >= 14 and " " not in clean and (
-        len(clean) >= 18 or any(k in low for k in ("water", "flood", "mold", "restoration", "damage", "cleanup", "frenchdrain"))
+    is_unspaced_slug = len(clean) >= 13 and " " not in clean and (
+        len(clean) >= 17 or any(
+            k in low
+            for k in (
+                "water", "flood", "mold", "restoration", "damage", "cleanup", "frenchdrain",
+                "plumbing", "heating", "rooter", "drain", "sewer", "septic", "restore",
+                "boilers", "service", "team",
+            )
+        )
     )
     return not (bad_company or is_domain_like or is_city_state or is_unspaced_slug)
 
@@ -620,7 +632,7 @@ async def generate_dynamic_touch1(
     from core.feedback_loop import second_brain
     from core.campaign_profile import resolve_campaign_profile
 
-    clean_company = company_name.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "").strip() or "your team"
+    clean_company = _normalize_company_label(company_name) or "your team"
     safe_first = _safe_first_name(decision_maker, company_name=clean_company)
     greeting = _safe_company_greeting(clean_company, safe_first)
     has_real_brand = _safe_company_greeting(clean_company, "") != "Hi there,"
@@ -652,10 +664,10 @@ async def generate_dynamic_touch1(
 
     if is_water:
         named_hypotheses = [
-            ("live_preview_page", f"thoughtful 3-paragraph note to {prompt_company} in {city}: (1) open with a concrete site observation if available and point out why emergency callers hitting voicemail while techs are on a job immediately dial the next contractor on Google; (2) explain plainly it runs behind their existing business phone line with zero crew apps, automatically texting callers to capture their street address and damage photo straight to dispatch; (3) mention you staged a custom preview for {prompt_company} and ask if they want the link to test on their own phone"),
-            ("preview_phone_test", f"speed-to-lead note to {prompt_company} in {city}: (1) reference their local dispatch setup and the cost of missing calls during active dry-outs or after hours when homeowners call the next listing; (2) explain clearly that an automatic missed-call text sent from their current number collects the caller's address and flood/leak photo before they bounce; (3) offer the live branded preview staged for {prompt_company} to try directly on their cell phone"),
-            ("after_hours_intake_build", f"zero-friction company-phones note to {prompt_company} in {city}: (1) highlight how missed after-hours calls usually mean lost emergency jobs or vague voicemails; (2) clarify this plugs quietly behind their existing company phones without changing numbers or making field crews install an app, routing address and damage photos straight to the on-call cell; (3) ask if you can send over a live preview built for {prompt_company} to test on their phone"),
-            ("missed_call_live_page", f"first-trip dispatch note to {prompt_company} in {city}: (1) describe how voicemails rarely include the street address or severity photo techs need before heading out; (2) explain how answering missed calls with a quick automated text behind their existing line captures the photo and address upfront for dispatch; (3) ask if they want the working preview link staged for {prompt_company} to test on their phone"),
+            ("live_preview_page", f"human 3-short-paragraph note to {prompt_company} in {city}: open with a grounded observation about after-hours calls hitting voicemail while crews are out; explain honestly you built a working phone preview tailored for {prompt_company} where missed callers automatically get a text from their existing line for street address + damage photos; ask if they want the sample preview link to try on their phone"),
+            ("missed_call_question", f"curiosity-led peer note to {prompt_company} in {city}: ask how they currently lock in street addresses and leak photos when callers ring after hours while techs are already tied up on jobs; explain briefly how an automated text behind their existing company number grabs both without crew apps; ask an easy binary question whether every call is answered 24/7 live or worth seeing how it runs"),
+            ("value_stack_offer", f"direct 3-box value note to {prompt_company} in {city}: ask plainly if automating missed-call texts behind their existing phone line to capture homeowner address + 1-2 water damage photos to the on-call cell - with zero number changes or tech apps - would be worth a quick 60-second look"),
+            ("blind_dispatch_pain", f"dispatch clarity note to {prompt_company} in {city}: highlight how voicemails rarely give dispatchers the street address or photo severity needed before dispatching; explain how an automated text from their existing line captures both upfront before homeowners call someone else; ask if they are open to a quick test or already covered live 24/7"),
         ]
     elif is_job:
         named_hypotheses = [
@@ -696,17 +708,29 @@ async def generate_dynamic_touch1(
     if len(city_short) > 18:
         city_short = city_short[:18].rsplit(" ", 1)[0].strip() or city_short[:18]
     if has_real_brand:
-        co_words = [w for w in re.sub(r"[,.;:!&]+", " ", clean_company.lower()).split() if w not in ("llc", "inc", "corp", "co", "ltd")]
-        co_short = " ".join(co_words[:2]) if len(" ".join(co_words[:2])) <= 22 else (co_words[0] if co_words else city_short)
+        noise_w = {"llc", "inc", "corp", "co", "ltd", "and", "of", "the", "a", "an", "&"}
+        co_words = [
+            w for w in re.sub(r"[,.;:!&/]+", " ", clean_company.lower()).split()
+            if w not in noise_w and len(w) >= 2
+        ]
+        cand_two = " ".join(co_words[:2]) if co_words else ""
+        if cand_two and len(cand_two) <= 22:
+            co_short = cand_two
+        elif co_words:
+            co_short = co_words[0]
+        else:
+            co_short = city_short
+        if len(co_short) <= 3:
+            co_short = city_short
     else:
         co_short = city_short
 
     if is_water:
         subj_hints = [
-            f"{co_short} dispatch",
-            f"quick q - {co_short}",
-            f"{city_short} after hours",
-            f"question for {co_short}",
+            f"{co_short} after hours",
+            f"quick q - {city_short}",
+            f"{co_short} missed calls",
+            f"{city_short} dispatch",
         ]
     elif is_job:
         subj_hints = [
@@ -730,10 +754,11 @@ async def generate_dynamic_touch1(
 
     if is_water:
         clarity_rule = (
-            "1. CONCRETE FIRST LINE + LIVE PROOF ASSET: If Real Site Detail mentions hours, 24/7 dispatch, owner/family setup, or an intake gap, reference that concrete fact in line 1 "
-            "(NEVER write 'Saw {Company} handles {service} in {City}' or 'Noticed {Company} offers ...'). Offer the working 1-tap after-hours photo & address intake page built for them and ask if they want the live preview link to try on their phone."
+            "1. HONEST OBSERVATION + CURIOSITY: If Real Site Detail mentions hours, 24/7 dispatch, owner/family setup, or form-only intake, mention it naturally without criticizing their website "
+            "(NEVER write 'Saw {Company} handles {service} in {City}', NEVER claim you already wired their actual phone line, and NEVER say 'photo & address text path' or '1-tap intake option'). "
+            "Focus on why homeowners move on after voicemail and offer a quick working sample/preview or short question."
         )
-        identity_rule = f'2. NEVER write "Saw {prompt_company} handles", "Noticed {prompt_company} offers", repeat "curious" twice, misspell the city ({city_clean or ""}), or say "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", or "within 60 seconds".'
+        identity_rule = f'2. NEVER write "Saw {prompt_company} handles", "Noticed {prompt_company} offers", repeat "curious" twice, misspell the city ({city_clean or ""}), or say "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", "text path", "1-tap", or "within 60 seconds".'
     elif is_job:
         clarity_rule = f"1. AUTHENTIC CANDIDATE VOICE: Write first-person as {sender_name} reaching out directly to {prompt_company}. Tie naturally to their product/work, summarize {safe_offer} concisely with zero salesy fluff, and ask ONE simple low-friction question (e.g. open to seeing my work or a brief chat)."
         identity_rule = f'2. NEVER write agency sales talk ("money-back guarantee", "missed-call SMS", "homeowner", "damage photo", "dispatch"), NEVER misspell {city_clean or "their city"}, and keep it humble, sharp, and genuine.'
@@ -847,20 +872,20 @@ HIGH-REPLY RULES (CRITICAL):
         city_phrase = f" in {city_clean}" if city_clean else ""
         fallbacks = [
             (
-                f"{co_short} dispatch",
-                f"{greeting}\n\n{sig_hook}When emergency water calls hit voicemail while your crew is already on a job{city_phrase}, callers rarely wait and quickly call the next listing on Google.\n\nI set up a missed-call text backup behind {co_label}'s current business line that texts callers right away for their address and a damage photo, sending both straight to dispatch.\n\nWant the live preview link for {co_label} to try on your phone?\n\n- {sender_name}"
+                f"{co_short} after hours",
+                f"{greeting}\n\n{sig_hook}{{When all trucks are tied up|When an urgent call hits voicemail}}{city_phrase}, {{homeowners rarely wait around and|most callers simply}} {{ring the next local listing|move on to the next number on Google}}.\n\nI {{built|put together}} a working phone preview tailored for {co_label} that {{automatically texts missed callers|triggers an instant text from your existing line}} so their address and damage photo land straight on your on-call phone.\n\n{{Want me to send the live preview link to test on your phone|Open to trying the quick preview link on your own phone}}?\n\n- {sender_name}"
             ),
             (
-                f"after hours - {co_short}",
-                f"{greeting}\n\n{sig_hook}Missed calls at night or on weekends usually go straight to whichever local shop replies first{city_phrase}.\n\nInstead of changing numbers or forcing techs onto new software, this works behind your existing company phone and texts unanswered callers for their address and damage photos straight to your on-call cell.\n\nOpen to testing a live preview on your phone, or already covered?\n\nThanks,\n{sender_name}"
+                f"quick q - {city_short}",
+                f"{greeting}\n\n{sig_hook}{{Quick question|Curious how you handle this}} - when a homeowner calls {co_label} after hours while your {{techs are already on a job|crew is out in the field}}, how do you {{lock in|capture}} their street address and leak photos before morning?\n\nWe run a lightweight missed-call text backup behind your existing business number (zero crew apps or number changes) that collects both automatically for dispatch.\n\n{{Already answered 24/7 live, or worth seeing how it runs|Open to a quick 1-minute look at how it works}}?\n\nThanks,\n{sender_name}"
+            ),
+            (
+                f"{city_short} dispatch",
+                f"{greeting}\n\n{sig_hook}If a missed call on {co_label}'s current line could automatically text the caller right back, collect their address plus 1-2 photos of the damage, and send it straight to your cell - without switching numbers or forcing techs onto new software - would that be {{useful for busy nights|worth a quick look}}?\n\nEverything plugs cleanly behind normal call forwarding{city_phrase} inside a single day.\n\n{{Worth sending over a quick 60-second example|Fair to send a short sample link to test}}?\n\n- {sender_name}"
             ),
             (
                 f"question for {co_short}",
-                f"{greeting}\n\n{sig_hook}Even when callers leave a voicemail, crews often drive out blind without knowing the damage scope or street details.\n\nI staged a custom missed-call page for {co_label} behind standard forwarding or company phones - callers tap once to send their address, issue type, and photos straight to your dispatch cell.\n\nHappy to share the preview link to try on your phone if helpful?\n\n- {sender_name}"
-            ),
-            (
-                f"{city_short} after hours",
-                f"{greeting}\n\n{sig_hook}When techs are tied up on site or calls come in late{city_phrase}, unanswered rings rolling to voicemail quietly leak high-ticket jobs.\n\nI built a live preview for {co_label} that sends an automatic text behind your current number so homeowners send their address and leak photo straight to dispatch.\n\nWant to try the preview on your phone and see how it fits your line?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}Even when callers leave a voicemail{city_phrase}, crews often head out blind without knowing the street address or whether it is a minor drip or an active flood.\n\nAdding an automated text behind your current phone number lets missed callers send both upfront straight to dispatch instead of hanging up.\n\n{{Want to see a working sample on your own phone, or already covered 24/7 live|Open to testing a quick sample on your phone, or all set on live call coverage}}?\n\n- {sender_name}"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

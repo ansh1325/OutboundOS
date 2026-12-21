@@ -3183,6 +3183,82 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertNotIn("Aged (Warmed)", account_pool.get_warmup_stage_label({"id": id_fast_grad, "status": "active", "is_warmup_enabled": 2}, days_active=16))
         self.assertNotIn("Warmed", account_pool.get_warmup_stage_label({"id": id_std_grad, "status": "active", "is_warmup_enabled": 1}, days_active=30))
 
+    def test_lead_icp_brand_author_guards_and_high_reply_copy(self):
+        """Verify off-ICP trade/builder/agency filtering, WordPress /author/ leak guard, slug/brand normalization, QA casing fix, and multi-variant Touch 2-5 copy."""
+        from core.lead_replenisher import (
+            _extract_json_ld_details,
+            _is_relevant_trade_site,
+            _normalize_trade_company_name,
+            _score_lead_priority,
+            infer_owner_from_email,
+            is_blocked_candidate_url,
+            is_clean_lead_email,
+            qualify_buyer_lead,
+        )
+        from core.sales_qa_gate import sales_qa_gate
+        from core.sequence_manager import sequence_manager
+
+        # 1. Wrong trades, free web builders, public works utilities, and web agency footer emails blocked
+        self.assertFalse(_is_relevant_trade_site("ACT Carpet Cleaning & Upholstery Shampooing in Bakersfield CA", domain="actcarpet.com", title="ACT Carpet Cleaning"))
+        self.assertFalse(_is_relevant_trade_site("Quality Clean Water free in-home water softener and filtration tests", domain="qualitycleanwater.com", title="Quality Clean Water"))
+        self.assertFalse(_is_relevant_trade_site("Anthony's Furniture Restoration antique wood refinishing", domain="anthonys.com", title="Anthony's Furniture Restoration"))
+        self.assertFalse(_is_relevant_trade_site("Davenport Waste Water Treatment sanitary sewer facility", domain="davenportiowa.com", title="Davenport Waste Water Treatment"))
+        self.assertTrue(is_blocked_candidate_url("https://johnavandamme.wixsite.com/wastewaterspecialist"))
+        self.assertTrue(is_blocked_candidate_url("https://www.davenportiowa.com/services/public_works/water/wastewater"))
+        self.assertFalse(is_clean_lead_email("vawagency.com@gmail.com", website_domain="superiorrenovationsnc.com"))
+
+        # 2. Company brand cleanup + owner inference (never from Yoast /author/ web-dev metadata)
+        self.assertEqual(_normalize_trade_company_name("Higgins Plumbing, LLC"), "Higgins Plumbing")
+        self.assertEqual(_normalize_trade_company_name("Ready Rooter Inc/ESP"), "Ready Rooter")
+        self.assertEqual(_normalize_trade_company_name("B AND P GILLETTE"), "B & P Gillette")
+        self.assertEqual(_normalize_trade_company_name("assureplumbingva"), "Assure Plumbing VA")
+        self.assertEqual(_normalize_trade_company_name("brentsplumbingandheating"), "Brents Plumbing & Heating")
+        self.assertEqual(_normalize_trade_company_name("AAA Well &amp; Pump Service, LLC."), "AAA Well & Pump Service")
+
+        wp_jsonld = (
+            '<script type="application/ld+json">{"@graph":[{"@type":"Organization","name":"Shogun Services"},'
+            '{"@type":"Person","@id":"https://shogunservices.com/author/rohit/","name":"rohit"}]}</script>'
+        )
+        jld = _extract_json_ld_details(wp_jsonld)
+        self.assertEqual(jld["company_name"], "Shogun Services")
+        self.assertEqual(jld["founder"], "")
+        self.assertEqual(infer_owner_from_email("dan@absoluteplumbingandboilers.com", "Absolute Plumbing & Boilers"), "Dan")
+        self.assertEqual(infer_owner_from_email("brentschey@gmail.com", "Brent's Plumbing & Heating"), "Brent")
+        self.assertEqual(infer_owner_from_email("info@si-restoration.com", "SI Restoration"), "")
+
+        # 3. Unnamed low-signal freemail rejected unless operator proof present; custom domain outranks freemail
+        ok_free_weak, _ = qualify_buyer_lead(
+            company_name="Tiny Pipe Co",
+            website="https://tinypipe.com",
+            email="tinypipe@gmail.com",
+            decision_maker="Owner",
+            verification={"mx_valid": True, "status": "likely_valid", "confidence": 80, "has_spf": True, "has_dmarc": True, "high_bounce_risk": False},
+            site_info={"email": "tinypipe@gmail.com", "email_on_site": True, "phone": "", "site_signals_meta": {"claims_247": False}},
+            review_count=0,
+        )
+        self.assertFalse(ok_free_weak)
+        self.assertGreater(
+            _score_lead_priority("sam@vinciplumbing.net", "Sam", "24/7 emergency dispatch", phone="732-555-0100"),
+            _score_lead_priority("tinypipe@gmail.com", "Owner", "24/7 emergency dispatch", phone="732-555-0100"),
+        )
+
+        # 4. Single-word brand greetings preserve capitalization in SalesQAGate; multi-variant Touch 2-4 vary cleanly
+        qa_single = sales_qa_gate.grade_email(
+            "plumbdogs after hours",
+            "Hey Plumbdogs team,\n\nWhen emergency calls hit voicemail while your techs are out, most callers hang up and try another listing.\n\nOur missed-call text backup catches their address and damage photo automatically.\n\nOpen to a quick look on your phone?\n\n- Ansh",
+            step=1,
+        )
+        self.assertTrue(qa_single["passed"], f"Single-word brand failed QA: {qa_single}")
+
+        from database import save_campaign, save_lead
+        cid_t = save_campaign("Water Test", "24/7 intake", "Water restoration", "Dallas, TX", '{"campaign_mode":"missed_call_restoration"}')
+        lid_a = save_lead(cid_t, {"company_name": "Acme Restoration", "email": "sam@acmerest.com", "decision_maker": "Sam", "location": "Dallas, TX"})
+        lid_b = save_lead(cid_t, {"company_name": "Apex Restoration", "email": "dan@apexrest.com", "decision_maker": "Dan", "location": "Austin, TX"})
+        t2_a = asyncio.run(sequence_manager.generate_just_in_time_followup({"id": lid_a, "campaign_id": cid_t, "company_name": "Acme Restoration", "decision_maker": "Sam", "location": "Dallas, TX", "subject": "dallas calls"}, 2, None, None, skip_llm=True))
+        t2_b = asyncio.run(sequence_manager.generate_just_in_time_followup({"id": lid_b, "campaign_id": cid_t, "company_name": "Apex Restoration", "decision_maker": "Dan", "location": "Austin, TX", "subject": "austin calls"}, 2, None, None, skip_llm=True))
+        self.assertTrue(sales_qa_gate.grade_email(t2_a["subject"], t2_a["body"], step=2)["passed"])
+        self.assertNotEqual(t2_a["body"], t2_b["body"])
+
 
 if __name__ == "__main__":
     unittest.main()

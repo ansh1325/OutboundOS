@@ -52,6 +52,7 @@ JARGON_PHRASES = (
     "dispatch ticket",
     "intake data",
     "photo text-back",
+    "photo & address text path",
     "capture flow",
     "our system works quietly",
     "already extracted on a job",
@@ -215,7 +216,7 @@ class SalesQAGate:
         if PLACEHOLDER_PATTERN.search(subj) or PLACEHOLDER_PATTERN.search(txt):
             issues.append("unresolved_placeholder")
             score -= 40
-        first_line = (txt.splitlines()[0] if txt.splitlines() else "").lower()
+        first_line = txt.splitlines()[0] if txt.splitlines() else ""
         bad_bg = _find_bad_greeting(first_line)
         if bad_bg:
             issues.append(f"bad_greeting:{bad_bg}")

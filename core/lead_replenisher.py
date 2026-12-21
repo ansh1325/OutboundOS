@@ -14,10 +14,72 @@ from core.notifier import notifier
 EMAIL_REGEX = re.compile(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+\.[a-zA-Z]{2,12}\b')
 PHONE_REGEX = re.compile(r'(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)[-.\s]?\d{3}[-.\s]?\d{4}|\d{3}[-.\s]\d{3}[-.\s]\d{4})(?!\d)')
 OWNER_TITLE_REGEX = re.compile(
-    r'\b(?i:Owner|Founder|Co-?Founder|President|CEO|Master Restorer|Managing Partner|Director|General Manager)\s*[:\-–]?\s*([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)'
-    r'|([A-Z][a-z]{1,15}\s+[A-Z][a-z]{1,15})\s*,\s*(?i:Owner|Founder|Co-?Founder|President|CEO|Master Restorer|Managing Partner|Director|General Manager)'
-    r'|(?i:owned and operated|locally owned|owned|founded|started|operated|run)\s+by\s+([A-Z][a-z]{1,15}\s+[A-Z][a-z]{1,15})'
+    r'\b(?i:Owner|Founder|Co-?Founder|President|CEO|Master Plumber|Master Restorer|Managing Partner|Director|General Manager)\s*[:\-–]?\s*([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)'
+    r'|([A-Z][a-z]{1,15}\s+[A-Z][a-z]{1,15})\s*,\s*(?i:Owner|Founder|Co-?Founder|President|CEO|Master Plumber|Master Restorer|Managing Partner|Director|General Manager)'
+    r'|(?i:owned and operated|locally owned|owned|founded|started|operated|run)\s+by\s+([A-Z][a-z]{1,15}(?:\s+[A-Z][a-z]{1,15})?)'
+    r'|\b(?:Hi|Hello|Hey),?\s+I[\'’]?m\s+([A-Z][a-z]{2,14}(?:\s+[A-Z][a-z]{2,15})?)'
+    r'|\b[Mm]y\s+name\s+is\s+([A-Z][a-z]{2,14}(?:\s+[A-Z][a-z]{2,15})?)'
 )
+
+_COMMON_US_FIRST_NAMES = {
+    "aaron", "adam", "alan", "albert", "alex", "allen", "andrew", "andy", "anthony", "arthur", "austin",
+    "barry", "ben", "benjamin", "bill", "billy", "blake", "bob", "bobby", "brad", "bradley", "brandon", "brent", "brett", "brian", "bruce", "bryan", "bryce",
+    "caleb", "cameron", "carl", "carlos", "casey", "chad", "charles", "charlie", "chase", "chris", "christian", "chuck", "clark", "clay", "cliff", "clint", "cody", "cole", "colin", "connor", "corey", "cory", "craig", "curtis",
+    "dale", "dalton", "damon", "dan", "daniel", "danny", "darrell", "darren", "dave", "david", "dean", "dennis", "derek", "devin", "don", "donald", "doug", "douglas", "drew", "dustin", "dylan",
+    "earl", "ed", "eddie", "edward", "eli", "elijah", "elliot", "eric", "erik", "ernest", "ethan", "evan",
+    "frank", "fred", "freddy",
+    "gabe", "gabriel", "garrett", "gary", "gavin", "gene", "george", "gerald", "glenn", "gordon", "grant", "greg", "gregory", "guy",
+    "harold", "harrison", "harry", "heath", "henry", "howard", "hunter",
+    "ian", "isaac", "ivan",
+    "jack", "jacob", "jake", "james", "jamie", "jared", "jason", "jay", "jeff", "jeffrey", "jeremy", "jerry", "jesse", "jim", "jimmy", "joe", "joel", "joey", "john", "johnny", "jon", "jonathan", "jordan", "jorge", "jose", "joseph", "josh", "joshua", "juan", "justin",
+    "karl", "keith", "kelly", "ken", "kenneth", "kenny", "kent", "kevin", "kirk", "kurt", "kyle",
+    "lance", "larry", "lauren", "lee", "leo", "leon", "levi", "lewis", "liam", "logan", "lonnie", "lou", "louis", "lucas", "luis", "luke",
+    "marc", "marcus", "mark", "marshall", "martin", "marty", "mason", "matt", "matthew", "max", "michael", "mike", "miles", "mitch", "mitchell", "morgan",
+    "nate", "nathan", "neil", "nelson", "nick", "nicholas", "noah", "nolan", "norman",
+    "oliver", "omar", "oscar", "owen",
+    "parker", "pat", "patrick", "paul", "pete", "peter", "phil", "philip", "phillip", "preston",
+    "quentin", "quinn",
+    "randall", "randy", "ray", "raymond", "reid", "rex", "ricardo", "rich", "richard", "rick", "ricky", "riley", "rob", "robert", "roberto", "robin", "rod", "rodney", "roger", "ron", "ronald", "ronnie", "ross", "roy", "russ", "russell", "ryan",
+    "sam", "samuel", "scott", "sean", "seth", "shane", "shannon", "shaun", "shawn", "spencer", "stan", "stanley", "stephen", "steve", "steven", "stewart", "stuart",
+    "tanner", "taylor", "ted", "terry", "thomas", "tim", "timothy", "todd", "tom", "tommy", "tony", "travis", "trent", "trevor", "troy", "tyler",
+    "victor", "vincent", "vince",
+    "wade", "wallace", "walter", "warren", "wayne", "wes", "wesley", "will", "william", "willie", "wyatt", "zach", "zachary", "zack",
+    "amanda", "amy", "angela", "anna", "ashley", "barbara", "beth", "brenda", "brittany", "carol", "caroline", "catherine", "cheryl", "christina", "christine", "claire", "cynthia", "dana", "danielle", "debbie", "deborah", "diana", "diane", "donna", "elizabeth", "emily", "erica", "erin", "hannah", "heather", "helen", "holly", "jackie", "jamie", "janet", "jennifer", "jenny", "jessica", "jill", "joan", "julie", "karen", "kate", "katherine", "kathleen", "kathy", "katie", "kelly", "kim", "kimberly", "kristen", "kristin", "laura", "lauren", "leslie", "linda", "lisa", "lori", "maria", "marie", "martha", "mary", "megan", "melanie", "melissa", "michelle", "molly", "monica", "nancy", "natalie", "nicole", "pam", "pamela", "patricia", "paula", "rachel", "rebecca", "renee", "robin", "samantha", "sandra", "sara", "sarah", "sharon", "stacey", "stephanie", "susan", "tammy", "teresa", "tiffany", "tracy", "valerie", "vanessa", "wendy",
+}
+
+
+def infer_owner_from_email(email: str, company_name: str = "", plain_text: str = "") -> str:
+    """Safely extracts a real person first name from a personal business/founder email without guessing roles."""
+    em = (email or "").strip().lower()
+    if "@" not in em:
+        return ""
+    local, dom = em.split("@", 1)
+    if local in {p.rstrip("@") for p in GENERIC_ROLE_PREFIXES} or any(
+        bad in local for bad in ("noreply", "admin", "support", "contact", "office", "info", "sales", "team", "service", "dispatch", "estimates", "quote", "quotes", "billing", "careers", "jobs", "help")
+    ):
+        return ""
+    # Split john.smith / john_smith / dan / josh
+    parts = [p for p in re.split(r"[._\-0-9]+", local) if p.isalpha() and len(p) >= 3]
+    is_free = dom in FREE_EMAIL_DOMAINS
+    if parts:
+        first_cand = parts[0]
+        if first_cand in _COMMON_US_FIRST_NAMES:
+            # Guard ambiguous dictionary nouns on free webmail unless corroborated by company/site text
+            ambiguous = {"mark", "bill", "pat", "dean", "grant", "chase", "clay", "cole", "max", "roy", "art", "wade", "lane", "parker", "taylor"}
+            co_low = (company_name or "").lower()
+            txt_low = (plain_text or "").lower()
+            if (not is_free) or (first_cand in co_low) or bool(re.search(rf"\b{re.escape(first_cand)}\b", txt_low)):
+                if first_cand not in ambiguous or (first_cand in co_low) or bool(re.search(rf"\b{re.escape(first_cand)}\b", txt_low)):
+                    return first_cand.capitalize()
+    # Handle concatenated personal prefix like 'brentschey@gmail.com' when 'Brent' is in company_name
+    if len(local) >= 4:
+        for fn in _COMMON_US_FIRST_NAMES:
+            if len(fn) >= 4 and local.startswith(fn):
+                rest = local[len(fn):]
+                co_low = (company_name or "").lower()
+                if (fn in co_low) and (not rest or rest[0] in "._-" or (rest.isalpha() and len(rest) >= 3)):
+                    return fn.capitalize()
+    return ""
 
 FREE_EMAIL_DOMAINS = {
     'gmail.com', 'yahoo.com', 'outlook.com', 'hotmail.com', 'aol.com', 'icloud.com', 'live.com', 'msn.com'
@@ -41,6 +103,7 @@ BLOCKED_DOMAINS = [
     'forbes.com', 'bobvila', 'thisoldhouse', 'nerdwallet', 'iicrc.org',
     'restoreradar', 'birdeye', 'upcity', 'clutch.co', 'superpages', 'manta.com', 'kompass', 'hubbiz',
     'modernize.com', 'contractor-network', 'homeguide', 'networx', 'improvenet', 'homepro-usa',
+    'wixsite.', 'weebly.', 'godaddysites.', 'square.site', 'blogspot.', 'wordpress.com', 'sites.google.', 'webnode.', 'jimdo.',
     'panasonic.', 'samsung.', 'lg.', 'sony.', 'whirlpool.', 'honeywell.', 'bosch.', 'kohler.',
     'homedepot.', 'lowes.', 'walmart.', 'amazon.', 'costco.', 'target.', 'wayfair.',
     'zipappointments', 'calendly.', 'acuityscheduling.', 'setmore.', 'appointy.', 'oncehub.', 'chilipiper.',
@@ -72,26 +135,26 @@ def _score_lead_priority(
     active_90d: bool = False,
     review_count: int = 0,
 ) -> float:
-    """Scores leads 0-100 prioritizing 90-day active SMB operators with live pain/budget signals."""
-    score = 68.0
+    """Scores leads 0-100 strongly prioritizing custom business domains & verified owner names over free webmail."""
+    score = 70.0
     em = (email or "").lower().strip()
     dom = em.split("@", 1)[1] if "@" in em else ""
     is_freemail = dom in FREE_EMAIL_DOMAINS
     if any(em.startswith(p) for p in BUREAUCRATIC_PREFIXES):
-        score = 36.0
+        score = 34.0
     elif any(em.startswith(p) for p in HIGH_BOUNCE_ROLE_PREFIXES):
-        score = 42.0
+        score = 40.0
     elif any(em.startswith(p) for p in GENERIC_ROLE_PREFIXES):
-        score = 52.0
+        score = 56.0 if not is_freemail else 40.0
     else:
-        score += 6.0 if is_freemail else 14.0
+        score += 6.0 if is_freemail else 16.0
     if is_freemail:
-        score -= 14.0
+        score -= 22.0
 
     dm_low = (decision_maker or "").strip().lower()
     has_named_dm = bool(dm_low and dm_low not in ("owner", "team", "unknown", "", "master plumber", "hiring team"))
     if has_named_dm:
-        score += 6.0
+        score += 7.0
 
     pa_low = (pitch_angle or "").lower()
     if any(sig in pa_low for sig in (
@@ -100,27 +163,29 @@ def _score_lead_priority(
         "no self-booking", "active ad", "bottleneck hiring", "intake",
         "active on linkedin", "active on x",
     )):
-        score += 8.0
+        score += 7.0
     elif pitch_angle:
-        score += 4.0
+        score += 3.0
 
     if source in ("buying_signal", "hiring_intent", "apollo_api", "linkedin_90d", "x_recent", "github_90d", "hn_recent", "news_90d"):
-        score += 9.0
+        score += 8.0
     elif source in ("google_maps", "bbb_verified"):
         score += 5.0
     if phone:
         score += 3.0
     if active_90d:
-        score += 4.0
-    if has_social:
         score += 3.0
+    if has_social:
+        score += 2.0
     rev_cnt = int(review_count or 0)
-    if 1 <= rev_cnt < 100:
+    if 5 <= rev_cnt < 100:
         score += 5.0
     elif rev_cnt >= 300:
-        score -= 10.0
+        score -= 12.0
     if recency_delta:
         score += float(recency_delta)
+    if is_freemail and not has_named_dm:
+        score = min(score, 66.0)
     return max(30.0, min(100.0, score))
 
 # 240+ High-Priority US Metros & Suburban Hubs ranked by water loss risk, storm frequency & population
@@ -231,7 +296,7 @@ FRANCHISE_SKIP_TERMS = (
     "servpro", "puroclean", "paul davis", "servicemaster", "roto-rooter",
     "911 restoration", "belfor", "1-800-water", "1-800boardup", "1800boardup", "boardup",
     "rainbow international", "drymedic", "steamatic", "alacrity", "restoration 1",
-    "better business bureau", "website program",
+    "all dry", "alldry", "better business bureau", "website program", "bio-one", "bio one",
 )
 
 
@@ -643,6 +708,8 @@ def is_blocked_candidate_url(href: str, allow_global_orgs: bool = False) -> bool
         return True
     if url_path.count("/") > 4:
         return True
+    if any(pub in f"{href_low}" for pub in ("public_works", "wastewater", "sanitary_sewer", "municipality", "cityof")):
+        return True
     if "?" in href_low and any(tok in href_low for tok in ("city=", "state=", "zip=", "find=")):
         return True
     dom = href_low.replace("https://", "").replace("http://", "").split("/")[0].removeprefix("www.")
@@ -716,6 +783,7 @@ def is_clean_lead_email(
         'confirmation@', 'appointments@', 'scheduling@', 'alerts@', 'notifications@',
         'newsletter@', 'orders@', 'warranty@', 'do-not-reply@',
         'adminstration@', 'suport@', 'contac@', 'managment@', 'recption@', 'servcie@',
+        'webmaster', 'webdesign', 'vawagency', 'agency@', 'seo@', 'developer@', 'webdev@',
     ]
     if not allow_career_roles:
         junk_prefixes.extend(['careers@', 'jobs@', 'hr@'])
@@ -728,6 +796,8 @@ def is_clean_lead_email(
         return False
     if email_domain in FREE_EMAIL_DOMAINS:
         if local_part in ('info', 'contact', 'support', 'admin', 'sales', 'office', 'test', 'mail', 'hello', 'user', 'name', 'email', 'inquiry', 'impallari'):
+            return False
+        if any(ag_tok in local_part for ag_tok in ('agency', 'webdesign', 'webdev', 'seoagency', 'marketingpro')):
             return False
         if len(local_part) >= 28:
             return False
@@ -814,42 +884,166 @@ def _is_relevant_trade_site(site_text: str, domain: str = "", title: str = "") -
         "marketing agency", "lead generation agency", "concrete contractor",
         "roofing", "roofer", "siding and gutters", "solar panel", "lawn care", "tree service", "pest control",
         "panasonic", "television", "camera lens", "digital news",
+        "carpet cleaning", "carpet & upholstery", "upholstery cleaning", "rug cleaning", "clean rug", "floor medics",
+        "surplus cleaning", "janitorial", "commercial cleaning", "office cleaning", "house cleaning", "maid service",
+        "furniture restoration", "antique restoration", "wood refinishing", "cabinet refinishing",
+        "water softener", "water filtration", "reverse osmosis", "water purifier", "in-home water test",
+        "backflow testing", "backflow prevention", "pool cleaning", "pool service", "portable toilet", "grease trap",
+        "waste water treatment", "wastewater treatment", "sanitary sewer treatment", "public works",
+        "emergency tarps", "crime scene cleanup", "hoarding cleanup", "environmental",
     )
+    td_low = f"{title} {domain}".lower()
+    if any(bad_td in td_low for bad_td in ("carpet", "rug", "furniture", "surplus", "softener", "filtration", "backflow", "cleanwater", "dpure", "janitorial", "tarps", "floormedics", "bioone", "davenport", "wastewater")) and "water damage" not in blob:
+        return False
     if any(nt in blob for nt in non_trade):
-        core_hits = sum(1 for kw in ("water damage", "water mitigation", "mold remediation", "flood cleanup", "water extraction", "sewage cleanup") if kw in blob)
-        if core_hits < 2 or "roof" in (title or domain).lower():
+        core_hits = sum(1 for kw in ("water damage", "water mitigation", "mold remediation", "flood cleanup", "water extraction", "sewage cleanup", "burst pipe") if kw in blob)
+        if core_hits < 2 or any(bad_td in td_low for bad_td in ("roof", "carpet", "rug", "furniture", "softener", "filtration", "surplus", "backflow", "academy", "tarps", "floormedics", "davenport")):
             return False
     return any(kw in blob for kw in WATER_TRADE_KEYWORDS)
 
 
+_SLUG_SPLIT_WORDS = sorted(
+    (
+        "restoration", "remediation", "mitigation", "waterproofing", "remarkable", "charlestons",
+        "plumbing", "heating", "cooling", "conditioning", "cleaners", "cleaning", "cleanup",
+        "emergency", "basement", "crawlspace", "drainage", "absolute", "prestige", "Assure".lower(),
+        "express", "specialties", "specialty", "busters", "plumber", "plumbers", "restore",
+        "restores", "septics", "septic", "sewer", "drains", "drain", "rooter", "boilers", "boiler",
+        "service", "services", "damage", "water", "flood", "mold", "fire", "rapid", "first",
+        "direct", "elite", "premier", "priority", "quality", "company", "group", "team", "pros",
+        "relief", "brents", "walter", "calderon", "highrock", "serve", "north", "south", "east",
+        "west", "usa", "hvac", "phc", "llc", "inc", "and", "the", "for", "of", "call", "pro",
+        "a1", "247", "365", "va", "fl", "tx", "ct", "nc", "sc", "pa", "nj", "ga", "oh", "ny",
+        "az", "co", "md", "ca", "ok", "ar", "la", "wy",
+    ),
+    key=len,
+    reverse=True,
+)
+
+
+def _segment_concatenated_slug(text: str) -> str:
+    """Segments unspaced lowercase trade names/domains cleanly into human Title Case + acronyms."""
+    raw = (text or "").strip()
+    if not raw or " " in raw or len(raw) < 9:
+        return raw
+    # Preserve mixed camelCase like NMDwellSmith (at least 2 uppercase letters AND lowercase)
+    upper_cnt = sum(1 for c in raw if c.isupper())
+    lower_cnt = sum(1 for c in raw if c.islower())
+    if upper_cnt >= 2 and lower_cnt >= 2:
+        spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", raw)
+        return spaced
+
+    s = re.sub(r"[^a-z0-9]", "", raw.lower())
+    if not s:
+        return raw
+    tokens: List[str] = []
+    pos = 0
+    unknown_buf = ""
+    n = len(s)
+    while pos < n:
+        matched = ""
+        for w in _SLUG_SPLIT_WORDS:
+            if s.startswith(w, pos):
+                # Avoid splitting a 2-letter state inside a longer name unless at start/end
+                if len(w) <= 2 and pos != 0 and pos + len(w) != n:
+                    continue
+                # Avoid eating trailing 's' off 'Brents' if preceded by consonant
+                matched = w
+                break
+        if matched:
+            if unknown_buf:
+                tokens.append(unknown_buf)
+                unknown_buf = ""
+            tokens.append(matched)
+            pos += len(matched)
+        else:
+            unknown_buf += s[pos]
+            pos += 1
+    if unknown_buf:
+        tokens.append(unknown_buf)
+
+    # Trim trailing corporate tokens ('llc', 'inc')
+    while len(tokens) > 1 and tokens[-1] in ("llc", "inc"):
+        tokens.pop()
+    if len(tokens) <= 1:
+        return raw.title()
+
+    acronyms = {"usa", "hvac", "phc", "va", "fl", "tx", "ct", "nc", "sc", "pa", "nj", "ga", "oh", "ny", "az", "co", "md", "ca", "ok", "ar", "la", "wy", "a1"}
+    out_t = []
+    for t in tokens:
+        if t == "and" and out_t:
+            out_t.append("&")
+        elif t == "247":
+            out_t.append("24/7")
+        elif t in acronyms:
+            out_t.append(t.upper())
+        else:
+            out_t.append(t.capitalize())
+    return " ".join(out_t)
+
+
+def _normalize_trade_company_name(name: str) -> str:
+    """Decodes HTML entities, strips corporate suffixes/trailing punctuation, fixes ALL CAPS & concatenated slugs."""
+    import html as _html
+    clean = _html.unescape(name or "").strip(" \t\r\n|-,/")
+    clean = re.sub(r"^[›»•|\-–—\s]+", "", clean)
+    clean = re.sub(r"\s*/\s*(?:ESP|Main|ENG|EN)\b", "", clean, flags=re.IGNORECASE).strip()
+    clean = re.sub(r"\s*\((?:Main|24/7)\)\s*$", "", clean, flags=re.IGNORECASE).strip()
+    clean = re.sub(r",?\s*\b(?:LLC|L\.L\.C\.|Inc\.?|Corp\.?|Co\.?|Ltd\.?)\s*\.?$", "", clean, flags=re.IGNORECASE).strip(" ,.-/")
+    if not clean:
+        return ""
+    if " " not in clean and len(clean) >= 11:
+        seg = _segment_concatenated_slug(clean)
+        if seg:
+            clean = seg
+    # Fix ALL CAPS strings like 'B AND P GILLETTE' -> 'B & P Gillette' while keeping short acronyms ('AAA', 'USA', 'TMG', 'NKE')
+    letters = [c for c in clean if c.isalpha()]
+    if len(letters) >= 6 and all(c.isupper() for c in letters):
+        acronyms = {"AAA", "USA", "HVAC", "PHC", "TMG", "NKE", "ACT", "NW", "SI", "SW", "TX", "FL", "GA", "NC", "VA", "CT", "PA"}
+        words = []
+        for idx_w, w in enumerate(clean.split()):
+            wu = w.upper().strip(".,")
+            if wu == "AND" and idx_w > 0:
+                words.append("&")
+            elif wu in acronyms or (len(wu) <= 3 and "." in w):
+                words.append(w.upper())
+            else:
+                words.append(w.capitalize())
+        clean = " ".join(words)
+    clean = re.sub(r"\s{2,}", " ", clean).strip(" ,.-/")
+    return clean
+
+
 def _strip_domain_brand(text: str) -> str:
     """Normalizes bare URL/domain strings (e.g. www.NMDwellSmith.com) into spaced Title Case brand names."""
-    val = (text or "").strip(" |-/.,")
-    if not val:
+    raw_val = (text or "").strip(" |-/.,")
+    if not raw_val:
         return ""
-    if " " not in val and re.match(r"^(?:https?://|www\.)|[a-z0-9-]+\.(?:com|net|org|io|co|biz|us|info)(?:/.*)?$", val, re.IGNORECASE):
-        stem = re.sub(r"^(?:https?://)?(?:www\.)?", "", val, flags=re.IGNORECASE)
+    if " " not in raw_val and re.match(r"^(?:https?://|www\.)|[a-z0-9-]+\.(?:com|net|org|io|co|biz|us|info)(?:/.*)?$", raw_val, re.IGNORECASE):
+        stem = re.sub(r"^(?:https?://)?(?:www\.)?", "", raw_val, flags=re.IGNORECASE)
         stem = re.sub(r"\.(?:com|net|org|io|co|biz|us|info)(?:/.*)?$", "", stem, flags=re.IGNORECASE)
         stem = stem.replace("-", " ").replace("_", " ").strip()
         if stem:
-            if stem.islower():
-                return stem.title()
+            if " " not in stem and (stem.islower() or (len(stem) >= 13 and sum(1 for c in stem if c.isupper()) <= 2)):
+                return _segment_concatenated_slug(stem)
             spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", stem)
             words = spaced.split()
             out_words = []
             for w in words:
                 out_words.append(w if (w.isupper() and len(w) <= 4) else (w[0].upper() + w[1:] if len(w) > 1 else w.upper()))
             return " ".join(out_words)
-    return val
+    return _normalize_trade_company_name(raw_val)
 
 
 def _clean_brand(raw_title: str, dom_slug: str) -> str:
     """Extracts a clean local brand name from page title or domain slug without doorway/directory headings."""
-    parts = [p.strip() for p in re.split(r'\s*(?:\||—|–|-|:|›|»|•)\s*', raw_title or "") if p.strip()]
+    import html as _html
+    raw_clean = _html.unescape(raw_title or "")
+    parts = [p.strip() for p in re.split(r'\s*(?:\||—|–|-|:|›|»|•)\s*', raw_clean) if p.strip()]
     chosen = ""
     for p in parts:
         cleaned_p = _strip_domain_brand(p)
-        if 3 <= len(cleaned_p) <= 45 and not _is_generic_brand(cleaned_p):
+        if 4 <= len(cleaned_p) <= 45 and not _is_generic_brand(cleaned_p):
             chosen = cleaned_p
             break
     if not chosen and parts:
@@ -857,16 +1051,16 @@ def _clean_brand(raw_title: str, dom_slug: str) -> str:
     chosen = _strip_domain_brand(chosen)
     if len(chosen) > 40:
         chosen = chosen[:38].rsplit(' ', 1)[0]
-    trailing_stop = {"in", "and", "for", "of", "the", "to", "with", "at", "by", "&", "-"}
+    trailing_stop = {"in", "and", "for", "of", "the", "to", "with", "at", "by", "&", "-", "llc", "inc", "pro"}
     words = chosen.split()
     while len(words) > 1 and words[-1].lower().strip(",.") in trailing_stop:
         words.pop()
     result = _strip_domain_brand(" ".join(words).strip(" ,.-"))
-    if _is_generic_brand(result) and dom_slug and len(dom_slug) >= 4:
+    if (_is_generic_brand(result) or (len(result) < 6 and dom_slug and len(dom_slug) > len(result) + 2)) and dom_slug and len(dom_slug) >= 4:
         if "-" in dom_slug:
-            result = dom_slug.replace("-", " ").title()
+            result = _normalize_trade_company_name(dom_slug.replace("-", " ").title())
         else:
-            result = dom_slug.title()
+            result = _segment_concatenated_slug(dom_slug)
     return "" if _is_generic_brand(result) else result
 
 
@@ -891,16 +1085,22 @@ def _extract_json_ld_details(html: str) -> Dict[str, str]:
                 nm = str(obj.get("name") or obj.get("legalName") or "").strip()
                 if nm and 3 <= len(nm) <= 42 and not _is_generic_brand(nm) and not out["company_name"]:
                     out["company_name"] = nm
-                for key in ("founder", "employee", "author"):
+                for key in ("founder", "employee"):
                     fobj = obj.get(key)
                     if isinstance(fobj, list) and fobj:
                         fobj = fobj[0]
+                    furl = str(fobj.get("@id") or fobj.get("url") or "").lower() if isinstance(fobj, dict) else ""
+                    if "/author/" in furl:
+                        continue
                     fnm = str(fobj.get("name") if isinstance(fobj, dict) else fobj or "").strip()
-                    if fnm and _safe_first_name(fnm) and not out["founder"]:
+                    if fnm and not fnm.islower() and _safe_first_name(fnm) and not out["founder"]:
                         out["founder"] = fnm
             elif "person" in otype and not out["founder"]:
+                purl = str(obj.get("@id") or obj.get("url") or "").lower()
+                if "/author/" in purl or obj.get("worksFor") and "/author/" in str(obj.get("image") or "").lower():
+                    continue
                 fnm = str(obj.get("name") or "").strip()
-                if fnm and _safe_first_name(fnm):
+                if fnm and not fnm.islower() and " " in fnm and _safe_first_name(fnm):
                     out["founder"] = fnm
     return out
 
@@ -1194,7 +1394,7 @@ async def fetch_site_details(
         dm = ""
         m = OWNER_TITLE_REGEX.search(plain_text)
         if m:
-            cand_dm = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+            cand_dm = next((g for g in m.groups() if g), "").strip()
             from core.clean_copywriter import _safe_first_name
             if _safe_first_name(cand_dm):
                 dm = cand_dm
@@ -1202,8 +1402,12 @@ async def fetch_site_details(
         jld = _extract_json_ld_details(html_src)
         if not dm and jld.get("founder"):
             dm = jld["founder"]
+        if not dm and chosen:
+            em_dm = infer_owner_from_email(chosen, company_name=jld.get("company_name") or details.get("company_name") or "", plain_text=plain_text)
+            if em_dm:
+                dm = em_dm
         if jld.get("company_name") and not details.get("company_name"):
-            details["company_name"] = jld["company_name"]
+            details["company_name"] = _normalize_trade_company_name(jld["company_name"])
 
         return chosen, phone, dm
 
@@ -1320,12 +1524,28 @@ async def fetch_site_details(
             is_restoration=require_water_icp,
         )
 
-    # Conserve LLM RPD strictly for ambiguous sites missing a named contact, personal email, or factual signal
+    if not details.get("decision_maker") and details.get("email"):
+        em_dm_final = infer_owner_from_email(
+            details["email"],
+            company_name=details.get("company_name") or "",
+            plain_text=joined_all,
+        )
+        if em_dm_final:
+            details["decision_maker"] = em_dm_final
+
+    # Conserve scarce free-tier LLM RPD strictly for genuinely ambiguous sites (missing email OR missing trade/signal proof)
     is_generic_email = (not details['email']) or details['email'].startswith(GENERIC_ROLE_PREFIXES)
+    strong_trade_confirmed = require_water_icp and any(
+        kw in joined_all.lower()
+        for kw in ("water damage", "water mitigation", "mold remediation", "flood cleanup", "water extraction", "burst pipe", "sewage cleanup", "24/7 emergency")
+    )
     need_llm_intel = (
         bool(all_clean_candidates)
         and len(joined_all) >= 180
-        and (is_generic_email or not details['decision_maker'] or not details['pitch_angle'])
+        and (
+            (is_generic_email and not strong_trade_confirmed)
+            or (not details['pitch_angle'] and not strong_trade_confirmed)
+        )
     )
     if need_llm_intel and collected_text_chunks:
         try:
@@ -1512,6 +1732,18 @@ def qualify_buyer_lead(
     is_unnamed_free = (email_domain in FREE_EMAIL_DOMAINS) and (dm_clean in ("", "owner", "team", "unknown"))
 
     if not allow_career_roles:
+        if email_domain in FREE_EMAIL_DOMAINS:
+            # Never auto-pass weak freemail purely because gmail/yahoo has SPF+DMARC:
+            # require real site provenance (email_on_site when site_info is provided) + operator proof
+            if s_info and s_info.get("email") and (s_info.get("email_on_site") is False):
+                return False, "freemail_not_found_on_site"
+            if is_unnamed_free and v_stat != "verified":
+                has_strong_operator_proof = (
+                    (bool(s_info.get("phone")) or bool(sig_meta.get("claims_247")))
+                    and (5 <= rev_cnt < 300 or bool(sig_meta.get("claims_247")))
+                )
+                if not has_strong_operator_proof:
+                    return False, "low_signal_unnamed_freemail"
         if is_role_addr and rev_cnt >= 150 and v_stat != "verified":
             return False, "role_email_large_org"
         if (is_role_addr or is_unnamed_free) and v_stat != "verified":
@@ -1867,10 +2099,15 @@ class LeadReplenisher:
                 if email_dom not in FREE_EMAIL_DOMAINS and email_dom in existing_domains:
                     continue
 
-                cname = _strip_domain_brand((s_info.get("company_name") or cand.get("company_name") or "").strip())[:45]
+                cname = _strip_domain_brand((cand.get("company_name") or s_info.get("company_name") or "").strip())[:45]
+                if " " not in cname or _is_generic_brand(cname):
+                    alt_c = _strip_domain_brand((s_info.get("company_name") or cand.get("company_name") or "").strip())[:45]
+                    if alt_c and not _is_generic_brand(alt_c) and (" " in alt_c or len(alt_c) > len(cname)):
+                        cname = alt_c
                 if _is_generic_brand(cname):
                     slug = (dom.split(".")[0] if dom else "").replace("-", " ").title()
-                    cname = slug if slug and not _is_generic_brand(slug) else ""
+                    cname = _normalize_trade_company_name(slug)
+                dm_name = s_info.get("decision_maker") or ("Founder / Hiring Lead" if is_job_search else (infer_owner_from_email(direct_email, cname, s_info.get("site_text") or "") or "Owner"))
                 if len(cname) < 3 or _is_generic_brand(cname) or (not is_job_search and any(fr in cname.lower() for fr in FRANCHISE_SKIP_TERMS)):
                     continue
                 pre_extra.append((cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname, email_was_on_site))
@@ -2119,16 +2356,14 @@ class LeadReplenisher:
                     search_entries.append((c_val, s_val, fl_val, q_list[0]))
                 if is_water_damage:
                     maps_qset = (
-                        f"emergency water damage restoration {c_val} {s_val}".strip(),
-                        f"flood cleanup mold remediation {c_val} {s_val}".strip(),
-                        f"emergency plumber leak repair {c_val} {s_val}".strip(),
-                        f"sewage cleanup water extraction {c_val} {s_val}".strip(),
-                        f"basement waterproofing crawl space {c_val} {s_val}".strip(),
-                        f"structural drying dry out service {c_val} {s_val}".strip(),
-                        f"fire and water restoration contractor {c_val} {s_val}".strip(),
-                        f"burst pipe sump pump plumbing {c_val} {s_val}".strip(),
-                        f"french drain basement waterproofing {c_val} {s_val}".strip(),
-                        f"mold inspection remediation specialist {c_val} {s_val}".strip(),
+                        f"24/7 water damage restoration {c_val} {s_val}".strip(),
+                        f"emergency flood cleanup water extraction {c_val} {s_val}".strip(),
+                        f"24 hour emergency plumber burst pipe {c_val} {s_val}".strip(),
+                        f"mold remediation water damage contractor {c_val} {s_val}".strip(),
+                        f"sewage backup emergency restoration {c_val} {s_val}".strip(),
+                        f"fire and water damage restoration {c_val} {s_val}".strip(),
+                        f"structural drying flood restoration {c_val} {s_val}".strip(),
+                        f"emergency leak repair plumbing {c_val} {s_val}".strip(),
                     )
                     maps_q = maps_qset[p_val % len(maps_qset)]
                 else:
@@ -2398,9 +2633,12 @@ class LeadReplenisher:
                 email_domain = email.split('@')[1].strip().lower()
                 if email_domain not in FREE_EMAIL_DOMAINS and email_domain in existing_domains:
                     continue
-                llm_co = (site_info.get('company_name') or "").strip()
-                if llm_co and 3 <= len(llm_co) <= 38 and not _is_generic_brand(llm_co):
-                    clean_name = llm_co
+                llm_co = _normalize_trade_company_name(site_info.get('company_name') or "")
+                clean_name = _normalize_trade_company_name(clean_name)
+                if llm_co and 5 <= len(llm_co) <= 38 and not _is_generic_brand(llm_co):
+                    # Only replace a clean multi-word Maps brand with an equal/better multi-word brand
+                    if " " not in clean_name or (" " in llm_co and len(llm_co) >= len(clean_name) - 3):
+                        clean_name = llm_co
                 if _is_generic_brand(clean_name) or (is_water_damage and any(fr in clean_name.lower() for fr in FRANCHISE_SKIP_TERMS)):
                     continue
                 pre_serp.append((href, domain, clean_name, city, state, full_loc, site_info, email, email_domain))
@@ -2424,7 +2662,7 @@ class LeadReplenisher:
                     continue
                 meta = candidate_meta.get(domain, {})
                 phone = site_info.get('phone') or meta.get('phone') or ""
-                dm = site_info.get('decision_maker') or ("Hiring Team" if is_job_search else "Owner")
+                dm = site_info.get('decision_maker') or ("Hiring Team" if is_job_search else (infer_owner_from_email(email, clean_name, site_info.get("site_text") or "") or "Owner"))
                 pitch_angle = site_info.get('pitch_angle') or ""
                 rev_count = int(meta.get("review_count") or 0)
                 q_ok, _q_reason = qualify_buyer_lead(
@@ -2442,17 +2680,20 @@ class LeadReplenisher:
                 if not q_ok:
                     continue
                 if (not pitch_angle) and site_info.get("site_text"):
-                    yes_ok, _ = await evaluate_buyer_yes_no(
-                        clean_name,
-                        domain or email_domain,
-                        camp_icp,
-                        camp_offer,
-                        site_text=site_info.get("site_text") or "",
-                        site_signal=pitch_angle,
-                        allow_career_roles=allow_career,
-                    )
-                    if not yes_ok:
-                        continue
+                    site_low_v = (site_info.get("site_text") or "").lower()
+                    clear_trade_v = is_water_damage and any(kw in site_low_v for kw in ("water damage", "water mitigation", "mold remediation", "flood cleanup", "water extraction", "burst pipe", "sewage cleanup"))
+                    if not clear_trade_v:
+                        yes_ok, _ = await evaluate_buyer_yes_no(
+                            clean_name,
+                            domain or email_domain,
+                            camp_icp,
+                            camp_offer,
+                            site_text=site_info.get("site_text") or "",
+                            site_signal=pitch_angle,
+                            allow_career_roles=allow_career,
+                        )
+                        if not yes_ok:
+                            continue
 
                 social_sp = {k: v for k, v in (site_info.get("social_profiles") or {}).items() if v}
                 base_score = _score_lead_priority(

@@ -20,6 +20,7 @@ EXCLUDED_HOSTS = {
     "hubspot.com", "salesforce.com", "servicetitan.com", "housecallpro.com", "jobber.com",
     "sec.gov", "wikipedia.org", "bloomberg.com", "reuters.com", "forbes.com",
     "crunchbase.com", "g2.com", "capterra.com",
+    "wixsite.com", "weebly.com", "godaddysites.com", "square.site", "blogspot.com", "wordpress.com", "sites.google.com",
 }
 
 
@@ -91,6 +92,11 @@ async def hunt_buying_signal_leads(
             parsed = urlparse(href)
             host = (parsed.netloc or "").lower().removeprefix("www.")
             if not host or any(ex in host for ex in EXCLUDED_HOSTS) or host.endswith((".gov.in", ".nic.in", ".co.in", ".in")):
+                continue
+            if is_restoration and any(
+                off in f"{title} {host} {snippet}".lower()
+                for off in ("carpet clean", "surplus clean", "furniture restoration", "water softener", "water filtration", "reverse osmosis", "backflow test", "janitorial", "maid service")
+            ) and "water damage" not in f"{title} {snippet}".lower():
                 continue
             if host in seen_hosts:
                 continue
