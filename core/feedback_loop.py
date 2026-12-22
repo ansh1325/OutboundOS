@@ -374,6 +374,7 @@ Return a valid JSON object with EXACT keys:
         "two-line explanation", "any phrasing that pushes a meeting, calendar link, video",
         "specific, observation-based question", "specific, situational question",
         "software builder", "small software", "developer", "early test spots", "small tool",
+        "$497", "$99/month", "$99/mo", "instant chat", "sms widget", "chat/sms widget", "chat or sms widget",
     )
 
     @classmethod

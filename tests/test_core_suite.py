@@ -2583,7 +2583,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertTrue(sig_hs["claims_247"])
         self.assertFalse(sig_hs["has_chat_or_sms_widget"])
         hs_angle = _extract_factual_site_signal(hs_text, raw_html=hs_html, is_restoration=True)
-        self.assertIn("without instant chat/SMS widget", hs_angle)
+        self.assertIn("24/7 emergency dispatch line", hs_angle)
 
         sc_small = _score_lead_priority("tyler@austinwater.com", "Tyler Reed", hs_angle, source="google_maps", phone="512-555-0101", review_count=38)
         sc_huge = _score_lead_priority("tyler@austinwater.com", "Tyler Reed", hs_angle, source="google_maps", phone="512-555-0101", review_count=460)
@@ -3575,6 +3575,19 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             self.assertTrue(any("50 Free Trials" in m and "money/payment/purchase" in m for m in sent_dot))
             goals = get_recent_agent_goals(limit=5)
             self.assertTrue(any(g["goal_type"] == "conversion_goal" and "50 free trials" in g["goal_text"].lower() for g in goals))
+
+            # Hygiene & anti-poison guards: customercare@, zplumberz, getphound, $497 memory, chat widget wording
+            from core.clean_copywriter import _safe_first_name
+            from core.feedback_loop import second_brain
+            from core.lead_replenisher import _extract_factual_site_signal, is_blocked_candidate_url, is_clean_lead_email
+            self.assertFalse(is_clean_lead_email("customercare@legacyresto.com"))
+            self.assertFalse(is_clean_lead_email("newhaven@zplumberz.com"))
+            self.assertTrue(is_blocked_candidate_url("https://www.zplumberz.com/newhaven/"))
+            self.assertEqual(_safe_first_name("getphound"), "")
+            self.assertFalse(second_brain._is_clean_memory("Mention $497 setup and $99/month pricing"))
+            sig_clean = _extract_factual_site_signal("We offer 24/7 emergency water restoration across Dallas.", is_restoration=True)
+            self.assertNotIn("instant chat", sig_clean.lower())
+            self.assertNotIn("widget", sig_clean.lower())
         finally:
             settings.CALCOM_LINK = orig_cal
 

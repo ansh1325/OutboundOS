@@ -116,7 +116,7 @@ BAD_NAME_TOKENS = {
     "driven", "rapid", "peak", "pure", "direct", "elite", "premier", "priority", "first",
     "apex", "summit", "allied", "american", "national", "united", "reliable", "trusted",
     "metro", "city", "county", "state", "pacific", "atlantic", "liberty", "eagle", "shield",
-    "scottgray", "jesussaves", "aquavantage", "aircare", "caprock", "dryzone", "protrust",
+    "scottgray", "jesussaves", "aquavantage", "aircare", "caprock", "dryzone", "protrust", "getphound",
     "achievements", "awards", "certification", "certifications", "construction", "contractors",
     "contracting", "solutions", "properties", "company", "builders", "mitigation", "flood",
     "experts", "specialists", "group", "industries", "enterprises", "management", "engineering",
@@ -772,7 +772,7 @@ async def generate_dynamic_touch1(
             "(NEVER write 'Saw {Company} handles {service} in {City}', NEVER claim you already wired their actual phone line, and NEVER say 'photo & address text path' or '1-tap intake option'). "
             "Focus on why homeowners move on after voicemail and offer a quick working sample/preview or short question."
         )
-        identity_rule = f'2. NEVER write "Saw {prompt_company} handles", "Noticed {prompt_company} offers", repeat "curious" twice, misspell the city ({city_clean or ""}), or say "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", "text path", "1-tap", or "within 60 seconds".'
+        identity_rule = f'2. NEVER write "Saw {prompt_company} handles", "Noticed {prompt_company} offers", repeat "curious" twice, misspell the city ({city_clean or ""}), or say "instant chat widget", "SMS widget", "zero crew apps", "without disrupting your current workflow", "60-second look", "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", "text path", "1-tap", or "within 60 seconds".'
     elif is_job:
         clarity_rule = f"1. AUTHENTIC CANDIDATE VOICE: Write first-person as {sender_name} reaching out directly to {prompt_company}. Tie naturally to their product/work, summarize {safe_offer} concisely with zero salesy fluff, and ask ONE simple low-friction question (e.g. open to seeing my work or a brief chat)."
         identity_rule = f'2. NEVER write agency sales talk ("money-back guarantee", "missed-call SMS", "homeowner", "damage photo", "dispatch"), NEVER misspell {city_clean or "their city"}, and keep it humble, sharp, and genuine.'
@@ -844,6 +844,7 @@ HIGH-REPLY RULES (CRITICAL):
             "plain-text walkthrough", "plain text walkthrough", "plain-text walk-through",
             "plain-text example", "plain text example", "plain-text demo",
             "handle 24/7 missed-call", "handle missed-call recovery", "cover missed-call recovery",
+            "instant chat widget", "chat or sms widget", "sms widget",
         )
         mode_bad = False
         if is_water:
@@ -887,19 +888,19 @@ HIGH-REPLY RULES (CRITICAL):
         fallbacks = [
             (
                 f"{co_short} after hours",
-                f"{greeting}\n\n{sig_hook}{{When all your trucks are out on active jobs|When an urgent call hits voicemail after hours}}{city_phrase}, {{most homeowners rarely wait for callbacks and call the next local listing|almost every urgent caller immediately tries the next company listed on Google}}.\n\nI {{built a quick|put together a}} working phone preview specifically for {co_label} that {{automatically texts unanswered callers back|triggers an instant text from your existing line}} so their street address and damage photos land straight on your on-call phone with zero crew apps.\n\n{{Want me to send the live preview link to test on your own phone|Open to trying the quick preview link directly on your own phone}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}{{When all your trucks are out on active jobs|When an urgent call hits voicemail after hours}}{city_phrase}, {{most homeowners rarely wait for callbacks and call the next local listing|almost every urgent caller immediately tries the next company listed on Google}}.\n\nI {{built a quick|put together a}} working phone preview specifically for {co_label} that texts unanswered callers right back on your current line so their street address and water damage photos land straight on your on-call cell with nothing extra for field techs.\n\n{{Want me to send the live preview link to test on your own phone|Open to trying the quick sample link directly on your own phone}}?\n\n- {sender_name}"
             ),
             (
                 f"quick q - {city_short}",
-                f"{greeting}\n\n{sig_hook}{{Quick question|Curious how you handle this}} - when a homeowner calls {co_label} after hours while your {{techs are already on a job|crew is out in the field}}, how do you {{lock in|capture}} their street address and leak photos before morning?\n\nWe run a lightweight missed-call text backup behind your existing business number (zero crew apps or number changes) that collects both automatically for dispatch.\n\n{{Already answered 24/7 live, or worth seeing how it runs|Open to a quick 1-minute look at how it works}}?\n\nThanks,\n{sender_name}"
+                f"{greeting}\n\n{sig_hook}{{Quick question|Curious how you handle this}} - when a homeowner calls {co_label} after hours while your {{techs are already on a job|crew is out in the field}}, how do you {{lock in|capture}} their street address and leak photos before morning?\n\nWe run a lightweight missed-call text helper behind your existing company number (nothing new for field techs to install) that collects both automatically for dispatch.\n\n{{Already answered 24/7 live, or worth seeing how it runs|Open to a brief 1-minute clip showing how it works}}?\n\nThanks,\n{sender_name}"
             ),
             (
                 f"{city_short} dispatch",
-                f"{greeting}\n\n{sig_hook}If a missed call on {co_label}'s current line could automatically text the caller right back, collect their address plus 1-2 photos of the damage, and send it straight to your cell - without switching numbers or forcing techs onto new software - would that be {{useful for busy nights|worth a quick look}}?\n\nEverything plugs cleanly behind normal call forwarding{city_phrase} inside a single day.\n\n{{Worth sending over a quick 60-second example|Fair to send a short sample link to test}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}If a missed call on {co_label}'s current line could automatically text the caller right back, collect their address plus 1-2 photos of the damage, and send it straight to your cell - without changing your number or adding software for your crew - would that be {{useful on busy nights|helpful after hours}}?\n\nEverything hooks cleanly behind normal call forwarding{city_phrase} inside a single day.\n\n{{Worth sending over a quick 1-minute example|Fair to send a short sample link to test}}?\n\n- {sender_name}"
             ),
             (
                 f"question for {co_short}",
-                f"{greeting}\n\n{sig_hook}Even when callers leave a voicemail{city_phrase}, crews often head out blind without knowing the street address or whether it is a minor drip or an active flood.\n\nAdding an automated text behind your current phone number lets missed callers send both upfront straight to dispatch instead of hanging up.\n\n{{Want to see a working sample on your own phone, or already covered 24/7 live|Open to testing a quick sample on your phone, or all set on live call coverage}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}Even when callers leave a voicemail{city_phrase}, crews often head out blind without knowing the street address or whether it is a minor drip or an active flood.\n\nAdding a simple text reply behind your existing company phone lets unanswered callers send both details upfront to dispatch instead of hanging up.\n\n{{Want to see a working sample on your own phone, or already covered 24/7 live|Open to testing a quick sample on your phone, or all set on live call coverage}}?\n\n- {sender_name}"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

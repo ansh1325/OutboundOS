@@ -114,14 +114,14 @@ BLOCKED_DOMAINS = [
 
 GENERIC_ROLE_PREFIXES = (
     'info@', 'contact@', 'office@', 'support@', 'admin@', 'service@', 'sales@', 'hello@',
-    'custservice@', 'customerservice@', 'quotes@', 'reception@', 'dispatch@', 'estimates@', 'inquiries@',
+    'custservice@', 'customerservice@', 'customercare@', 'quotes@', 'reception@', 'dispatch@', 'estimates@', 'inquiries@',
     'inquiry@', 'team@', 'mail@', 'booking@', 'workorders@', 'frontdesk@', 'billing@',
 )
 HIGH_BOUNCE_ROLE_PREFIXES = (
     'contact@', 'inquiries@', 'inquiry@', 'admin@', 'support@', 'reception@',
     'booking@', 'workorders@', 'frontdesk@',
 )
-BUREAUCRATIC_PREFIXES = ('custservice@', 'customerservice@', 'quotes@', 'reception@', 'inquiry@', 'support@')
+BUREAUCRATIC_PREFIXES = ('custservice@', 'customerservice@', 'customercare@', 'quotes@', 'reception@', 'inquiry@', 'support@')
 
 
 def _score_lead_priority(
@@ -359,7 +359,7 @@ FRANCHISE_SKIP_TERMS = (
     "servpro", "puroclean", "paul davis", "servicemaster", "roto-rooter",
     "911 restoration", "belfor", "1-800-water", "1-800boardup", "1800boardup", "boardup",
     "rainbow international", "drymedic", "steamatic", "alacrity", "restoration 1",
-    "all dry", "alldry", "better business bureau", "website program", "bio-one", "bio one",
+    "all dry", "alldry", "z plumberz", "zplumberz", "better business bureau", "website program", "bio-one", "bio one",
 )
 
 
@@ -831,7 +831,7 @@ def is_clean_lead_email(
         return False
     if any(email_domain.endswith(bad_tld) for bad_tld in ('.con', '.vom', '.cm', '.ocm')):
         return False
-    if (not allow_career_roles) and any(b in email_domain for b in ('servpro', 'puroclean', 'pauldavis', 'servicemaster', 'advantaclean', 'mrrooter', 'rooter2', 'restoration1', 'restorationone', 'firstonsite', 'blusky', 'rytech')):
+    if (not allow_career_roles) and any(b in email_domain for b in ('servpro', 'puroclean', 'pauldavis', 'servicemaster', 'advantaclean', 'mrrooter', 'rooter2', 'zplumberz', 'restoration1', 'restorationone', 'firstonsite', 'blusky', 'rytech')):
         return False
     junk_prefixes = [
         'sentry', 'wixpress', 'support@', 'tickets@', 'ticket@', 'zendesk@', 'freshdesk@', 'helpscout@',
@@ -854,7 +854,7 @@ def is_clean_lead_email(
         return False
     if (not allow_career_roles) and el.startswith((
         'booking@', 'pressrelease@', 'press@', 'pr@', 'inquiries@', 'inquiry@',
-        'custservice@', 'customerservice@', 'reception@', 'workorders@', 'frontdesk@',
+        'custservice@', 'customerservice@', 'customercare@', 'reception@', 'workorders@', 'frontdesk@',
     )):
         return False
     if email_domain in FREE_EMAIL_DOMAINS:
@@ -1238,16 +1238,16 @@ def _extract_factual_site_signal(text: str, domain: str = "", raw_html: str = ""
                 notes.append(spec)
                 break
         if sig["claims_247"] and not sig["has_chat_or_sms_widget"]:
-            notes.append("24/7 emergency advertised without instant chat/SMS widget on site")
+            notes.append("24/7 emergency dispatch line (after-hours callers hit voicemail when crews are busy)")
         elif sig["claims_247"]:
             notes.append("24/7 emergency dispatch")
         elif not sig["has_chat_or_sms_widget"] and sig["has_contact_form"]:
-            notes.append("form/phone intake only without instant SMS or chat capture")
+            notes.append("form-only after-hours intake")
         return ", ".join(notes[:2]) if notes else ""
     if sig["has_ad_pixels"] and not sig["has_booking_widget"]:
         return "Active ad tracking with form-only intake / no self-booking link"
     if (sig["has_contact_form"] or "book" in low or "demo" in low or "consultation" in low) and not sig["has_chat_or_sms_widget"] and not sig["has_booking_widget"]:
-        return "High-intent intake page without instant chat or self-booking link"
+        return "High-intent intake page without direct online booking"
     m_title = re.search(r"<title[^>]*>(.*?)</title>", raw_html or "", re.IGNORECASE | re.DOTALL)
     if m_title:
         clean_t = re.sub(r"\s+", " ", m_title.group(1)).strip()
