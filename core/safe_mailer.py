@@ -108,6 +108,7 @@ class SafeMailer:
         allowed_account_ids: Optional[List[int]] = None,
         account_tag: Optional[str] = None,
         allow_shared_fallback: bool = True,
+        allow_human_handoff: bool = False,
     ) -> Dict[str, Any]:
         """
         Dispatches plain-text email respecting assigned account continuity, strict 30/day limits,
@@ -127,9 +128,18 @@ class SafeMailer:
         try:
             conn_g = get_connection()
             cur_g = conn_g.cursor()
-            cur_g.execute("SELECT id, status FROM leads WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1", (to_email,))
+            cur_g.execute("""
+                SELECT id, status, COALESCE(human_handoff, 0) AS human_handoff FROM leads
+                WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
+                   OR id IN (SELECT lead_id FROM outreach WHERE sequence_step = 99 AND LOWER(COALESCE(reply_snippet, '')) LIKE ?)
+                ORDER BY COALESCE(human_handoff, 0) DESC, id DESC
+                LIMIT 1
+            """, (to_email, f"%{to_email.strip().lower()}%"))
             l_row = cur_g.fetchone()
             if l_row:
+                if (not allow_human_handoff) and int(l_row["human_handoff"] or 0) == 1:
+                    print(f"[SafeMailer] 🙋 Blocked automated send to {to_email}: lead #{l_row['id']} is under strict human_handoff.")
+                    return {"success": False, "held": True, "error": "Human handoff active: automated sending strictly blocked."}
                 blocked_statuses = ("unsubscribed", "bounced") if is_reply else ("unsubscribed", "bounced", "not_interested")
                 if l_row["status"] in blocked_statuses:
                     print(f"[SafeMailer] 🛑 Blocked send to {to_email}: Lead status is '{l_row['status']}'.")

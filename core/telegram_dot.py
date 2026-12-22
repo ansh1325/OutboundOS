@@ -876,6 +876,7 @@ class TelegramDotAgent:
                 in_reply_to=payload.get("in_reply_to"),
                 preferred_account_id=payload.get("preferred_account_id"),
                 is_reply=True,
+                allow_human_handoff=True,
             )
             if res.get("success"):
                 if payload.get("lead_id"):

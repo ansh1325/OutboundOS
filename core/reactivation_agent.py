@@ -58,6 +58,7 @@ class AutonomousReactivationAgent:
                 WHERE o2.lead_id = l.id AND o2.status IN ('sent', 'replied')
             )
             WHERE l.status = 'hot_deal_in_progress'
+              AND COALESCE(l.human_handoff, 0) = 0
               AND COALESCE(l.human_followup_count, 0) = 0
               AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
               AND COALESCE(o.sent_at, o.created_at) <= datetime('now', '-48 hours')

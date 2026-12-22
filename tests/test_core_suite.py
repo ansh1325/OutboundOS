@@ -3588,6 +3588,27 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             sig_clean = _extract_factual_site_signal("We offer 24/7 emergency water restoration across Dallas.", is_restoration=True)
             self.assertNotIn("instant chat", sig_clean.lower())
             self.assertNotIn("widget", sig_clean.lower())
+
+            # Strict human_handoff=1 send block: neither SafeMailer nor ReactivationAgent may send automatically
+            from core.reactivation_agent import reactivation_agent
+            from core.safe_mailer import safe_mailer
+            conn = get_connection()
+            conn.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, reply_snippet, sent_at) VALUES (?, ?, 'email', 'Re: note', '', 99, 'replied', 'From alt@voltflow.example', datetime('now', '-3 days'))",
+                (lid, acc_id),
+            )
+            conn.commit()
+            conn.close()
+            blk_primary = asyncio.run(safe_mailer.send_plain_email("alex@voltflow.example", "Re: note", "auto ping", is_reply=True))
+            blk_alt = asyncio.run(safe_mailer.send_plain_email("alt@voltflow.example", "Re: note", "auto ping", is_reply=True))
+            self.assertFalse(blk_primary["success"])
+            self.assertTrue(blk_primary.get("held"))
+            self.assertIn("human handoff", (blk_primary.get("error") or "").lower())
+            self.assertFalse(blk_alt["success"])
+            self.assertIn("human handoff", (blk_alt.get("error") or "").lower())
+            with patch("core.imap_poller.imap_poller.poll_all_accounts", return_value={"new_replies_found": 0}):
+                react_out = asyncio.run(reactivation_agent.sweep_and_reactivate_leads())
+            self.assertEqual(react_out.get("reactivated_count", 0), 0)
         finally:
             settings.CALCOM_LINK = orig_cal
 

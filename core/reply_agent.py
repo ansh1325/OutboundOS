@@ -1352,6 +1352,7 @@ Return JSON: {{"recommended_response": string}}
                     inbound_message_id=message_id,
                     inbound_subject=reply_subject,
                     receiving_inbox=inbox_email,
+                    allow_handoff_confirm=requires_human_handoff,
                 )
             )
         elif should_notify and (is_hot or intent == "NEEDS_HUMAN_REVIEW"):
@@ -1393,6 +1394,7 @@ Return JSON: {{"recommended_response": string}}
         inbound_message_id: str = "",
         inbound_subject: str = "",
         receiving_inbox: str = "",
+        allow_handoff_confirm: bool = False,
     ):
         """Looks up exact thread subject, Message-ID, and sending account so replies land cleanly in the same Gmail thread."""
         account_id = lead.get("assigned_account_id")
@@ -1448,6 +1450,7 @@ Return JSON: {{"recommended_response": string}}
         inbound_message_id: str = "",
         inbound_subject: str = "",
         receiving_inbox: str = "",
+        allow_handoff_confirm: bool = False,
     ):
         """Autonomously dispatches the drafted response + created resources via the exact Gmail thread, then notifies."""
         res: Dict[str, Any] = {"success": False, "error": "Unknown error"}
@@ -1471,6 +1474,7 @@ Return JSON: {{"recommended_response": string}}
                 preferred_account_id=account_id,
                 attachments=attachments,
                 is_reply=True,
+                allow_human_handoff=allow_handoff_confirm,
             )
             if not res.get("success") and outreach_row_id:
                 try:
