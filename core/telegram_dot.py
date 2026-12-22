@@ -469,11 +469,20 @@ class TelegramDotAgent:
         return "\n".join(lines)
 
     def build_goals_and_memory_text(self) -> str:
-        """Lists recent Dot background goals and saved persistent rules."""
+        """Lists recent Dot background goals, active trial conversion targets, and saved persistent rules."""
+        from core.auto_scheduler import auto_scheduler
+        from core.campaign_profile import get_campaign_conversion_progress
         goals = get_recent_agent_goals(limit=6)
         memories = get_dot_memories(limit=8)
         icons = {"completed": "✅", "running": "⏳", "pending": "🕒", "failed": "❌", "cancelled": "🚫"}
         lines = ["🎯 Recent Dot Goals:"]
+        cids = auto_scheduler._get_active_campaign_ids()
+        for cid in cids[:3]:
+            prog = get_campaign_conversion_progress(cid)
+            if prog.get("target_conversions"):
+                lines.append(
+                    f"🚀 Campaign #{cid} [{prog['conversion_goal']}]: {prog['converted']} / {prog['target_conversions']} converted"
+                )
         if goals:
             for g in goals:
                 ic = icons.get(g.get("status", ""), "•")
@@ -930,6 +939,48 @@ class TelegramDotAgent:
         )
         self._track_task(self._run_find_leads_goal(gid, chat_id, count, campaign_id, hint=hint))
 
+    async def _queue_conversion_goal_from_text(self, chat_id: str, raw_text: str, target_count: int) -> None:
+        """Persists an autonomous conversion goal (e.g. '50 free trials for my software') with money/meeting-only handoff."""
+        from core.auto_scheduler import auto_scheduler
+        from core.campaign_profile import parse_strategy_dict, get_campaign_conversion_progress
+
+        camp_ids = auto_scheduler._get_active_campaign_ids()
+        campaign_id = camp_ids[0] if camp_ids else 7
+        trial_url_m = re.search(r"(https?://\S+)", raw_text or "")
+        trial_url = trial_url_m.group(1).rstrip(".,)") if trial_url_m else ""
+
+        conn = get_connection()
+        try:
+            row = conn.execute("SELECT strategy_json, name FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+            strat = parse_strategy_dict(row["strategy_json"] if row else "{}")
+            strat["conversion_goal"] = "free_trial"
+            strat["target_conversions"] = int(target_count)
+            strat["handoff_policy"] = "money_or_meeting_only"
+            if trial_url:
+                strat["trial_url"] = trial_url
+            conn.execute("UPDATE campaigns SET strategy_json = ? WHERE id = ?", (json.dumps(strat), campaign_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+        gid = create_agent_goal(
+            chat_id,
+            f"Close {target_count} free trials autonomously (Campaign #{campaign_id})",
+            goal_type="conversion_goal",
+            params={"campaign_id": campaign_id, "conversion_goal": "free_trial", "target_conversions": target_count, "handoff_policy": "money_or_meeting_only"},
+            status="running",
+        )
+        prog = get_campaign_conversion_progress(campaign_id)
+        await self.send_message(
+            chat_id,
+            f"🎯 Autonomous Goal #{gid} Locked: {target_count} Free Trials (Campaign #{campaign_id})\n"
+            f"• Progress: {prog['converted']} / {target_count}\n"
+            f"• Mode: AI handles 100% of cold outreach, follow-ups, multi-turn Q&A & objections over email to convert them into free trials (zero uninvited calls).\n"
+            f"• Human Handoff: Triggers ONLY when money/payment/purchase is discussed or a prospect explicitly requests a call.\n"
+            + (f"• Trial link saved: {trial_url}\n" if trial_url else "• Tip: Include your signup URL anytime (`/new_campaign <ICP> | <location> | <offer>`) if you want a custom SaaS trial link.\n"),
+            reply_markup=self.main_menu_keyboard(),
+        )
+
     async def _route_natural_language(self, chat_id: str, text: str) -> None:
         """Routes plain-English messages to Dot tools using fast patterns + LLM planner fallback."""
         low = text.lower().strip()
@@ -969,12 +1020,21 @@ class TelegramDotAgent:
             await self.send_message(chat_id, f"🧠 Saved to Dot memory ({key}):\n{text}")
             return
 
-        # Natural lead finding: e.g., "find 30 leads", "get more leads in Florida"
+        # Natural lead finding OR conversion goals (e.g., "find 30 leads" / "50 free trials for my software")
         m_find = re.search(r"\b(?:find|get|scrape|hunt)\s+(?:me\s+)?(\d{1,3})?\s*(?:more\s+|new\s+)?leads?\b(.*)", low)
         if m_find:
             cnt = int(m_find.group(1) or 25)
             hint = (m_find.group(2) or "").strip()
             await self._queue_find_leads_from_text(chat_id, target_count=cnt, hint=hint)
+            return
+
+        m_goal = re.search(
+            r"\b(\d{1,4})\s+(?:free\s+trials?|trials?|sign\s*ups?|signups?|customers?|clients?)\b",
+            low,
+        )
+        if m_goal:
+            target_n = max(1, int(m_goal.group(1)))
+            await self._queue_conversion_goal_from_text(chat_id, text, target_count=target_n)
             return
 
         if re.search(r"\b(catch\s*up|started late|finish today|30 leads|30 per account)\b", low):

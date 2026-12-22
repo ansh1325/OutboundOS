@@ -9,6 +9,32 @@ from database import get_connection
 from config import BASE_DIR, settings
 
 PRICE_QUERY_TERMS = ("price", "pricing", "cost", "how much", "rate", "rates", "fee", "fees", "charge", "budget", "$")
+MONEY_OR_PURCHASE_PATTERNS = (
+    r"\b(?:ready\s+to\s+pay|how\s+(?:do|can)\s+(?:we|i)\s+pay|want\s+to\s+pay)\b",
+    r"\b(?:send|share)\s+(?:me\s+|us\s+)?(?:the\s+)?(?:invoice|payment\s+link|checkout\s+link|billing\s+link|contract|w-?9)\b",
+    r"\b(?:buy\s+(?:now|it|this|the\s+plan|a\s+license)|purchase\s+(?:now|it|this|a\s+plan)|upgrade\s+to\s+(?:a\s+)?paid)\b",
+    r"\b(?:paid\s+plan|credit\s+card|ach\s+transfer|wire\s+transfer|stripe\s+link|paypal\s+(?:link|email|account))\b",
+    r"\b(?:billing\s+(?:info|details|email)|po\s+number|annual\s+(?:discount|contract)|custom\s+quote|volume\s+pricing|enterprise\s+pricing|negotiate)\b",
+    r"\b(?:refund|chargeback|cancel\s+and\s+refund|legal\s+agreement|msa|nda)\b",
+)
+
+
+def is_money_or_purchase_inquiry(fresh_reply: str, *, intent: str = "", pricing_stage: str = "NOT_ASKED") -> bool:
+    """Returns True strictly when money, paid purchase, checkout/billing, contract, or price negotiation is involved."""
+    txt = (fresh_reply or "").strip()
+    low = txt.lower()
+    if any(re.search(pat, low, re.IGNORECASE) for pat in MONEY_OR_PURCHASE_PATTERNS):
+        return True
+    is_pure_free_trial = bool(
+        re.search(r"\b(?:free\s+trial|try\s+(?:it\s+)?free|free\s+pilot|trial\s+link|sign\s*up\s+for\s+free|start\s+(?:the\s+)?trial)\b", low)
+    ) and not any(tok in low for tok in ("after trial", "pay ", "paid", "invoice", "purchase", "buy ", "checkout", "stripe", "paypal", "credit card", "contract", "upgrade"))
+    if is_pure_free_trial:
+        return False
+    if pricing_stage == "INSISTING_REPEAT_ASK" and any(t in low for t in PRICE_QUERY_TERMS):
+        return True
+    if intent == "ASYNC_DEAL_READY" and any(tok in low for tok in ("pay", "purchase", "buy", "invoice", "checkout", "billing", "card", "stripe", "paypal", "subscribe", "paid plan")):
+        return True
+    return False
 OPT_OUT_PATTERNS = (
     r"^\s*(?:stop|stip|stpo)[.!,\s]*$",
     r"\bplease\s+(?:stop|stip|stpo)\b",
@@ -419,14 +445,19 @@ class ReplyAgent:
         )
         objection_playbook = ae_deal_room.get_objection_playbook(fresh_reply, profile=profile) if (not is_job) else ""
 
-        asks_free_or_trial = is_restoration and any(
+        asks_free_or_trial = (is_restoration or profile.get("conversion_goal") == "free_trial") and any(
             tok in fresh_reply.lower()
-            for tok in ("for free", "free trial", "free pilot", "free test", "is it free", "any trial", "try it free", "try free")
+            for tok in ("for free", "free trial", "free pilot", "free test", "is it free", "any trial", "try it free", "try free", "start trial", "sign up")
         )
         free_note = (
-            "\nFREE / TRIAL QUESTION GUIDANCE (FRICTIONLESS 7-DAY TRIAL OFFER):\n"
-            "- If they ask if they can test or try it free: answer warmly YES — they can try it free on their own company phone for 7 days first, and it's only $97/mo if they decide to keep it running afterwards (zero annual contract).\n"
-            "- Send their branded preview / video or invite their best cell number + 10-minute setup window so they can test a missed call directly on their own phone.\n"
+            "\nFREE / TRIAL CONVERSION GUIDANCE (ZERO-PRESSURE AUTONOMOUS TRIAL CLOSE):\n"
+            "- If they ask if they can test/try it free or how the trial works: answer warmly YES — explain clearly how easy it is to try free right away without hopping on any call.\n"
+            + (
+                "- For local restoration: they can test it free on their own company phone for 7 days first ($97/mo only if they decide to keep it, zero annual contract). "
+                "Share their preview/walkthrough or ask cleanly for the cell number to run an async sample test (NEVER push a meeting/call unless they explicitly ask for one).\n"
+                if is_restoration
+                else f"- Direct trial signup/onboarding link: {profile.get('trial_url') or profile.get('proof_url') or 'offer to send instant trial access on reply'}. Guide them smoothly to activate their free trial asynchronously over email (zero meeting requests unless they ask).\n"
+            )
             if asks_free_or_trial
             else ""
         )
@@ -501,7 +532,8 @@ EXACT SERVICE FACTS (never invent stats or features):
 - Done-for-you missed-call recovery & emergency job intake around your existing business number (zero number changes, nothing extra for field crews).
 - When a call goes unanswered, the homeowner receives an immediate text for their address and a damage photo, sent directly to your dispatch team ready to book.
 - Live deployment takes ~48 hours once confirmed (mention onboarding timing ONLY if they ask how fast/how setup works—do NOT dump backend setup details unasked).
-- Zero-risk offer: try it free on your own company phone for 7 days, and $97/mo only if you keep it (month-to-month, zero lock-in), or hop on a quick 10-minute call to wire it onto their phones.
+- Zero-risk trial offer: try it free on your own company phone for 7 days, and $97/mo only if you keep it (month-to-month, zero lock-in).
+- STRICT NO-UNINVITED-CALL RULE: Handle questions, objections, demos, and trial activation 100% asynchronously like a helpful human over email. NEVER suggest a call, 10-minute call, or send {cal_link} unless the prospect explicitly asks to schedule/talk!
 
 {pricing_guidance}
 {timing_block}
@@ -553,11 +585,25 @@ Return a JSON object with keys:
                 "Be respectful, concise, commercially clear, and ready to get things done—never claim to be a developer/software builder, never lecture on technical wiring unasked, and never sound automated or pushy."
             )
         else:
-            proof_block = f"- Verified Portfolio / Proof Link (share ONLY if asked for work/examples/demo): {profile['proof_url']}\n" if profile.get("proof_url") else ""
+            trial_url_cfg = (profile.get("trial_url") or profile.get("proof_url") or "").strip()
+            conv_goal = profile.get("conversion_goal") or "async_or_meeting_if_asked"
+            trial_playbook = str((profile.get("strategy") or {}).get("trial_close_playbook") or "").strip()
+            proof_block = f"- Verified Proof / Demo Link (share ONLY if helpful/asked): {profile['proof_url']}\n" if profile.get("proof_url") else ""
+            trial_block = f"- Free Trial / Onboarding Link: {trial_url_cfg}\n" if trial_url_cfg else ""
+            goal_guidance = (
+                f"CONVERSION OBJECTIVE = {conv_goal}:\n"
+                + (
+                    "- Converse naturally like a thoughtful human founder across multi-turn replies to answer questions, resolve doubts/objections calmly, and guide the prospect to start the FREE TRIAL directly over email.\n"
+                    "- NEVER suggest a call, demo call, or Calendly link unless the prospect explicitly asks for a call or meeting!\n"
+                    + (f"- Trial closing guidance: {trial_playbook}\n" if trial_playbook else "")
+                    if not is_job
+                    else ""
+                )
+            )
             persona_desc = (
                 f"{sender_name}, a software engineering / AI builder reaching out personally about internships or engineering roles"
                 if is_job
-                else f"{sender_name}, writing 1-on-1 about: {safe_offer} (for {profile['icp']})"
+                else f"{sender_name}, a helpful founder conversing 1-on-1 about: {safe_offer} (for {profile['icp']})"
             )
             prompt = f"""
 You are writing 1-on-1 as {persona_desc}.
@@ -565,10 +611,10 @@ NEVER mention water damage restoration, missed-call SMS, homeowners, or damage p
 
 OUR OFFER / BACKGROUND:
 {safe_offer}
-{proof_block}{pricing_guidance}
+{proof_block}{trial_block}{goal_guidance}{pricing_guidance}
 {timing_block}
 {sender_contact_block}
-THREAD HISTORY:
+{f"RESPECTFUL CONTEXT GUIDANCE:\n{objection_playbook}\n\n" if objection_playbook else ""}{f"LEARNINGS FROM PAST REPLIES:\n{brain_heuristics}\n" if brain_heuristics else ""}THREAD HISTORY:
 {thread_context}
 
 PROSPECT:
@@ -582,15 +628,16 @@ INCOMING MESSAGE:
 
 INSTRUCTIONS:
 - chosen_actions MUST ALWAYS be ["NONE"].
-- Classify intent strictly as one of: "UNSUBSCRIBE", "WRONG_PERSON", "POLITE_DECLINE", "ACKNOWLEDGEMENT", "QUESTION", "OBJECTION", "MEETING_READY", "OUT_OF_OFFICE", "NEEDS_HUMAN_REVIEW".
+- Classify intent strictly as one of: "UNSUBSCRIBE", "WRONG_PERSON", "POLITE_DECLINE", "ACKNOWLEDGEMENT", "QUESTION", "OBJECTION", "ASYNC_DEAL_READY", "MEETING_READY", "OUT_OF_OFFICE", "NEEDS_HUMAN_REVIEW".
+- Use "ASYNC_DEAL_READY" when they agree to start the free trial / ask for trial signup / want to buy/pay now.
 - On declines / "not hiring right now" / wrong person: respect boundaries politely in 1 sentence or leave empty.
-- On questions / "send portfolio/GitHub/resume/example": reply naturally in 2-4 crisp sentences, sharing ONLY verified info and `{profile.get('proof_url') or '(offer to send on reply)'}` if available, with zero sales hype.
-- On MEETING_READY (interview / chat / call request): share `{inbox_email}` and `{cal_link}` cleanly if valid + invite two open times.
+- On questions / objections / skepticism: answer honestly like a human in 2-5 warm sentences, remove risk/friction without pushing calls, and close with ONE easy next step toward the free trial / goal.
+- On MEETING_READY (ONLY if they explicitly asked to talk/meet/interview/send link): share `{inbox_email}` and `{cal_link}` cleanly if valid + invite two open times.
 - Sign cleanly with `- {sender_name}` or `Thanks,\n{sender_name}` using plain ASCII hyphens only (no em-dashes, no placeholders like [Name]).
 
 Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_response", "reasoning"
 """
-            system_prompt = f"You are writing 1-on-1 as {sender_name} with concise human clarity, zero fake claims, and zero restoration boilerplate."
+            system_prompt = f"You are writing 1-on-1 as {sender_name} with genuine human warmth, zero fake claims, no uninvited meeting pushes, and clear conversion focus."
 
         # Deterministic Pre-LLM Opt-Out / Wrong-Recipient / Polite-Decline / Post-Closing Guards
         fresh_low = fresh_reply.lower()
@@ -668,6 +715,7 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
             fresh_low = fresh_reply.lower()
             no_go_toks = ("no thanks", "not interested", "stop", "unsubscribe", "remove me", "wrong email", "wrong person")
             has_no_go = any(tok in fresh_low for tok in no_go_toks)
+            is_money_fb = is_money_or_purchase_inquiry(fresh_reply, pricing_stage=pricing_stage)
             explicit_booking = bool(
                 re.search(
                     r"\b(?:booked|scheduled\s+(?:on\s+)?calendly|calendar\s+invite|confirmed\s+(?:for|on)|see\s+you\s+(?:on|at)|locked\s+in)\b"
@@ -678,6 +726,7 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
             )
             explicit_demo_ask = bool(
                 (not has_no_go)
+                and (not is_money_fb)
                 and (
                     re.search(r"\b(?:preview|demo|video|walkthrough|loom|clip|sample|mockup|show\s+(?:me|us)|how\s+(?:it|this)\s+works)\b", fresh_low)
                     or re.search(r"\b(?:send|share)\s+(?:me\s+|us\s+)?(?:the\s+)?(?:preview|demo|video|walkthrough|link)\b", fresh_low)
@@ -689,8 +738,18 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                     fresh_reply,
                     re.IGNORECASE,
                 )
-            ) and (not has_no_go) and not any(tok in fresh_low for tok in ("video", "recorded"))
-            if explicit_booking:
+            ) and (not has_no_go) and (not is_money_fb) and not any(tok in fresh_low for tok in ("video", "recorded"))
+            if is_money_fb:
+                intent = "NEEDS_HUMAN_REVIEW"
+                is_hot = True
+                analysis = {
+                    "intent": "NEEDS_HUMAN_REVIEW",
+                    "is_hot_lead": True,
+                    "chosen_actions": ["NONE"],
+                    "recommended_response": "",
+                    "reasoning": "Money/purchase inquiry detected while LLM was unavailable; escalating directly to human owner.",
+                }
+            elif explicit_booking:
                 intent = "MEETING_READY"
                 is_hot = True
                 analysis = {
@@ -699,6 +758,16 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                     "chosen_actions": ["NONE"],
                     "recommended_response": "Got that locked in on the calendar—look forward to connecting soon.\n\n- Ansh",
                     "reasoning": "Explicit Calendly/time confirmation preserved cleanly while LLM was unavailable.",
+                }
+            elif (not is_restoration) and (not is_job) and profile.get("conversion_goal") == "free_trial" and asks_free_or_trial and (not has_no_go):
+                intent = "ASYNC_DEAL_READY"
+                is_hot = True
+                analysis = {
+                    "intent": "ASYNC_DEAL_READY",
+                    "is_hot_lead": True,
+                    "chosen_actions": ["NONE"],
+                    "recommended_response": "",
+                    "reasoning": "Prospect expressed interest in starting the free trial while LLM was unavailable; triggering deterministic trial onboarding reply.",
                 }
             elif explicit_demo_ask:
                 intent = "QUESTION"
@@ -782,14 +851,13 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                 is_hot = True
                 valid_actions = desired_actions[:2]
                 analysis["reasoning"] = "Prospect asked for preview/demo; sending custom branded preview + video walkthrough + zero-risk 7-day trial path."
-            elif intent in ("MEETING_READY", "ASYNC_DEAL_READY"):
-                is_hot = True
+            elif intent in ("MEETING_READY", "ASYNC_DEAL_READY", "QUESTION", "ACKNOWLEDGEMENT", "OBJECTION"):
                 valid_actions = []
             else:
                 intent = "NEEDS_HUMAN_REVIEW"
                 is_hot = True
                 valid_actions = []
-                analysis["reasoning"] = "Prospect asked for a repeat walkthrough — held for manual review."
+                analysis["reasoning"] = "Prospect reply requires manual review."
         elif intent in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "NEEDS_HUMAN_REVIEW"):
             valid_actions = []
         elif intent == "ACKNOWLEDGEMENT" and not has_question_or_demo_interest:
@@ -882,10 +950,33 @@ Return JSON: {{"recommended_response": string}}
                     f"Attached the short walkthrough demo and sample preview tailored for {lead.get('company_name') or 'your team'}."
                 )
             parts_fb.append(
-                "You can test it free on your own company phone for 7 days first ($97/mo only if you keep it, zero contract). Want me to send it to your cell to test, or grab any quick time this week?"
+                "You can test it free on your own company phone for 7 days first ($97/mo only if you keep it, zero contract). Want me to send a quick test link to your cell so you can try it right away?"
             )
             parts_fb.append(f"Thanks,\n{sender_name}")
             response_draft = "\n\n".join(parts_fb)
+        elif not response_draft and (not is_restoration) and (not is_job) and profile.get("conversion_goal") == "free_trial" and asks_free_or_trial:
+            trial_target = (profile.get("trial_url") or profile.get("proof_url") or "").strip()
+            dm_first = ""
+            raw_dm_f = (lead.get("decision_maker") or "").strip()
+            if raw_dm_f and raw_dm_f.lower() not in ("owner", "team", "founder", "manager", "unknown"):
+                dm_first = raw_dm_f.split()[0].strip(",.")
+            greet_line = f"Hi {dm_first}," if dm_first else "Hi there,"
+            if trial_target.startswith("http"):
+                response_draft = (
+                    f"{greet_line}\n\n"
+                    f"Yes, you can start your free trial right here with zero card or call needed: {trial_target}\n\n"
+                    f"Feel free to reply right here if you hit any question setting it up for {lead.get('company_name') or 'your team'}.\n\n"
+                    f"Thanks,\n{sender_name}"
+                )
+                intent = "ASYNC_DEAL_READY"
+            else:
+                response_draft = (
+                    f"{greet_line}\n\n"
+                    f"Happy to get your free trial activated for {lead.get('company_name') or 'your team'} right away—no call required.\n\n"
+                    f"Just reply with the best email for the workspace and I'll turn on trial access right now.\n\n"
+                    f"Thanks,\n{sender_name}"
+                )
+                intent = "ASYNC_DEAL_READY"
 
         if intent in ("OUT_OF_OFFICE", "UNSUBSCRIBE", "NEEDS_HUMAN_REVIEW"):
             response_draft = ""
@@ -1103,11 +1194,30 @@ Return JSON: {{"recommended_response": string}}
             intent = "NEEDS_HUMAN_REVIEW"
             is_hot = True
 
+        is_money_or_purchase = is_money_or_purchase_inquiry(fresh_reply, intent=intent, pricing_stage=pricing_stage)
+        stuck_multi_turn = (
+            prior_agent_replies >= 6
+            and intent not in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "ASYNC_DEAL_READY")
+        )
+        if stuck_multi_turn:
+            intent = "NEEDS_HUMAN_REVIEW"
+            is_hot = True
+            response_draft = ""
+
+        requires_human_handoff = bool(
+            is_money_or_purchase
+            or intent in ("MEETING_READY", "NEEDS_HUMAN_REVIEW")
+        )
+
+        if not dry_run:
+            pass
         if dry_run:
             return {
                 "dry_run": True,
                 "intent": intent,
                 "is_hot_lead": is_hot,
+                "requires_human_handoff": requires_human_handoff,
+                "is_money_or_purchase": is_money_or_purchase,
                 "inbox_email": inbox_email,
                 "reply_to_email": target_reply_email,
                 "lead_source": lead_source,
@@ -1131,31 +1241,36 @@ Return JSON: {{"recommended_response": string}}
                 cursor.execute("UPDATE leads SET decision_maker = ? WHERE id = ?", (extracted_dm_name, lead_id))
                 lead["decision_maker"] = extracted_dm_name
 
-            # Update lead status based on intent; auto-lock human_handoff when human review/call/deal begins
+            # Human handoff activates STRICTLY when money/purchase/billing is involved,
+            # a meeting/call was requested (MEETING_READY), or NEEDS_HUMAN_REVIEW — NEVER on routine
+            # demos/Q&A/objections/free-trial signups so AI keeps conversing seamlessly at scale.
             if intent == "UNSUBSCRIBE":
-                cursor.execute("UPDATE leads SET status = 'unsubscribed' WHERE id = ?", (lead_id,))
+                cursor.execute("UPDATE leads SET status = 'unsubscribed', human_handoff = 0 WHERE id = ?", (lead_id,))
                 from database import add_to_suppression_list
                 if lead.get("email"):
                     add_to_suppression_list(lead.get("email", ""), reason="prospect_unsubscribed", conn=conn)
                 if target_reply_email and target_reply_email.lower() != (lead.get("email") or "").strip().lower():
                     add_to_suppression_list(target_reply_email, reason="prospect_unsubscribed", conn=conn)
             elif intent in ("POLITE_DECLINE", "WRONG_PERSON"):
-                cursor.execute("UPDATE leads SET status = 'not_interested' WHERE id = ?", (lead_id,))
+                cursor.execute("UPDATE leads SET status = 'not_interested', human_handoff = 0 WHERE id = ?", (lead_id,))
             elif intent == "OUT_OF_OFFICE":
                 cursor.execute("UPDATE leads SET status = 'out_of_office' WHERE id = ?", (lead_id,))
-            elif intent == "ASYNC_DEAL_READY" or ("ATTACH_DEMO_VIDEO" in executed_actions):
-                cursor.execute("UPDATE leads SET status = 'hot_deal_in_progress', human_handoff = 1 WHERE id = ?", (lead_id,))
             elif intent == "MEETING_READY":
                 cursor.execute(
                     "UPDATE leads SET status = ?, human_handoff = 1 WHERE id = ?",
                     ("meeting_booked" if confirmed_booking else "hot_deal_in_progress", lead_id),
                 )
-            elif intent == "NEEDS_HUMAN_REVIEW":
+            elif intent == "NEEDS_HUMAN_REVIEW" or is_money_or_purchase:
                 cursor.execute("UPDATE leads SET status = 'hot_deal_in_progress', human_handoff = 1 WHERE id = ?", (lead_id,))
+            elif intent == "ASYNC_DEAL_READY":
+                trial_stat = "trial_active" if profile.get("conversion_goal") == "free_trial" else "hot_deal_in_progress"
+                cursor.execute("UPDATE leads SET status = ?, human_handoff = 0 WHERE id = ?", (trial_stat, lead_id))
+            elif "ATTACH_DEMO_VIDEO" in executed_actions or "BUILD_CUSTOM_INTAKE_MOCKUP" in executed_actions:
+                cursor.execute("UPDATE leads SET status = 'replied', human_handoff = 0 WHERE id = ?", (lead_id,))
             else:
-                cursor.execute("UPDATE leads SET status = 'replied' WHERE id = ?", (lead_id,))
+                cursor.execute("UPDATE leads SET status = 'replied', human_handoff = 0 WHERE id = ?", (lead_id,))
 
-            action_str = ",".join(executed_actions) if executed_actions else "NONE"
+            action_str = ",".join(executed_actions) if executed_actions else ("TRIAL_SIGNUP_SENT" if intent == "ASYNC_DEAL_READY" else "NONE")
             stored_subject = reply_subject if (reply_subject or "").lower().startswith("re:") else (f"Re: {reply_subject}" if reply_subject else "Re: Reply Received")
 
             # Save incoming reply snippet, drafted response, and executed action telemetry
@@ -1196,9 +1311,12 @@ Return JSON: {{"recommended_response": string}}
             and response_draft
             and intent not in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "NEEDS_HUMAN_REVIEW")
         )
-        should_notify = (
-            intent in ("MEETING_READY", "ASYNC_DEAL_READY", "NEEDS_HUMAN_REVIEW", "QUESTION", "OBJECTION")
-            or (intent == "ACKNOWLEDGEMENT" and bool(response_draft))
+        # Notify human immediately ONLY when money/purchase is involved, a meeting was requested,
+        # human review is required, OR a prospect converted onto a trial/async deal — keep routine Q&A quiet & autonomous!
+        should_notify = bool(
+            requires_human_handoff
+            or intent == "ASYNC_DEAL_READY"
+            or (intent in ("MEETING_READY", "NEEDS_HUMAN_REVIEW"))
         )
 
         # Autonomous Auto-Reply Dispatch first, then Telegram alert confirming sent status (Zero Permission Needed)
@@ -1380,9 +1498,9 @@ Return JSON: {{"recommended_response": string}}
                         (res.get("account_id") or account_id, subject, res.get("message_id"), outreach_row_id),
                     )
                     row_act = conn.execute("SELECT action_taken FROM outreach WHERE id = ?", (outreach_row_id,)).fetchone()
-                    if row_act and "ATTACH_DEMO_VIDEO" in str(row_act["action_taken"] or ""):
+                    if row_act and "TRIAL" in str(row_act["action_taken"] or ""):
                         conn.execute(
-                            "UPDATE leads SET human_handoff = 1, human_last_outbound_at = CURRENT_TIMESTAMP WHERE id = ?",
+                            "UPDATE leads SET human_last_outbound_at = CURRENT_TIMESTAMP WHERE id = ?",
                             (lead["id"],),
                         )
                     conn.commit()

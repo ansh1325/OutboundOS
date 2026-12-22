@@ -3478,6 +3478,106 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         finally:
             account_pool.invalidate_cache()
 
+    def test_autonomous_trial_closer_multi_turn_and_money_only_handoff(self):
+        """Verify AI converses multi-turn toward free trial without uninvited calls, and sets human_handoff=1 strictly for money/purchase or explicit meeting requests."""
+        import json
+        from core.campaign_profile import get_campaign_conversion_progress, resolve_campaign_profile
+        from core.reply_agent import is_money_or_purchase_inquiry, reply_agent
+        from core.telegram_dot import telegram_dot
+        from database import add_email_account, get_connection, get_recent_agent_goals, save_campaign, save_lead, save_outreach
+
+        # 1. Pure free-trial phrases must stay autonomous; payment/invoice/buy triggers money handoff
+        self.assertFalse(is_money_or_purchase_inquiry("How do I start the 7-day free trial?", intent="QUESTION"))
+        self.assertTrue(is_money_or_purchase_inquiry("We want to buy the annual plan, please send invoice / Stripe link", intent="ASYNC_DEAL_READY"))
+
+        acc_id = add_email_account("founder@saasapp.io", "founder@saasapp.io", "pw", daily_limit=30, is_warmup=0)
+        cid = save_campaign(
+            "FieldOps SaaS Free Trial",
+            "7-day free trial for FieldOps dispatch software",
+            "B2B HVAC & Electrical Software Buyers",
+            "United States",
+            {"campaign_mode": "general_b2b", "conversion_goal": "free_trial", "target_conversions": 50, "trial_url": "https://app.fieldops.example/trial"},
+        )
+        prof = resolve_campaign_profile(campaign_id=cid)
+        self.assertEqual(prof["conversion_goal"], "free_trial")
+        self.assertEqual(prof["target_conversions"], 50)
+        self.assertEqual(prof["trial_url"], "https://app.fieldops.example/trial")
+
+        lid = save_lead(cid, {"company_name": "VoltFlow Electric", "email": "alex@voltflow.example", "decision_maker": "Alex", "location": "Austin, TX"})
+        conn = get_connection()
+        conn.execute("UPDATE leads SET status = 'contacted', assigned_account_id = ? WHERE id = ?", (acc_id, lid))
+        conn.commit()
+        conn.close()
+        save_outreach(lid, "email", "field dispatch note", "Hi Alex,\n\nWe help shops cut dispatch paperwork.\n\n- Ansh", step=1)
+        conn = get_connection()
+        conn.execute("UPDATE outreach SET status = 'sent', account_id = ?, sent_at = datetime('now', '-1 day') WHERE lead_id = ? AND sequence_step = 1", (acc_id, lid))
+        conn.commit()
+        conn.close()
+
+        orig_cal = settings.CALCOM_LINK
+        settings.CALCOM_LINK = "https://calendly.com/example/15min"
+        try:
+            # Turn 1: Objection handled asynchronously with zero uninvited Calendly link, human_handoff stays 0
+            turn1_llm = [
+                {
+                    "intent": "OBJECTION",
+                    "is_hot_lead": True,
+                    "chosen_actions": ["NONE"],
+                    "recommended_response": "Hi Alex,\n\nMakes total sense — most teams we talk to already use Jobber. FieldOps plugs right beside it with zero workflow changes so you can test it on our 7-day free trial with zero risk.\n\nWant me to send the direct trial access link?\n\nThanks,\nAnsh",
+                    "reasoning": "Overcame existing-tool objection cleanly without pushing a call.",
+                },
+                {"send_ok": True, "reason": "ok"},
+            ]
+            with patch("core.reply_agent.llm.generate_json", side_effect=turn1_llm), \
+                 patch.object(reply_agent, "_spawn_bg", side_effect=lambda coro: coro.close() if hasattr(coro, "close") else None):
+                r1 = asyncio.run(reply_agent.analyze_and_respond(lid, "We already use Jobber, why bother switching?", reply_from_email="alex@voltflow.example"))
+            self.assertEqual(r1["intent"], "OBJECTION")
+            self.assertNotIn("calendly.com", (r1["recommended_response"] or "").lower())
+            conn = get_connection()
+            row_t1 = dict(conn.execute("SELECT status, human_handoff FROM leads WHERE id = ?", (lid,)).fetchone())
+            conn.close()
+            self.assertEqual(row_t1["human_handoff"], 0)
+
+            # Turn 2: Prospect accepts free trial while LLM is rate-limited -> closes into trial_active, human_handoff stays 0!
+            with patch("core.reply_agent.llm.generate_json", side_effect=RuntimeError("groq_429")), \
+                 patch.object(reply_agent, "_spawn_bg", side_effect=lambda coro: coro.close() if hasattr(coro, "close") else None):
+                r2 = asyncio.run(reply_agent.analyze_and_respond(lid, "Sure, send me the free trial link to try", reply_from_email="alex@voltflow.example"))
+            self.assertEqual(r2["intent"], "ASYNC_DEAL_READY")
+            self.assertIn("https://app.fieldops.example/trial", r2["recommended_response"])
+            self.assertNotIn("calendly.com", (r2["recommended_response"] or "").lower())
+            conn = get_connection()
+            row_t2 = dict(conn.execute("SELECT status, human_handoff FROM leads WHERE id = ?", (lid,)).fetchone())
+            conn.close()
+            self.assertEqual(row_t2["status"], "trial_active")
+            self.assertEqual(row_t2["human_handoff"], 0)
+            self.assertEqual(get_campaign_conversion_progress(cid)["converted"], 1)
+
+            # Turn 3: Prospect mentions money/paying/Stripe -> hands off IMMEDIATELY (human_handoff=1)!
+            with patch("core.reply_agent.llm.generate_json", side_effect=RuntimeError("groq_429")), \
+                 patch.object(reply_agent, "_spawn_bg", side_effect=lambda coro: coro.close() if hasattr(coro, "close") else None):
+                r3 = asyncio.run(reply_agent.analyze_and_respond(lid, "We love it and are ready to pay for 10 seats, please send the invoice or Stripe checkout link", reply_from_email="alex@voltflow.example"))
+            self.assertEqual(r3["intent"], "NEEDS_HUMAN_REVIEW")
+            conn = get_connection()
+            row_t3 = dict(conn.execute("SELECT status, human_handoff FROM leads WHERE id = ?", (lid,)).fetchone())
+            conn.close()
+            self.assertEqual(row_t3["status"], "hot_deal_in_progress")
+            self.assertEqual(row_t3["human_handoff"], 1)
+
+            # Telegram Dot Hindi/English goal command updates target_conversions=50 & locks autonomous money-only handoff
+            sent_dot = []
+            async def _fake_dot_send(cid_t, txt_t, **kw):
+                sent_dot.append(txt_t)
+                return {"ok": True}
+            with patch.object(telegram_dot, "is_authorized", return_value=True), \
+                 patch.object(telegram_dot, "send_message", side_effect=_fake_dot_send), \
+                 patch("core.auto_scheduler.auto_scheduler._get_active_campaign_ids", return_value=[cid]):
+                asyncio.run(telegram_dot.handle_message({"chat": {"id": 12345}, "from": {"id": 12345}, "text": "mere software ke liye 50 free trial laa ke de"}))
+            self.assertTrue(any("50 Free Trials" in m and "money/payment/purchase" in m for m in sent_dot))
+            goals = get_recent_agent_goals(limit=5)
+            self.assertTrue(any(g["goal_type"] == "conversion_goal" and "50 free trials" in g["goal_text"].lower() for g in goals))
+        finally:
+            settings.CALCOM_LINK = orig_cal
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,8 +26,14 @@ OBJECTION_PLAYBOOKS = {
         "Never pitch or argue if they made it clear they dislike automation; respect their boundary warmly."
     ),
     "free_trial": (
-        "CONTEXT: Prospect asks for an unpaid trial or free pilot.\n"
-        "HUMAN GUIDANCE: Instead of giving away unvalidated live implementation for free, offer a concise sample preview or walkthrough upfront plus low-risk onboarding terms."
+        "CONTEXT: Prospect asks about trying it free / free pilot / free trial.\n"
+        "HUMAN GUIDANCE: Warmly confirm the zero-risk free trial upfront so they can see real value without paying first. "
+        "Keep friction near zero, explain clearly how they can activate/test it directly over email without hopping on any call, and offer the easiest 1-step way to get their trial started."
+    ),
+    "already_have_tool": (
+        "CONTEXT: Prospect says they already use a CRM, ticketing tool, or existing software.\n"
+        "HUMAN GUIDANCE: Never trash or argue against their existing tool. Acknowledge smoothly that our workflow works alongside what they already run "
+        "without disrupting their team, highlight the exact missing edge case, and invite a quick zero-risk free trial test."
     ),
 }
 
@@ -55,7 +61,11 @@ class AEDealRoom:
             matched.append(OBJECTION_PLAYBOOKS["send_info"])
         if any(k in low for k in ("robot", "bot", "automated", "personal touch")):
             matched.append(OBJECTION_PLAYBOOKS["skeptical_ai"])
-        if (not profile or profile.get("is_restoration", True)) and any(k in low for k in ("for free", "free trial", "free pilot", "free test", "is it free")):
+        if any(k in low for k in ("already use", "already have", "crm", "servicetitan", "jobber", "housecall", "another tool", "existing software")):
+            matched.append(OBJECTION_PLAYBOOKS["already_have_tool"])
+        if (not profile or profile.get("is_restoration", True) or profile.get("conversion_goal") == "free_trial") and any(
+            k in low for k in ("for free", "free trial", "free pilot", "free test", "is it free", "try free", "try it")
+        ):
             matched.append(OBJECTION_PLAYBOOKS["free_trial"])
         return "\n\n".join(matched)
 

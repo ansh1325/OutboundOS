@@ -119,6 +119,33 @@ def resolve_campaign_profile(
         if cand_demo.startswith("http"):
             proof_url = cand_demo
 
+    trial_url = (
+        strat.get("trial_url")
+        or strat.get("signup_url")
+        or strat.get("onboarding_url")
+        or ""
+    ).strip()
+
+    explicit_goal = str(strat.get("conversion_goal") or "").strip().lower()
+    if explicit_goal in ("free_trial", "trial", "trial_signup", "async_trial"):
+        conversion_goal = "free_trial"
+    elif explicit_goal:
+        conversion_goal = explicit_goal
+    elif mode != "job_search" and any(
+        tok in combined
+        for tok in ("free trial", "7-day", "7 day", "free pilot", "try free", "try it free", "no credit card")
+    ):
+        conversion_goal = "free_trial"
+    else:
+        conversion_goal = "role_interview" if mode == "job_search" else "async_or_meeting_if_asked"
+
+    try:
+        target_conversions = max(0, int(strat.get("target_conversions") or 0))
+    except (TypeError, ValueError):
+        target_conversions = 0
+
+    handoff_policy = str(strat.get("handoff_policy") or "money_or_meeting_only").strip().lower()
+
     if "allow_sundays" in strat and strat.get("allow_sundays") is not None:
         allow_sundays = bool(strat.get("allow_sundays"))
     else:
@@ -184,6 +211,10 @@ def resolve_campaign_profile(
         "discovery_channels": discovery_channels,
         "sender_name": sender_name,
         "proof_url": proof_url,
+        "trial_url": trial_url,
+        "conversion_goal": conversion_goal,
+        "target_conversions": target_conversions,
+        "handoff_policy": handoff_policy,
         "allow_sundays": allow_sundays,
         "allow_career_roles": allow_career_roles,
         "allow_global_tlds": allow_global_tlds,
@@ -192,6 +223,38 @@ def resolve_campaign_profile(
         "account_tag": account_tag,
         "allow_shared_pool": bool(strat.get("allow_shared_pool", False)),
         "strategy": strat,
+    }
+
+
+def get_campaign_conversion_progress(campaign_id: int) -> Dict[str, Any]:
+    """Counts autonomous trial/deal conversions vs target_conversions for a campaign."""
+    prof = resolve_campaign_profile(campaign_id=campaign_id)
+    target = int(prof.get("target_conversions") or 0)
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT l.id) AS converted
+            FROM leads l
+            LEFT JOIN outreach o ON o.lead_id = l.id
+            WHERE l.campaign_id = ?
+              AND (
+                l.status IN ('trial_active', 'hot_deal_in_progress', 'meeting_booked', 'won')
+                OR COALESCE(o.action_taken, '') LIKE '%TRIAL%'
+              )
+            """,
+            (int(campaign_id),),
+        ).fetchone()
+        converted = int(row["converted"] if row else 0)
+    except Exception:
+        converted = 0
+    finally:
+        conn.close()
+    return {
+        "campaign_id": int(campaign_id),
+        "conversion_goal": prof.get("conversion_goal", "free_trial"),
+        "converted": converted,
+        "target_conversions": target,
     }
 
 
