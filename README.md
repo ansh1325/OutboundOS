@@ -1,8 +1,14 @@
 # OutboundOS
 
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![SQLite WAL](https://img.shields.io/badge/Storage-SQLite_WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/wal.html)
+[![Docker Ready](https://img.shields.io/badge/Docker-ARM64_%2F_x86__64-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
+
 **Self-hosted multi-inbox outbound email, P2P warmup, deliverability verification, and autonomous reply-handling engine.**
 
-Built with Python, FastAPI, asyncio, and SQLite (WAL mode). Supports multi-campaign inbox isolation (`general_b2b`, `job_search`, `missed_call_restoration`) across Google Workspace/Gmail, Outlook/M365, Namecheap PrivateEmail, Zoho, or custom SMTP/IMAP, backed by automatic multi-provider LLM failover (Groq, Gemini, OpenAI, Anthropic, Zhipu GLM, OpenRouter, or local Ollama) on a workstation or Linux VPS (ARM64 / x86_64).
+Built with Python, FastAPI, asyncio, and SQLite (WAL mode) to replace multi-tool SaaS outbound & warmup stacks on your own workstation or `$0–$5/mo` Linux VPS (`ARM64` / `x86_64`). Supports multi-campaign inbox isolation (`general_b2b`, `job_search`, `missed_call_restoration`) across Google Workspace/Gmail, Outlook/M365, Namecheap PrivateEmail, Zoho, or custom SMTP/IMAP, backed by automatic multi-provider LLM failover (Groq, Gemini, OpenAI, Anthropic, Zhipu GLM, OpenRouter, or local Ollama).
 
 ---
 
@@ -205,4 +211,4 @@ python -m unittest discover -s tests -v
 
 ## License
 
-MIT License
+MIT License — if you find OutboundOS useful for your outbound infrastructure, consider giving it a ⭐ to follow upcoming releases!
