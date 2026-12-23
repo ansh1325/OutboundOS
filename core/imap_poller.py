@@ -596,6 +596,8 @@ class IMAPPoller:
                                 to_cc_raw = [self._clean_header(hdr_msg.get("To", "")), self._clean_header(hdr_msg.get("Cc", ""))]
                                 recipients = {addr.strip().lower() for _, addr in email.utils.getaddresses(to_cc_raw) if "@" in (addr or "")}
                                 subj_raw = self._clean_header(hdr_msg.get("Subject", ""))
+                                if "[system test]" in subj_raw.lower() or "new emergency lead:" in subj_raw.lower():
+                                    continue
                                 bare_subj = re.sub(r"^(?:re|fwd?)\s*:\s*", "", subj_raw.lower()).strip()
                                 in_rep = self._clean_header(hdr_msg.get("In-Reply-To", "")).lower()
                                 refs = set(self._clean_header(hdr_msg.get("References", "")).lower().split())

@@ -1038,7 +1038,7 @@ class SequenceManager:
 
         from config import settings
         from core.feedback_loop import second_brain
-        from core.llm_client import llm
+        from core.llm_client import llm, llm_priority
         from core.clean_copywriter import sanitize_body, _safe_company_greeting, _safe_first_name, JARGON_PHRASES
         from core.campaign_profile import resolve_campaign_profile
         profile = resolve_campaign_profile(
@@ -1107,7 +1107,8 @@ STEP GOAL:
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY WINNERS, AVOID PRUNED):\n{heuristics}" if heuristics else ""}
 
 HUMAN VOICE & UTILITY RULES:
-- {extra_ban}Sound unmistakably like a real person ({sender_name}) typing a brief email on Gmail - plain punctuation (zero unicode em-dashes like '—', normal hyphens '-' or commas only), zero corporate sales jargon, and zero uninvited 10-minute call/Calendly pushes!
+- {extra_ban}CRITICAL: The prospect has NEVER replied yet. NEVER thank them for replying, NEVER say 'I understand you have 24/7 coverage', NEVER assume they declined, and NEVER mention 'Active 2026 web presence'.
+- Sound unmistakably like a real person ({sender_name}) typing a brief email on Gmail - plain punctuation (zero unicode em-dashes like '—', normal hyphens '-' or commas only), zero corporate sales jargon, and zero uninvited 10-minute call/Calendly pushes!
 - STRICT ZERO-LIE RULE: NEVER invent recent storms, floods, cleanups, dates, or fake stats ("within 60 seconds before they bounce").
 - STRICT ZERO-PRICING RULE: NEVER mention pricing, dollar amounts, setup fees, or monthly rates ($497, $99, $97, 1-time setup, one-time setup) in cold emails.
 - FORBIDDEN CLICHES: NEVER write "closing this file", "dispatcher is the bottleneck", "Just a quick thought from my end", "since we last spoke", "dial the next shop", "automatic check-in text", "smooth process", "tied up on a job", "walking out the door", "no strings attached", "$4,000-$8,000", "intake log", "capture flow", "photo text-back", "carrier-grade", or "eliminating missed-call revenue".
@@ -1115,10 +1116,11 @@ HUMAN VOICE & UTILITY RULES:
 - Return ONLY JSON with key "body".
 """
                 from core.sales_qa_gate import FAKE_EVENT_REGEX, PLACEHOLDER_PATTERN
-                llm_res = await llm.generate_json(prompt, "You write clear, brief, high-reply B2B follow-ups (30-65 words max) with zero spam phrases or invented events.")
+                with llm_priority("low"):
+                    llm_res = await llm.generate_json(prompt, "You write clear, brief, high-reply B2B follow-ups (30-65 words max) with zero spam phrases or invented events.")
                 raw_body = (llm_res.get("body") or "").strip() if isinstance(llm_res, dict) else ""
                 b_low = raw_body.lower()
-                has_bad = raw_body.count("?") > 1 or bool(PLACEHOLDER_PATTERN.search(raw_body)) or any(tok in b_low for tok in (
+                has_bad = raw_body.count("?") > 1 or "{" in raw_body or "}" in raw_body or bool(PLACEHOLDER_PATTERN.search(raw_body)) or any(tok in b_low for tok in (
                     "riverside st", "maple st", "main st", "aurora award", "water regs", "you posted",
                     "posted last week", "walking out the door", "no strings attached", "pain right now",
                     "$4,000-$8,000", "$4,000‑$8,000", "thought from my end", "before dialing the next",
@@ -1130,6 +1132,9 @@ HUMAN VOICE & UTILITY RULES:
                     "since we last spoke", "our system", "closing this file", "dispatcher is the bottleneck", "within 60 seconds",
                     "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo",
                     "$497", "$99", "$97", "1-time setup", "one-time setup", "carrier-grade", "eliminating missed-call revenue",
+                    "i understand you've got", "i understand you have 24/7", "thanks for letting me know",
+                    "appreciate your reply", "active 2026 web presence", "hope you're doing well",
+                    "highlight how", "step goal", "verified website detail",
                 ))
                 import re as _re
                 g_fix = _re.match(r"^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s+(.+)$", raw_body, _re.IGNORECASE | _re.DOTALL)

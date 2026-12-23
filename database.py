@@ -290,6 +290,7 @@ def init_db():
         ("next_action_at", "TIMESTAMP"),
         ("custom_demo_url", "TEXT DEFAULT ''"),
         ("rescue_attempted_at", "TIMESTAMP"),
+        ("company_intel", "TEXT DEFAULT ''"),
     ):
         if col_name not in existing_lead_cols:
             cursor.execute(f"ALTER TABLE leads ADD COLUMN {col_name} {col_def}")
@@ -582,13 +583,15 @@ def save_lead(campaign_id: int, lead_data: dict) -> int:
         if existing_id is not None:
             lead_id = existing_id
         else:
+            raw_intel = lead_data.get("company_intel") or ""
+            intel_str = json.dumps(raw_intel) if isinstance(raw_intel, (dict, list)) else str(raw_intel)
             cursor.execute("""
             INSERT INTO leads (
                 campaign_id, company_name, website, email, phone, location, rating, review_count,
                 social_profiles, lead_score, decision_maker, mx_valid, site_signal,
-                email_confidence, email_verification_status, domain_pattern
+                email_confidence, email_verification_status, domain_pattern, company_intel
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 campaign_id,
                 company_name or "Unknown",
@@ -602,10 +605,11 @@ def save_lead(campaign_id: int, lead_data: dict) -> int:
                 lead_data.get("lead_score", 0),
                 lead_data.get("decision_maker", ""),
                 1 if lead_data.get("mx_valid", True) else 0,
-                (lead_data.get("site_signal") or lead_data.get("pitch_angle") or "")[:300],
+                (lead_data.get("site_signal") or lead_data.get("pitch_angle") or "")[:450],
                 int(lead_data.get("email_confidence") or 0),
                 str(lead_data.get("email_verification_status") or ""),
                 str(lead_data.get("domain_pattern") or ""),
+                intel_str[:2500],
             ))
             lead_id = cursor.lastrowid
 

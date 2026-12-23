@@ -1,13 +1,38 @@
+import contextvars
+from contextlib import contextmanager
 import json
+import re
 import time
 import httpx
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from config import settings
 import os
 
+_LLM_PRIORITY_CTX: contextvars.ContextVar[str] = contextvars.ContextVar("llm_priority", default="standard")
+
+
+@contextmanager
+def llm_priority(level: str):
+    """Context manager tagging outbound/reply LLM calls ('high' reserves final Groq RPD; 'low' yields)."""
+    tok = _LLM_PRIORITY_CTX.set(level)
+    try:
+        yield
+    finally:
+        _LLM_PRIORITY_CTX.reset(tok)
+
 _GROQ_TPD_EXHAUSTED_UNTIL: Dict[str, float] = {}
+_GROQ_REMAINING_REQ: Dict[str, int] = {}
 _OLLAMA_UNAVAILABLE_UNTIL: float = 0.0
 _GROQ_LOOP_LOCKS: Dict[int, Any] = {}
+_SMALL_LOCAL_MODEL_RE = re.compile(r"(?:^|[:\-_])(?:0?\.\d+|[1-6](?:\.\d+)?)b(?:\b|$)|(?:tiny|nano|mini)\b", re.IGNORECASE)
+
+
+def is_capable_local_model(model_name: str) -> bool:
+    """Rejects sub-7B local models (e.g. llama3.2:1b) from writing external prospect copy or JSON."""
+    nm = (model_name or "").strip().lower()
+    if not nm:
+        return False
+    return not bool(_SMALL_LOCAL_MODEL_RE.search(nm))
 
 
 def _get_groq_lock():
@@ -41,12 +66,37 @@ class LLMClient:
         self.ollama_model = settings.OLLAMA_MODEL
         self.provider = settings.DEFAULT_LLM_PROVIDER
 
-    async def generate_json(self, prompt: str, system_prompt: str = "") -> Dict[str, Any]:
+    def _get_groq_keys(self) -> List[str]:
+        keys: List[str] = []
+        raw_multi = (os.getenv("GROQ_API_KEYS") or "").strip()
+        for cand in ([self.groq_key] + ([k.strip() for k in raw_multi.split(",") if k.strip()] if raw_multi else [])):
+            if cand and cand not in keys:
+                keys.append(cand)
+        return keys
+
+    def get_quota_status(self) -> Dict[str, Any]:
+        now_m = time.monotonic()
+        keys = self._get_groq_keys()
+        models = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+        avail = 0
+        for ki in range(len(keys)):
+            for m in models:
+                if _GROQ_TPD_EXHAUSTED_UNTIL.get(f"{ki}:{m}", 0.0) <= now_m:
+                    avail += 1
+        return {
+            "groq_keys": len(keys),
+            "active_groq_slots": avail,
+            "remaining_requests": dict(_GROQ_REMAINING_REQ),
+        }
+
+    async def generate_json(self, prompt: str, system_prompt: str = "", priority: str = "") -> Dict[str, Any]:
         """Generates a structured JSON response from the chosen LLM provider."""
+        eff_priority = priority or _LLM_PRIORITY_CTX.get()
         text_resp = await self.generate_text(
             prompt=f"{prompt}\n\nIMPORTANT: Return ONLY a valid JSON object. Do not include markdown code block syntax if possible, just raw JSON.",
             system_prompt=system_prompt,
             json_mode=True,
+            priority=eff_priority,
         )
         try:
             clean_text = text_resp.strip()
@@ -73,13 +123,14 @@ class LLMClient:
                 pass
             return {"raw_response": text_resp}
 
-    async def generate_text(self, prompt: str, system_prompt: str = "", json_mode: bool = False) -> str:
+    async def generate_text(self, prompt: str, system_prompt: str = "", json_mode: bool = False, priority: str = "") -> str:
+        eff_priority = priority or _LLM_PRIORITY_CTX.get()
         prov = (self.provider or "auto").lower().strip()
         # Try explicit preferred provider first, then fall back across any configured real providers cleanly
         providers_ordered = []
         preferred_map = {
             "glm": ("glm", self.zhipu_key, self._call_zhipu_glm),
-            "groq": ("groq", self.groq_key, self._call_groq),
+            "groq": ("groq", self.groq_key or (os.getenv("GROQ_API_KEYS") or "").strip(), self._call_groq),
             "cerebras": ("cerebras", self.cerebras_key, self._call_cerebras),
             "gemini": ("gemini", self.gemini_key, self._call_gemini),
             "nvidia": ("nvidia", self.nvidia_key, self._call_nvidia),
@@ -98,23 +149,28 @@ class LLMClient:
             if not key:
                 continue
             try:
-                if name in ("groq", "glm", "openrouter", "openai", "cerebras", "nvidia"):
+                if name == "groq":
+                    return await caller(prompt, system_prompt, json_mode=json_mode, priority=eff_priority)
+                if name in ("glm", "openrouter", "openai", "cerebras", "nvidia"):
                     return await caller(prompt, system_prompt, json_mode=json_mode)
                 return await caller(prompt, system_prompt)
             except Exception as e:
                 print(f"[LLM] {name} call failed: {e}, falling back...")
 
-        # Local Ollama (Completely unlimited, 100% offline — cache refusal for 5 mins to prevent 2-3s connect stalls)
+        # Local Ollama: ONLY allow >=7B capable models (never let 1B/3B models write emails or JSON)
         global _OLLAMA_UNAVAILABLE_UNTIL
         if time.monotonic() >= _OLLAMA_UNAVAILABLE_UNTIL:
             try:
                 async with httpx.AsyncClient(timeout=2.0) as client:
                     resp = await client.get(f"{self.ollama_url}/api/tags")
                     if resp.status_code == 200:
-                        models = [m.get("name") for m in (resp.json().get("models") or []) if m.get("name")]
+                        all_models = [m.get("name") for m in (resp.json().get("models") or []) if m.get("name")]
+                        models = [m for m in all_models if is_capable_local_model(m)]
                         if models:
-                            chosen = self.ollama_model if self.ollama_model in models else models[0]
+                            chosen = self.ollama_model if (self.ollama_model in models and is_capable_local_model(self.ollama_model)) else models[0]
                             return await self._call_ollama(prompt, system_prompt, model_override=chosen, json_mode=json_mode)
+                        if all_models:
+                            print(f"[LLM] Skipping sub-7B local Ollama models {all_models} to protect outbound copy quality.")
                 _OLLAMA_UNAVAILABLE_UNTIL = time.monotonic() + 300.0
             except Exception as oe:
                 print(f"[LLM] Ollama fallback notice: {oe}")
@@ -147,28 +203,42 @@ class LLMClient:
                 return data["choices"][0]["message"]["content"]
             raise Exception(f"GLM API Error {resp.status_code}: {resp.text}")
 
-    async def _call_groq(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
+    async def _call_groq(self, prompt: str, system_prompt: str, json_mode: bool = False, priority: str = "standard") -> str:
         import asyncio as _asyncio
         import re as _re
         url = "https://api.groq.com/openai/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {self.groq_key}"}
+        keys = self._get_groq_keys()
+        if not keys:
+            raise Exception("No GROQ_API_KEY configured")
+
         candidate_models = []
         for m in (
             self.groq_model,
             "openai/gpt-oss-120b",
+            "qwen/qwen3.8-27b",
             "openai/gpt-oss-20b",
             "llama-3.3-70b-versatile",
             "llama-3.1-8b-instant",
-            "qwen/qwen3.8-27b",
         ):
             if m and m not in candidate_models:
                 candidate_models.append(m)
 
         last_err = None
         now_mono = time.monotonic()
-        active_models = [m for m in candidate_models if _GROQ_TPD_EXHAUSTED_UNTIL.get(m, 0.0) <= now_mono]
-        if not active_models:
-            raise Exception("All Groq models in daily TPD cooldown")
+        reserve_floor = 12 if priority in ("low", "bulk") else 0
+        slots: List[tuple] = []
+        for ki, gkey in enumerate(keys):
+            for model_name in candidate_models:
+                slot_k = f"{ki}:{model_name}"
+                if _GROQ_TPD_EXHAUSTED_UNTIL.get(slot_k, 0.0) > now_mono:
+                    continue
+                rem_known = _GROQ_REMAINING_REQ.get(slot_k)
+                if reserve_floor and rem_known is not None and rem_known <= reserve_floor:
+                    continue
+                slots.append((ki, gkey, model_name, slot_k))
+
+        if not slots:
+            raise Exception("All Groq models in daily TPD cooldown or reserved for high-priority replies")
 
         # Serializing Groq calls prevents parallel web crawls from bursting past the 8,000 TPM cap at once
         async with _get_groq_lock():
@@ -176,9 +246,13 @@ class LLMClient:
                 for round_idx in range(2):
                     saw_rpm_limit = False
                     best_wait = 2.0
-                    for model_name in active_models:
-                        if _GROQ_TPD_EXHAUSTED_UNTIL.get(model_name, 0.0) > time.monotonic():
+                    for ki, gkey, model_name, slot_k in slots:
+                        if _GROQ_TPD_EXHAUSTED_UNTIL.get(slot_k, 0.0) > time.monotonic():
                             continue
+                        rem_now = _GROQ_REMAINING_REQ.get(slot_k)
+                        if reserve_floor and rem_now is not None and rem_now <= reserve_floor:
+                            continue
+                        headers = {"Authorization": f"Bearer {gkey}"}
                         payload = {
                             "model": model_name,
                             "messages": [
@@ -194,6 +268,9 @@ class LLMClient:
                         if resp.status_code == 400 and json_mode and any(tok in resp.text.lower() for tok in ("response_format", "json_validate_failed", "failed_generation")):
                             payload.pop("response_format", None)
                             resp = await client.post(url, headers=headers, json=payload)
+                        rem_hdr = resp.headers.get("x-ratelimit-remaining-requests")
+                        if rem_hdr is not None and str(rem_hdr).isdigit():
+                            _GROQ_REMAINING_REQ[slot_k] = int(rem_hdr)
                         if resp.status_code == 200:
                             return resp.json()["choices"][0]["message"]["content"]
                         last_err = f"Groq API error {resp.status_code} ({model_name}): {resp.text[:220]}"
@@ -213,13 +290,14 @@ class LLMClient:
                                     parsed_s = hrs * 3600.0 + mins * 60.0 + secs
                                     if parsed_s > 0:
                                         wait_tpd = max(wait_tpd, parsed_s)
-                                _GROQ_TPD_EXHAUSTED_UNTIL[model_name] = time.monotonic() + min(max(wait_tpd, 300.0), 3600.0)
+                                _GROQ_TPD_EXHAUSTED_UNTIL[slot_k] = time.monotonic() + min(max(wait_tpd, 300.0), 3600.0)
+                                _GROQ_REMAINING_REQ[slot_k] = 0
                                 continue
                             saw_rpm_limit = True
                             best_wait = max(best_wait, min(max(ra, 1.5), 12.0))
                             continue
                         if resp.status_code == 404:
-                            _GROQ_TPD_EXHAUSTED_UNTIL[model_name] = time.monotonic() + 3600.0
+                            _GROQ_TPD_EXHAUSTED_UNTIL[slot_k] = time.monotonic() + 86400.0
                             continue
                         if resp.status_code != 503:
                             break

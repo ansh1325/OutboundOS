@@ -45,6 +45,17 @@ HALLUCINATION_PHRASES = (
     "live for a few",
     "found a issue",
     "found an issue with the",
+    "highlight how voicemails",
+    "dispatch clarity note",
+    "explain how an automated",
+    "active 2026 web presence",
+    "verified 90-day live site activity",
+    "hope you're doing well",
+    "missed call text to help with",
+    "step goal",
+    "verified website detail",
+    "i understand you've got",
+    "i understand you have 24/7",
 )
 
 JARGON_PHRASES = (

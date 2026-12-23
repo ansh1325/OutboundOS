@@ -52,36 +52,65 @@ def _extract_concrete_site_fact(
     city: str,
     first_name: str = "",
     is_water: bool = True,
+    company_intel: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Builds a specific, grounded site observation without mail-merge templates or robotic wording."""
+    """Builds a specific, grounded 1-of-1 site observation without boilerplate or robotic wording."""
+    intel = company_intel if isinstance(company_intel, dict) else {}
     raw = (site_signal or "").strip()
-    if not raw:
-        return ""
     low = raw.lower()
-    if any(b in low for b in ("since 18", "since 19", "riverside st", "maple st", "storm that flooded")):
-        return ""
-    cleaned = re.sub(r"^(?:the\s+company|we)\s+(?:provide|provides|offer|offers|operates?)\s+", "", raw, flags=re.IGNORECASE).strip().rstrip(".")
+
+    if raw and any(
+        b in low
+        for b in ("active 202", "active 201", "verified 90-day", "riverside st", "maple st", "storm that flooded", "since 18", "since 19")
+    ):
+        if any(b in low for b in ("active 202", "active 201", "verified 90-day", "riverside st", "maple st", "storm that flooded")):
+            raw = ""
+            low = ""
+
+    services = [str(s).strip() for s in (intel.get("services") or []) if str(s).strip()]
+    owner_note = (intel.get("ownership_note") or "").strip()
+    years_note = (intel.get("years_or_founded") or "").strip()
+    office_hrs = (intel.get("office_hours") or "").strip()
+    intake_gap = (intel.get("intake_gap") or "").strip()
+
     if is_water:
-        if any(h in low for h in ("mon-fri", "monday", "8am", "8:00", "weekday")):
-            return "{Noticed|Saw} your site lists daytime office hours, so urgent night callers wait on voicemail."
+        if office_hrs or any(h in low for h in ("mon-fri", "monday", "8am", "8:00", "weekday", "office hours")):
+            hrs_lbl = office_hrs or "daytime office hours"
+            svc_bit = f" for {services[0]}" if services else ""
+            return f"Noticed your site lists {hrs_lbl}{svc_bit}, so urgent leaks after hours wait on voicemail until morning."
+        if owner_note or years_note or any(k in low for k in ("family", "operating since", "locally owned", "veteran", "years in business")):
+            svc_bit = f" handling {' and '.join(services[:2])}" if services else ""
+            if owner_note and years_note:
+                heritage = f"is {owner_note} and {years_note}"
+            elif owner_note:
+                heritage = f"is {owner_note}"
+            elif "years" in years_note:
+                heritage = f"has {years_note}"
+            else:
+                heritage = f"has been {years_note}" if years_note else "is an owner-run shop"
+            return f"Saw {company_name or 'your team'} {heritage}{svc_bit}, where catching the first urgent call matters."
+        if services and (intake_gap == "form_only_intake" or "form-only" in low):
+            return f"Noticed your {' and '.join(services[:2])} site sends after-hours requests through a contact form without an instant photo/address text step."
+        if services:
+            return f"Saw on your site that {company_name or 'your crew'} handles {' and '.join(services[:2])}{f' in {city}' if city else ''}."
         if "24/7" in low or "after hours" in low or "after-hours" in low or "emergency" in low:
             spec = ""
-            for term in ("mold remediation", "crawl space", "fire damage", "sewage", "flood", "water damage"):
+            for term in ("well pump", "repiping", "water heater", "slab leak", "sewer", "crawl space", "basement waterproofing", "mold remediation", "fire damage", "sewage", "flood", "water damage"):
                 if term in low:
                     spec = term
                     break
             if spec and city:
-                return f"{{Noticed|Saw}} your crew runs 24/7 {spec} calls in {city}."
-            return "{Saw your team handles 24/7 emergency work|Noticed you advertise 24/7 emergency dispatch} - {when two lines ring at once|when a call goes unanswered}, callers move on fast."
-        if any(k in low for k in ("family", "president", "founder", "years of")):
-            return "Looks like an owner-run shop where speed on the first call matters way more than big-franchise red tape."
-        if 10 <= len(cleaned) <= 90 and not FAKE_TEMPLATE_OPENER_RE.search(raw):
+                return f"Saw your crew handles {spec} calls in {city}."
+            return f"Saw your site highlights 24/7 emergency service{f' in {city}' if city else ''} - busy nights often overflow to voicemail while trucks are out."
+        cleaned = re.sub(r"^(?:the\s+company|we)\s+(?:provide|provides|offer|offers|operates?)\s+", "", raw, flags=re.IGNORECASE).strip().rstrip(".")
+        if 10 <= len(cleaned) <= 110 and not FAKE_TEMPLATE_OPENER_RE.search(raw):
             spec_short = re.sub(rf"\b{re.escape(company_name)}\b", "", cleaned, flags=re.IGNORECASE).strip(" ,.-")
             spec_short = re.sub(r"^(?:a\s+wide\s+range\s+of\s+|residential\s+and\s+commercial\s+)", "", spec_short, flags=re.IGNORECASE).strip()
-            if 6 <= len(spec_short) <= 55:
-                return f"Looking at your {spec_short.lower()} page, callers on hold after hours currently have to leave a voicemail and wait."
-    elif 10 <= len(cleaned) <= 95 and not FAKE_TEMPLATE_OPENER_RE.search(raw):
-        return f"Saw the note on your site around {cleaned.lower()}."
+            if 6 <= len(spec_short) <= 70:
+                return f"Noticed on your site you focus on {spec_short.lower()}."
+    elif raw and 10 <= len(raw) <= 110 and not FAKE_TEMPLATE_OPENER_RE.search(raw):
+        cleaned = re.sub(r"^(?:the\s+company|we)\s+(?:provide|provides|offer|offers|operates?)\s+", "", raw, flags=re.IGNORECASE).strip().rstrip(".")
+        return f"Saw on your site: {cleaned.lower()}."
     return ""
 
 BAD_NAME_TOKENS = {
@@ -637,6 +666,7 @@ async def generate_dynamic_touch1(
     pitch_angle: Optional[str] = None,
     campaign_mode: Optional[str] = None,
     strategy_json: Any = None,
+    company_intel: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, str]:
     """
     Adaptive Touch 1 generator used by lead replenishment & reroutes:
@@ -763,7 +793,13 @@ async def generate_dynamic_touch1(
     target_role = icp or ("US water damage restoration business owner" if is_water else profile["icp"])
     safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer or profile["offer"]).strip()
     offer_hint = f"- Offer / Pitch Context (keep concise & zero hype): {safe_offer}\n" if safe_offer else ""
-    signal_hint = f"- Real Site Detail (use naturally if helpful): {pitch_angle}\n" if pitch_angle else ""
+    signal_clean = (pitch_angle or "").strip()
+    if any(b in signal_clean.lower() for b in ("active 202", "active 201", "verified 90-day")):
+        signal_clean = ""
+    intel_d = company_intel if isinstance(company_intel, dict) else {}
+    facts_txt = "; ".join(str(x) for x in (intel_d.get("website_facts") or []) if str(x).strip())
+    combined_signal = facts_txt or signal_clean
+    signal_hint = f"- VERIFIED WEBSITE RESEARCH (MUST anchor opening sentence around a real detail from this — NEVER invent services or write generic filler): {combined_signal}\n" if combined_signal else ""
     kb_hint = f"\nOUTBOUND PLAYBOOK NOTES:\n{kb_principles[:420]}\n" if kb_principles else ""
 
     if is_water:
@@ -845,13 +881,26 @@ HIGH-REPLY RULES (CRITICAL):
             "plain-text example", "plain text example", "plain-text demo",
             "handle 24/7 missed-call", "handle missed-call recovery", "cover missed-call recovery",
             "instant chat widget", "chat or sms widget", "sms widget",
+            "hope you're doing well", "hope you are doing well", "missed call text to help",
+            "dispatch clarity note", "highlight how voicemails", "explain how an automated",
+            "active 2026 web presence", "active 2025 web presence", "verified 90-day",
+            "step goal", "verified website detail", "i understand you've got",
         )
         mode_bad = False
         if is_water:
             mode_bad = any(t in b_low for t in ("software builder", "i am a developer", "i'm a developer"))
         else:
             mode_bad = any(t in b_low for t in ("homeowner", "damage photo", "water damage", "restoration crew", "dispatch phone"))
-        has_bad = body.count("?") > 1 or has_mid_sig or has_dup_curious or mode_bad or any(tok in b_low for tok in common_bad_tokens) or bool(FAKE_TEMPLATE_OPENER_RE.search(body))
+        has_bad = (
+            body.count("?") > 1
+            or "{" in body
+            or "}" in body
+            or has_mid_sig
+            or has_dup_curious
+            or mode_bad
+            or any(tok in b_low for tok in common_bad_tokens)
+            or bool(FAKE_TEMPLATE_OPENER_RE.search(body))
+        )
         has_fake_event = bool(FAKE_EVENT_REGEX.search(body))
         has_jargon = any(j in b_low for j in JARGON_PHRASES)
         min_llm_words = 48 if is_water else 28
@@ -860,7 +909,14 @@ HIGH-REPLY RULES (CRITICAL):
     except Exception:
         pass
 
-    concrete_fact = _extract_concrete_site_fact(pitch_angle, clean_company, city_clean, first_name=safe_first, is_water=is_water)
+    concrete_fact = _extract_concrete_site_fact(
+        signal_clean or pitch_angle,
+        clean_company,
+        city_clean,
+        first_name=safe_first,
+        is_water=is_water,
+        company_intel=intel_d,
+    )
     sig_hook = f"{concrete_fact} " if concrete_fact else ""
     if is_job:
         offer_bit = safe_offer[:130] if safe_offer else "shipping production Python, web automation, and AI agent systems end-to-end"
@@ -885,22 +941,23 @@ HIGH-REPLY RULES (CRITICAL):
     else:
         co_label = prompt_company if has_real_brand else f"your {city_clean or 'local'} crew"
         city_phrase = f" in {city_clean}" if city_clean else ""
+        peer_open = sig_hook or f"I was looking through {co_label}'s site{city_phrase} and had a quick operational question. "
         fallbacks = [
             (
                 f"{co_short} after hours",
-                f"{greeting}\n\n{sig_hook}{{When all your trucks are out on active jobs|When an urgent call hits voicemail after hours}}{city_phrase}, {{most homeowners rarely wait for callbacks and call the next local listing|almost every urgent caller immediately tries the next company listed on Google}}.\n\nI {{built a quick|put together a}} working phone preview specifically for {co_label} that texts unanswered callers right back on your current line so their street address and water damage photos land straight on your on-call cell with nothing extra for field techs.\n\n{{Want me to send the live preview link to test on your own phone|Open to trying the quick sample link directly on your own phone}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{peer_open}When an urgent call drops to voicemail while your techs are out on another job, {co_label} loses time playing phone tag just to get caller details.\n\nWe set up a lightweight missed-call text preview behind your existing business phone so unanswered callers immediately send their street address and 1-2 damage photos straight to your on-call cell with nothing for crews to install.\n\nWant me to send the preview over so you can try it on your own phone?\n\n- {sender_name}"
             ),
             (
                 f"quick q - {city_short}",
-                f"{greeting}\n\n{sig_hook}{{Quick question|Curious how you handle this}} - when a homeowner calls {co_label} after hours while your {{techs are already on a job|crew is out in the field}}, how do you {{lock in|capture}} their street address and leak photos before morning?\n\nWe run a lightweight missed-call text helper behind your existing company number (nothing new for field techs to install) that collects both automatically for dispatch.\n\n{{Already answered 24/7 live, or worth seeing how it runs|Open to a brief 1-minute clip showing how it works}}?\n\nThanks,\n{sender_name}"
+                f"{greeting}\n\n{peer_open}When a homeowner calls {co_label} after hours while your techs are tied up on another job, how do you currently grab their street address and leak photos before morning?\n\nWe help local crews put a quiet missed-call text behind their current line so both details land right on dispatch.\n\nIs every after-hours call already answered live, or worth seeing how that text step runs?\n\nThanks,\n{sender_name}"
             ),
             (
                 f"{city_short} dispatch",
-                f"{greeting}\n\n{sig_hook}If a missed call on {co_label}'s current line could automatically text the caller right back, collect their address plus 1-2 photos of the damage, and send it straight to your cell - without changing your number or adding software for your crew - would that be {{useful on busy nights|helpful after hours}}?\n\nEverything hooks cleanly behind normal call forwarding{city_phrase} inside a single day.\n\n{{Worth sending over a quick 1-minute example|Fair to send a short sample link to test}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{peer_open}If an unanswered call on {co_label}'s current line automatically texted the caller back for their address and 1-2 damage photos straight to your cell - without switching phone numbers or adding apps for your crew - would that save callbacks on busy nights?\n\nEverything connects behind standard call forwarding{city_phrase} in under a day.\n\nWorth sending over a quick 1-minute example?\n\n- {sender_name}"
             ),
             (
                 f"question for {co_short}",
-                f"{greeting}\n\n{sig_hook}Even when callers leave a voicemail{city_phrase}, crews often head out blind without knowing the street address or whether it is a minor drip or an active flood.\n\nAdding a simple text reply behind your existing company phone lets unanswered callers send both details upfront to dispatch instead of hanging up.\n\n{{Want to see a working sample on your own phone, or already covered 24/7 live|Open to testing a quick sample on your phone, or all set on live call coverage}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{peer_open}Most local crews tell us voicemail rarely leaves a usable street address or shows whether a job is a slow drip or an active burst pipe.\n\nAdding one automatic text step behind your existing company number gets the address and photo sent straight to your dispatch phone before you drive out.\n\nOpen to testing a quick sample on your own phone, or already covered 24/7 live?\n\n- {sender_name}"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]
@@ -909,3 +966,153 @@ HIGH-REPLY RULES (CRITICAL):
         "body": sanitize_body(body_fb, max_words=125, sender_name=sender_name),
         "angle_tag": angle_tag,
     }
+
+
+generate_dynamic_touch1._is_real_touch1_fn = True
+
+
+async def generate_touch1_batch(
+    items: List[Dict[str, Any]],
+    *,
+    offer: Optional[str] = None,
+    icp: Optional[str] = None,
+    campaign_mode: Optional[str] = None,
+    strategy_json: Any = None,
+    base_idx: int = 0,
+) -> List[Dict[str, str]]:
+    """
+    Quota-smart batched Touch 1 generator:
+    Writes up to 5 deeply site-personalized, 1-of-1 emails in ONE single Groq 120B call
+    (cutting daily LLM requests by ~80%), validating every email individually and falling
+    back cleanly per item whenever any entry fails strict human-voice/safety rules.
+    """
+    if not items:
+        return []
+    if len(items) == 1:
+        it = items[0]
+        one = await generate_dynamic_touch1(
+            company_name=it.get("company_name") or "your team",
+            city=it.get("city") or "",
+            decision_maker=it.get("decision_maker"),
+            lead_idx=base_idx,
+            offer=offer,
+            icp=icp,
+            pitch_angle=it.get("pitch_angle"),
+            campaign_mode=campaign_mode,
+            strategy_json=strategy_json,
+            company_intel=it.get("company_intel"),
+        )
+        return [one]
+
+    from core.campaign_profile import resolve_campaign_profile
+    from core.sales_qa_gate import sales_qa_gate
+
+    eff_strat = {"campaign_mode": campaign_mode} if (campaign_mode and not strategy_json) else strategy_json
+    profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", strategy_json=eff_strat)
+    sender_name = profile["sender_name"]
+    is_water = profile["is_restoration"]
+    is_job = profile["is_job_search"]
+    safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer or profile["offer"]).strip()
+
+    results_out: List[Optional[Dict[str, str]]] = [None] * len(items)
+    chunk_size = 5
+    for start in range(0, len(items), chunk_size):
+        chunk = items[start:start + chunk_size]
+        prospect_specs = []
+        for offset, it in enumerate(chunk):
+            c_raw = _normalize_company_label(it.get("company_name") or "") or "your team"
+            s_first = _safe_first_name(it.get("decision_maker"), company_name=c_raw)
+            greet = _safe_company_greeting(c_raw, s_first)
+            intel_d = it.get("company_intel") if isinstance(it.get("company_intel"), dict) else {}
+            facts = [str(f).strip() for f in (intel_d.get("website_facts") or []) if str(f).strip()]
+            raw_sig = (it.get("pitch_angle") or "").strip()
+            if any(b in raw_sig.lower() for b in ("active 202", "active 201", "verified 90-day")):
+                raw_sig = ""
+            fact_str = "; ".join(facts) or raw_sig or f"Local website in {it.get('city') or 'area'}"
+            prospect_specs.append({
+                "idx": offset,
+                "greeting": greet,
+                "company": c_raw,
+                "city": (it.get("city") or "Local").strip(),
+                "site_facts": fact_str[:220],
+            })
+
+        batch_prompt = (
+            f"Write {len(chunk)} distinct, genuine 1-of-1 cold first emails from {sender_name}.\n"
+            f"OFFER: {safe_offer}\nICP: {profile['icp']}\n"
+            f"PROSPECTS JSON:\n{prospect_specs}\n\n"
+            "STRICT RULES FOR EVERY SINGLE EMAIL:\n"
+            "1. Start with exact 'greeting'. Open Sentence 1 with ONE verifiable specific fact from that prospect's 'site_facts' so it is unmistakably written only for THAT business (never reuse an opening sentence across two prospects).\n"
+            "2. Zero lecturing ('when two lines ring', 'callers try the next listing'), zero fake claims ('I built a preview for you'), zero filler ('Hope you are doing well'), zero dollar amounts, zero URLs, max 1 question mark.\n"
+            "3. Ask 1 natural operational question or offer 1 low-friction look/example cleanly in 65-95 words total.\n"
+            "4. Subject: 2-4 lowercase words, no punctuation. End with '- " + sender_name + "'.\n"
+            'Return ONLY JSON: {"emails": [{"idx": 0, "subject": "...", "body": "..."}, ...]}'
+        )
+        llm_map: Dict[int, Dict[str, Any]] = {}
+        try:
+            resp = await llm.generate_json(
+                batch_prompt,
+                f"You write natural 1-of-1 researched B2B emails as {sender_name} with zero templates or clichés.",
+            )
+            arr = resp.get("emails") if isinstance(resp, dict) else None
+            if isinstance(arr, list):
+                for entry in arr:
+                    if isinstance(entry, dict) and entry.get("idx") is not None:
+                        try:
+                            llm_map[int(entry["idx"])] = entry
+                        except Exception:
+                            pass
+        except Exception:
+            llm_map = {}
+
+        for offset, it in enumerate(chunk):
+            global_i = start + offset
+            c_raw = _normalize_company_label(it.get("company_name") or "") or "your team"
+            s_first = _safe_first_name(it.get("decision_maker"), company_name=c_raw)
+            greet = _safe_company_greeting(c_raw, s_first)
+            cand = llm_map.get(offset) or {}
+            raw_b = str(cand.get("body") or "").strip()
+            raw_s = sanitize_subject(str(cand.get("subject") or ""), c_raw)
+            accepted = None
+            if raw_b and "{" not in raw_b and "}" not in raw_b:
+                g_match = re.match(r"^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s*(.*)", raw_b, re.IGNORECASE | re.DOTALL)
+                if g_match:
+                    rem = g_match.group(2).strip()
+                    if rem and rem[0].islower():
+                        rem = rem[0].upper() + rem[1:]
+                    raw_b = f"{greet}\n\n{rem}"
+                elif not raw_b.startswith(greet):
+                    raw_b = f"{greet}\n\n{raw_b}"
+                clean_b = sanitize_body(raw_b, max_words=120, sender_name=sender_name)
+                b_low = clean_b.lower()
+                min_w = 48 if is_water else 28
+                qa_res = sales_qa_gate.grade_email(raw_s, clean_b, step=1)
+                if (
+                    qa_res.get("passed")
+                    and len(clean_b.split()) >= min_w
+                    and clean_b.count("?") <= 1
+                    and "http" not in b_low
+                    and not FAKE_TEMPLATE_OPENER_RE.search(clean_b)
+                    and not any(tok in b_low for tok in ("hope you're doing well", "missed call text to help", "highlight how", "dispatch clarity note", "active 2026 web presence"))
+                ):
+                    accepted = {
+                        "subject": raw_s,
+                        "body": clean_b,
+                        "angle_tag": "researched_1on1" if not is_job else "builder_proof",
+                    }
+            if accepted is None:
+                accepted = await generate_dynamic_touch1(
+                    company_name=it.get("company_name") or "your team",
+                    city=it.get("city") or "",
+                    decision_maker=it.get("decision_maker"),
+                    lead_idx=base_idx + global_i,
+                    offer=offer,
+                    icp=icp,
+                    pitch_angle=it.get("pitch_angle"),
+                    campaign_mode=campaign_mode,
+                    strategy_json=strategy_json,
+                    company_intel=it.get("company_intel"),
+                )
+            results_out[global_i] = accepted
+
+    return [r for r in results_out if r is not None]

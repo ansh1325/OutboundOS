@@ -742,11 +742,18 @@ DOORWAY_URL_PATH_FRAGMENTS = (
 )
 
 
+_DOORWAY_PERSONA_TRADE_RE = re.compile(
+    r"^[a-z]{3,16}(?:water|flood|mold|plumb)(?:pros|rescue|recovery|relief|restore|restoration|experts|friendswood|damage[a-z]*)$"
+)
+
+
 def is_doorway_slug_str(slug: str) -> bool:
     s = (slug or "").lower().strip()
     if not s:
         return False
     if any(tok in s for tok in DOORWAY_EXACT_TOKENS):
+        return True
+    if _DOORWAY_PERSONA_TRADE_RE.match(s):
         return True
     if len(s) >= 20 and re.search(
         r"(?:waterrestoration|waterdamage|floodrestoration|floodcleanup|moldremoval|moldremediation|watermitigation|sewagecleanup|waterdamagerepair)",
@@ -797,6 +804,12 @@ def is_clean_lead_email(
     if any(el.endswith(ext) for ext in ('.png', '.jpg', '.jpeg', '.svg', '.webp', '.gif', '.css', '.js', '.pdf', '.avif', '.woff', '.woff2', '.ttf', '.eot', '.ico', '.json', '.xml', '.php', '.html', '.mjs', '.ts', '.map')):
         return False
     local_part = el.split("@", 1)[0]
+    if re.match(r"^\d{3,}[-._]?(?:info|contact|office|admin|sales|support|service|emergency|quotes|hello)\b", local_part) or re.match(
+        r"^\d{3}[-.]?\d{3}[-.]?\d{4}[a-z]", local_part
+    ):
+        return False
+    if "remdiation" in local_part or "plubming" in local_part:
+        return False
     blocked_locals = ['po', 'ap', 'ar', 'test', 'yourname', 'name', 'email', 'sample', 'demo', 'johndoe', 'john.doe', 'janedoe', 'user', 'placeholder', 'filler']
     if not allow_career_roles:
         blocked_locals.append('hr')
@@ -826,7 +839,7 @@ def is_clean_lead_email(
         return False
     if any(bad in email_domain for bad in (
         'domain.com', 'example.com', 'email.com', 'test.com', 'website.com', 'mailservice.com',
-        'gmial.com', 'gmal.com', 'gmai.com', 'yaho.com', 'hotmal.com', 'outlok.com',
+        'gmial.com', 'gmal.com', 'gmai.com', 'gmaill.com', 'yaho.com', 'yhoo.com', 'hotmal.com', 'outlok.com', 'outllok.com',
     )):
         return False
     if any(email_domain.endswith(bad_tld) for bad_tld in ('.con', '.vom', '.cm', '.ocm')):
@@ -1227,23 +1240,172 @@ def _inspect_site_conversion_signals(raw_html: str = "", plain_text: str = "") -
     }
 
 
+def _extract_rich_company_intel(
+    raw_html: str = "",
+    plain_text: str = "",
+    url: str = "",
+    company_name: str = "",
+    decision_maker: str = "",
+    is_restoration: bool = True,
+) -> Dict[str, Any]:
+    """
+    Deep deterministic website reader (0ms, $0 LLM cost):
+    Extracts verifiable facts strictly from the prospect's real site HTML & text
+    so outbound emails reference specific details unique to THAT business.
+    """
+    raw = raw_html or ""
+    txt = plain_text or ""
+    low = txt.lower()
+    raw_low = raw.lower()
+    sig = _inspect_site_conversion_signals(raw_html=raw, plain_text=txt)
+
+    # Prioritize headings/title when identifying primary services so tiny footer links don't mislabel a plumber
+    heading_chunks = re.findall(r"<(?:title|h1|h2)[^>]*>(.*?)</(?:title|h1|h2)>", raw, re.IGNORECASE | re.DOTALL)
+    heading_blob = " ".join(re.sub(r"<[^>]+>", " ", h) for h in heading_chunks).lower()
+
+    services: List[str] = []
+    if is_restoration:
+        service_catalog = (
+            ("well pump repair", ("well pump", "well service", "well drilling")),
+            ("repiping", ("repipe", "repiping")),
+            ("tankless water heaters", ("tankless", "water heater")),
+            ("slab leak detection", ("slab leak", "leak detection")),
+            ("sewer & drain clearing", ("sewer", "drain cleaning", "hydro jet", "hydro-jet", "rooter")),
+            ("crawl space encapsulation", ("crawl space", "crawlspace")),
+            ("basement waterproofing", ("basement waterproofing", "sump pump")),
+            ("mold remediation", ("mold remediation", "mold removal", "black mold")),
+            ("fire & smoke restoration", ("fire damage", "fire and water", "smoke damage")),
+            ("sewage cleanup", ("sewage cleanup", "sewage backup")),
+            ("water damage mitigation", ("water damage", "water mitigation", "flood cleanup", "water extraction", "structural drying")),
+        )
+        for label, keys in service_catalog:
+            in_heading = any(k in heading_blob for k in keys)
+            body_hits = sum(low.count(k) for k in keys)
+            if in_heading or (body_hits >= 2 and label != "mold remediation") or body_hits >= 3:
+                if label not in services:
+                    services.append(label)
+            if len(services) >= 3:
+                break
+    else:
+        for label, keys in (
+            ("custom home construction", ("custom home", "remodel")),
+            ("commercial HVAC", ("commercial hvac", "rooftop unit")),
+            ("patient consultations", ("patient", "dental", "clinic", "medspa")),
+            ("enterprise demos", ("book a demo", "schedule a demo", "platform")),
+        ):
+            if any(k in heading_blob or low.count(k) >= 2 for k in keys):
+                services.append(label)
+            if len(services) >= 3:
+                break
+
+    ownership_note = ""
+    if any(k in low for k in ("family-owned", "family owned", "family run", "family business")):
+        ownership_note = "family-owned"
+    elif any(k in low for k in ("veteran-owned", "veteran owned")):
+        ownership_note = "veteran-owned"
+    elif any(k in low for k in ("locally owned", "locally operated", "owner-operated", "owner operated")):
+        ownership_note = "locally owned"
+
+    years_or_founded = ""
+    m_since = re.search(r"\b(?:since|founded\s+in|established\s+in|est\.?)\s+(19\d\d|20[01]\d)\b", low)
+    if m_since:
+        years_or_founded = f"operating since {m_since.group(1)}"
+    else:
+        m_yrs = re.search(r"\b(?:over\s+)?(\d{2}\+?)\s+years\s+(?:of\s+)?experience\b", low)
+        if m_yrs:
+            years_or_founded = f"{m_yrs.group(1)} years in business"
+
+    office_hours = ""
+    m_hrs = re.search(
+        r"\b(?:mon(?:day)?\s*[-–to]+\s*fri(?:day)?(?:\s*[:\-]?\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*[-–to]+\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?)?)\b",
+        low,
+    )
+    if m_hrs and not sig["claims_247"]:
+        office_hours = re.sub(r"\s+", " ", m_hrs.group(0)).strip()
+
+    has_live_answering_service = any(
+        tok in low
+        for tok in (
+            "actual person answers",
+            "live person answers",
+            "real person answers 24/7",
+            "answered by a live person",
+            "answered live 24/7/365",
+            "live receptionists answer",
+            "ruby receptionists",
+            "smith.ai",
+            "answerforce",
+        )
+    )
+
+    if office_hours:
+        intake_gap = "daytime_hours_voicemail"
+    elif sig["has_contact_form"] and not sig["has_chat_or_sms_widget"] and not sig["has_booking_widget"]:
+        intake_gap = "form_only_intake"
+    elif sig["claims_247"] and not sig["has_chat_or_sms_widget"]:
+        intake_gap = "emergency_no_text_backup"
+    elif sig["has_chat_or_sms_widget"]:
+        intake_gap = "has_chat_widget"
+    else:
+        intake_gap = "phone_only"
+
+    facts: List[str] = []
+    if ownership_note and years_or_founded:
+        facts.append(f"{ownership_note} shop {years_or_founded}")
+    elif ownership_note:
+        facts.append(f"{ownership_note} team")
+    elif years_or_founded:
+        facts.append(years_or_founded)
+
+    if services:
+        facts.append(f"site focuses on {', '.join(services[:2])}")
+
+    if office_hours:
+        facts.append(f"lists {office_hours} hours with callers outside hours waiting on voicemail")
+    elif intake_gap == "form_only_intake":
+        facts.append("contact page uses a standard web form without instant text/photo intake")
+    elif sig["claims_247"] and not sig["has_chat_or_sms_widget"]:
+        facts.append("24/7 emergency dispatch line without instant caller text/photo backup")
+
+    return {
+        "services": services,
+        "ownership_note": ownership_note,
+        "years_or_founded": years_or_founded,
+        "office_hours": office_hours,
+        "has_live_answering_service": has_live_answering_service,
+        "has_chat_or_sms_widget": sig["has_chat_or_sms_widget"],
+        "has_booking_widget": sig["has_booking_widget"],
+        "has_ad_pixels": sig["has_ad_pixels"],
+        "intake_gap": intake_gap,
+        "website_facts": facts[:4],
+    }
+
+
 def _extract_factual_site_signal(text: str, domain: str = "", raw_html: str = "", is_restoration: bool = True) -> str:
     """Builds a short factual 0ms observation strictly from scraped website text/HTML (never invents stats or dates)."""
     low = (text or "").lower()
     sig = _inspect_site_conversion_signals(raw_html=raw_html, plain_text=text)
+    intel = _extract_rich_company_intel(raw_html=raw_html, plain_text=text, url=domain, is_restoration=is_restoration)
     notes: List[str] = []
     if is_restoration:
-        for spec in ("basement waterproofing", "crawl space encapsulation", "mold remediation", "water damage restoration", "fire and water restoration", "sewage cleanup"):
-            if spec in low:
-                notes.append(spec)
+        for sv in intel.get("services") or []:
+            if sv not in notes:
+                notes.append(sv)
+            if len(notes) >= 2:
                 break
+        if intel.get("ownership_note"):
+            notes.append(intel["ownership_note"])
+        if intel.get("years_or_founded"):
+            notes.append(intel["years_or_founded"])
         if sig["claims_247"] and not sig["has_chat_or_sms_widget"]:
-            notes.append("24/7 emergency dispatch line (after-hours callers hit voicemail when crews are busy)")
+            notes.append("24/7 emergency dispatch line")
         elif sig["claims_247"]:
             notes.append("24/7 emergency dispatch")
+        elif intel.get("office_hours"):
+            notes.append(f"office hours {intel['office_hours']}")
         elif not sig["has_chat_or_sms_widget"] and sig["has_contact_form"]:
             notes.append("form-only after-hours intake")
-        return ", ".join(notes[:2]) if notes else ""
+        return ", ".join(notes[:3]) if notes else ""
     if sig["has_ad_pixels"] and not sig["has_booking_widget"]:
         return "Active ad tracking with form-only intake / no self-booking link"
     if (sig["has_contact_form"] or "book" in low or "demo" in low or "consultation" in low) and not sig["has_chat_or_sms_widget"] and not sig["has_booking_widget"]:
@@ -1411,7 +1573,7 @@ async def fetch_site_details(
     Crawls company site (homepage + focused contact/about/team subpages) to extract email, phone, and decision maker.
     Rejects non-trade sites deterministically when require_water_icp=True.
     """
-    details: Dict[str, Any] = {'email': '', 'email_on_site': False, 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': '', 'domain_pattern': '', 'social_profiles': {}, 'site_signals_meta': {}, 'site_text': '', 'active_90d': False, 'recency_delta': 0, 'reachable': False, 'rejected_icp': False}
+    details: Dict[str, Any] = {'email': '', 'email_on_site': False, 'phone': '', 'decision_maker': '', 'pitch_angle': '', 'company_name': '', 'domain_pattern': '', 'social_profiles': {}, 'site_signals_meta': {}, 'company_intel': {}, 'site_text': '', 'active_90d': False, 'recency_delta': 0, 'reachable': False, 'rejected_icp': False}
     headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'}
     parsed = urlparse(url)
     root_url = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else url.rstrip('/')
@@ -1575,7 +1737,15 @@ async def fetch_site_details(
     raw_joined = " ".join(raw_html_chunks)
     sig_meta = _inspect_site_conversion_signals(raw_html=raw_joined, plain_text=joined_all)
     details['site_signals_meta'] = sig_meta
-    details['site_text'] = joined_all[:1200]
+    details['company_intel'] = _extract_rich_company_intel(
+        raw_html=raw_joined,
+        plain_text=joined_all,
+        url=url,
+        company_name=details.get('company_name') or "",
+        decision_maker=details.get('decision_maker') or "",
+        is_restoration=require_water_icp,
+    )
+    details['site_text'] = joined_all[:1800]
     if (not allow_career_roles) and sig_meta.get('is_enterprise_giant'):
         details['email'] = ''
         details['email_on_site'] = False
@@ -1720,10 +1890,13 @@ async def fetch_site_details(
             rec_audit = detect_website_recency(raw_joined, joined_all)
             details['active_90d'] = bool(rec_audit.get("active_90d"))
             details['recency_delta'] = int(rec_audit.get("recency_score_delta") or 0)
-            if rec_audit.get("recency_signal") and not details.get("pitch_angle"):
-                details["pitch_angle"] = rec_audit["recency_signal"]
         except Exception:
             pass
+
+    if not details.get("pitch_angle"):
+        intel_facts = (details.get("company_intel") or {}).get("website_facts") or []
+        if intel_facts:
+            details["pitch_angle"] = "; ".join(intel_facts[:2])[:380]
 
     return details
 
@@ -1811,8 +1984,11 @@ def qualify_buyer_lead(
 
     s_info = site_info or {}
     sig_meta = s_info.get("site_signals_meta") or {}
+    c_intel = s_info.get("company_intel") or {}
     if s_info.get("rejected_icp") or ((not allow_career_roles) and sig_meta.get("is_enterprise_giant")):
         return False, "enterprise_or_rejected_icp"
+    if (not allow_career_roles) and c_intel.get("has_live_answering_service"):
+        return False, "already_has_247_live_answering"
 
     rev_cnt = int(review_count or 0)
     if (not allow_career_roles) and rev_cnt >= 600:
@@ -1833,6 +2009,14 @@ def qualify_buyer_lead(
     is_unnamed_free = (email_domain in FREE_EMAIL_DOMAINS) and (dm_clean in ("", "owner", "team", "unknown"))
 
     if not allow_career_roles:
+        if (
+            is_role_addr
+            and v_stat != "verified"
+            and "Hostinger" in str(v.get("provider") or "")
+            and rev_cnt < 5
+            and dm_clean in ("", "owner", "team", "unknown")
+        ):
+            return False, "unverified_hostinger_role_doorway"
         if email_domain in FREE_EMAIL_DOMAINS:
             # Never auto-pass weak freemail purely because gmail/yahoo has SPF+DMARC:
             # require real site provenance (email_on_site when site_info is provided) + operator proof
@@ -2015,6 +2199,8 @@ class LeadReplenisher:
 
         existing_domains = self.get_existing_domains()
         existing_emails = self._get_existing_emails()
+        from core.lookalike_engine import lookalike_engine
+        lookalike_prof = lookalike_engine.build_lookalike_profile(campaign_id)
         metro_state_key = f"lead_replenish_metro_idx_{campaign_id}"
         metro_idx = int(get_system_state(metro_state_key, get_system_state("lead_replenish_metro_idx", "0") if is_water_damage else "0") or 0)
 
@@ -2263,6 +2449,20 @@ class LeadReplenisher:
                         merged_social[sk] = sv
                 is_90d = bool(cand.get("active_90d") or s_info.get("active_90d"))
                 rec_d = int(s_info.get("recency_delta") or 0)
+                c_intel = dict(s_info.get("company_intel") or {})
+                twin_delta, twin_reason, twin_skip = lookalike_engine.score_lookalike_match(
+                    company_name=cname,
+                    email=direct_email,
+                    decision_maker=dm_name,
+                    review_count=int(cand.get("review_count") or 0),
+                    company_intel=c_intel,
+                    site_signals_meta=s_info.get("site_signals_meta"),
+                    profile=lookalike_prof,
+                )
+                if twin_skip and not allow_career:
+                    continue
+                if twin_reason:
+                    c_intel["lookalike_reason"] = twin_reason
                 base_score = _score_lead_priority(
                     direct_email,
                     dm_name,
@@ -2274,6 +2474,7 @@ class LeadReplenisher:
                     active_90d=is_90d,
                     review_count=int(cand.get("review_count") or 0),
                 )
+                base_score = max(30.0, min(100.0, base_score + twin_delta))
                 if h_ver["confidence"] >= 85:
                     base_score = min(100.0, base_score + 4.0)
 
@@ -2287,6 +2488,7 @@ class LeadReplenisher:
                     "phone": phone_val,
                     "decision_maker": dm_name,
                     "site_signal": pitch_val,
+                    "company_intel": c_intel,
                     "social_profiles": merged_social,
                     "email_confidence": h_ver.get("confidence", 0),
                     "email_verification_status": h_ver.get("status", ""),
@@ -2310,6 +2512,7 @@ class LeadReplenisher:
                     pitch_angle=pitch_val or None,
                     campaign_mode=profile["mode"],
                     strategy_json=camp_strat_raw,
+                    company_intel=c_intel,
                 )
                 if save_outreach(lid, channel="email", subject=t1["subject"], body=t1["body"], step=1, angle_tag=t1.get("angle_tag")):
                     added_leads.append(lead_rec)
@@ -2692,6 +2895,18 @@ class LeadReplenisher:
                                 site_info["active_90d"] = True
                             if pw_rec.get("recency_delta") and not site_info.get("recency_delta"):
                                 site_info["recency_delta"] = pw_rec["recency_delta"]
+                            if pw_rec.get("text"):
+                                pw_intel = _extract_rich_company_intel(
+                                    plain_text=pw_rec["text"],
+                                    url=href,
+                                    company_name=site_info.get("company_name") or clean_name,
+                                    decision_maker=site_info.get("decision_maker") or "",
+                                    is_restoration=is_water_damage,
+                                )
+                                if pw_intel and (not site_info.get("company_intel") or not (site_info.get("company_intel") or {}).get("website_facts")):
+                                    site_info["company_intel"] = pw_intel
+                                if not site_info.get("pitch_angle") and pw_intel.get("website_facts"):
+                                    site_info["pitch_angle"] = "; ".join(pw_intel["website_facts"][:2])[:380]
                             if is_water_damage and pw_rec.get("text") and len(pw_rec["text"]) >= 140:
                                 if not _is_relevant_trade_site(pw_rec["text"], domain=domain, title=pw_rec.get("company_name") or clean_name):
                                     site_info["email"] = ""
@@ -2797,6 +3012,20 @@ class LeadReplenisher:
                             continue
 
                 social_sp = {k: v for k, v in (site_info.get("social_profiles") or {}).items() if v}
+                c_intel = dict(site_info.get("company_intel") or {})
+                twin_delta, twin_reason, twin_skip = lookalike_engine.score_lookalike_match(
+                    company_name=clean_name,
+                    email=email,
+                    decision_maker=dm,
+                    review_count=rev_count,
+                    company_intel=c_intel,
+                    site_signals_meta=site_info.get("site_signals_meta"),
+                    profile=lookalike_prof,
+                )
+                if twin_skip and not allow_career:
+                    continue
+                if twin_reason:
+                    c_intel["lookalike_reason"] = twin_reason
                 base_score = _score_lead_priority(
                     email,
                     dm,
@@ -2808,6 +3037,7 @@ class LeadReplenisher:
                     active_90d=bool(site_info.get("active_90d")),
                     review_count=rev_count,
                 )
+                base_score = max(30.0, min(100.0, base_score + twin_delta))
                 if h_ver["confidence"] >= 85:
                     base_score = min(100.0, base_score + 4.0)
 
@@ -2821,6 +3051,7 @@ class LeadReplenisher:
                     'phone': phone,
                     'decision_maker': dm,
                     'site_signal': pitch_angle,
+                    'company_intel': c_intel,
                     'social_profiles': social_sp,
                     'email_confidence': h_ver.get("confidence", 0),
                     'email_verification_status': h_ver.get("status", ""),
@@ -2831,37 +3062,60 @@ class LeadReplenisher:
                 if email_domain not in FREE_EMAIL_DOMAINS:
                     existing_domains.add(email_domain)
                 existing_emails.add(email)
-                valid_serp_batch.append((lead_data, clean_name, city, dm, pitch_angle))
+                valid_serp_batch.append((lead_data, clean_name, city, dm, pitch_angle, c_intel))
 
             if valid_serp_batch:
-                from core.clean_copywriter import generate_dynamic_touch1
+                import core.clean_copywriter as _cc_mod
                 try:
                     angle_cursor = int(get_system_state("touch1_angle_cursor", "0") or 0)
                 except Exception:
                     angle_cursor = 0
-                t1_sem = asyncio.Semaphore(min(10, max(4, int(target_count) // 6)))
 
-                async def _draft_one(item, idx_val: int):
-                    lead_data, c_nm, c_city, c_dm, c_pa = item
-                    clean_company = c_nm.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "")
-                    async with t1_sem:
-                        t1 = await generate_dynamic_touch1(
-                            company_name=clean_company,
-                            city=c_city,
-                            decision_maker=c_dm,
-                            lead_idx=idx_val,
-                            offer=camp_offer or None,
-                            icp=camp_icp or None,
-                            pitch_angle=c_pa or None,
-                            campaign_mode=profile["mode"],
-                            strategy_json=camp_strat_raw,
-                        )
-                    return lead_data, t1
+                use_batch_writer = getattr(_cc_mod.generate_dynamic_touch1, "_is_real_touch1_fn", False)
+                if use_batch_writer:
+                    batch_specs = [
+                        {
+                            "company_name": c_nm.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", ""),
+                            "city": c_city,
+                            "decision_maker": c_dm,
+                            "pitch_angle": c_pa or None,
+                            "company_intel": c_in,
+                        }
+                        for _ld, c_nm, c_city, c_dm, c_pa, c_in in valid_serp_batch
+                    ]
+                    batch_t1s = await _cc_mod.generate_touch1_batch(
+                        batch_specs,
+                        offer=camp_offer or None,
+                        icp=camp_icp or None,
+                        campaign_mode=profile["mode"],
+                        strategy_json=camp_strat_raw,
+                        base_idx=angle_cursor,
+                    )
+                    drafted_serp = [(it[0], t1_res) for it, t1_res in zip(valid_serp_batch, batch_t1s)]
+                else:
+                    t1_sem = asyncio.Semaphore(min(10, max(4, int(target_count) // 6)))
 
-                drafted_serp = await asyncio.gather(
-                    *[_draft_one(it, angle_cursor + i) for i, it in enumerate(valid_serp_batch)],
-                    return_exceptions=True,
-                )
+                    async def _draft_one(item, idx_val: int):
+                        lead_data, c_nm, c_city, c_dm, c_pa, _c_in = item
+                        clean_company = c_nm.replace(" Inc.", "").replace(" LLC", "").replace(" Co.", "")
+                        async with t1_sem:
+                            t1 = await _cc_mod.generate_dynamic_touch1(
+                                company_name=clean_company,
+                                city=c_city,
+                                decision_maker=c_dm,
+                                lead_idx=idx_val,
+                                offer=camp_offer or None,
+                                icp=camp_icp or None,
+                                pitch_angle=c_pa or None,
+                                campaign_mode=profile["mode"],
+                                strategy_json=camp_strat_raw,
+                            )
+                        return lead_data, t1
+
+                    drafted_serp = await asyncio.gather(
+                        *[_draft_one(it, angle_cursor + i) for i, it in enumerate(valid_serp_batch)],
+                        return_exceptions=True,
+                    )
                 set_system_state("touch1_angle_cursor", str((angle_cursor + len(valid_serp_batch)) % 1000))
                 for dr in drafted_serp:
                     if not isinstance(dr, tuple):

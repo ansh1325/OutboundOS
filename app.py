@@ -1815,6 +1815,30 @@ async def hunter_save_lead(req: HunterSaveLeadRequest):
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
 
+@app.get("/api/lookalikes")
+def get_lookalike_profile(campaign_id: Optional[int] = None):
+    from core.lookalike_engine import lookalike_engine
+    return {"success": True, "profile": lookalike_engine.build_lookalike_profile(campaign_id=campaign_id)}
+
+
+@app.post("/api/lookalikes")
+def add_lookalike_seed(campaign_id: int, company_name: str, website: str = "", notes: str = ""):
+    from core.lookalike_engine import lookalike_engine
+    entry = lookalike_engine.add_best_client_seed(
+        campaign_id,
+        company_name=company_name,
+        website=website,
+        notes=notes,
+    )
+    return {"success": True, "seed": entry, "profile": lookalike_engine.build_lookalike_profile(campaign_id)}
+
+
+@app.get("/api/multichannel")
+def get_multichannel_queue(campaign_id: Optional[int] = None, limit: int = 10):
+    from core.multichannel_assist import get_ready_multichannel_queue
+    return {"success": True, "items": get_ready_multichannel_queue(campaign_id=campaign_id, limit=limit)}
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG)

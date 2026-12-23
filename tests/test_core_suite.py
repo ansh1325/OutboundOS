@@ -3612,6 +3612,157 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         finally:
             settings.CALCOM_LINK = orig_cal
 
+    def test_reels_upgrade_deep_intel_lookalike_doorway_and_no_reply_guard(self):
+        """Verify sub-7B model guard, deep website intel, doorway/phone-glued bounce blocks, Lookalike Twin scoring, 1-call batch Touch1, fake-reply Touch2 guard, LinkedIn DM assist, and bare 'No' decline handling."""
+        from types import SimpleNamespace
+        from core.clean_copywriter import _extract_concrete_site_fact, generate_touch1_batch
+        from core.lead_replenisher import _extract_rich_company_intel, is_clean_lead_email, is_doorway_slug_str, qualify_buyer_lead
+        from core.llm_client import is_capable_local_model
+        from core.lookalike_engine import lookalike_engine
+        from core.multichannel_assist import build_linkedin_and_dm_copy, get_ready_multichannel_queue
+        from core.reply_agent import is_polite_decline_reply, reply_agent
+        from core.sequence_manager import sequence_manager
+        from database import save_campaign, save_lead, save_outreach
+
+        # 1. Sub-7B Ollama model gate blocks llama3.2:1b while permitting >=7B models
+        self.assertFalse(is_capable_local_model("llama3.2:1b"))
+        self.assertFalse(is_capable_local_model("qwen2.5:3b"))
+        self.assertTrue(is_capable_local_model("llama3.3"))
+        self.assertTrue(is_capable_local_model("qwen2.5:7b"))
+
+        # 2. Phone-glued emails, typos & Hostinger persona+trade SEO doorways rejected
+        self.assertFalse(is_clean_lead_email("469-466-2424info@icsrecon.com", website_domain="icsrecon.com"))
+        self.assertFalse(is_clean_lead_email("neweraremdiation@yahoo.com"))
+        self.assertTrue(is_doorway_slug_str("lockewaterpros"))
+        self.assertTrue(is_doorway_slug_str("forrestwaterrescue"))
+        self.assertTrue(is_doorway_slug_str("emmettfloodrecovery"))
+        self.assertTrue(is_doorway_slug_str("eastwoodflooddamagewestroxbury"))
+        self.assertFalse(is_doorway_slug_str("beardedplumber"))
+
+        ok_door, reason_door = qualify_buyer_lead(
+            company_name="Locke Water Pros",
+            website="https://lockewaterpros.com",
+            email="info@lockewaterpros.com",
+            decision_maker="Owner",
+            verification={"mx_valid": True, "status": "likely_valid", "confidence": 66, "has_spf": True, "has_dmarc": True, "high_bounce_risk": False, "provider": "Hostinger / Namecheap"},
+            review_count=0,
+        )
+        self.assertFalse(ok_door)
+        self.assertEqual(reason_door, "dirty_or_offtopic_email")
+
+        ok_host, reason_host = qualify_buyer_lead(
+            company_name="Oakwood Piping",
+            website="https://oakwoodpiping.com",
+            email="info@oakwoodpiping.com",
+            decision_maker="Owner",
+            verification={"mx_valid": True, "status": "likely_valid", "confidence": 66, "has_spf": True, "has_dmarc": True, "high_bounce_risk": False, "provider": "Hostinger / Namecheap"},
+            review_count=0,
+        )
+        self.assertFalse(ok_host)
+        self.assertIn("hostinger", reason_host)
+
+        # 3. Deep Website Fact Reader extracts real heritage, services & live answering service blocker (never 'Active 2026 web presence' copy)
+        site_html = (
+            "<html><head><title>Sarasota Repipe & Well Pump Co | Family-Owned Since 2004</title></head>"
+            "<body><h1>Repiping &amp; Well Pump Repair in Sarasota</h1>"
+            "<p>Family-owned and locally operated since 2004. Office hours Mon-Fri 8am-5pm. Fill out our contact form for estimates.</p>"
+            "<footer>Links: mold remediation disclaimer</footer></body></html>"
+        )
+        site_txt = "Sarasota Repipe & Well Pump Co Family-Owned Since 2004 Repiping & Well Pump Repair Mon-Fri 8am-5pm contact form mold remediation"
+        intel = _extract_rich_company_intel(raw_html=site_html, plain_text=site_txt, url="https://sarasotawell.com", is_restoration=True)
+        self.assertIn("well pump repair", intel["services"])
+        self.assertIn("repiping", intel["services"])
+        self.assertNotIn("mold remediation", intel["services"])
+        self.assertEqual(intel["ownership_note"], "family-owned")
+        self.assertEqual(intel["years_or_founded"], "operating since 2004")
+        self.assertFalse(intel["has_live_answering_service"])
+
+        fact_line = _extract_concrete_site_fact("Active 2026 web presence", "Sarasota Well Co", "Sarasota", is_water=True, company_intel=intel)
+        self.assertNotIn("active 2026 web presence", fact_line.lower())
+        self.assertTrue("mon-fri" in fact_line.lower() or "2004" in fact_line.lower() or "well pump" in fact_line.lower())
+
+        live_ans_intel = _extract_rich_company_intel(plain_text="An actual person answers the phone 24/7/365 at Puddles Restoration!", is_restoration=True)
+        self.assertTrue(live_ans_intel["has_live_answering_service"])
+        ok_live, reason_live = qualify_buyer_lead(
+            company_name="Puddles Restoration",
+            website="https://puddlesrestoration.com",
+            email="sam@puddlesrestoration.com",
+            decision_maker="Sam",
+            verification={"mx_valid": True, "status": "verified", "confidence": 96, "has_spf": True, "has_dmarc": True, "high_bounce_risk": False},
+            site_info={"company_intel": live_ans_intel},
+            review_count=40,
+        )
+        self.assertFalse(ok_live)
+        self.assertEqual(reason_live, "already_has_247_live_answering")
+
+        # 4. Lookalike Twin Engine learns from seeded/won client & boosts twins; LinkedIn DM assist produces 1-on-1 message
+        cid = save_campaign("Water Rescue", "24/7 missed-call recovery", "Independent Plumbing & Well", "Athens, GA", '{"campaign_mode":"missed_call_restoration"}')
+        lookalike_engine.add_best_client_seed(cid, company_name="Athens Plumbing & Well Service", website="https://athens-plum.vercel.app", notes="independent well pump and repipe shop")
+        prof = lookalike_engine.build_lookalike_profile(cid)
+        self.assertIn("Athens Plumbing & Well Service", prof["seed_companies"])
+        twin_delta, twin_reason, twin_skip = lookalike_engine.score_lookalike_match(
+            company_name="Sarasota Repipe & Well Pump",
+            email="dan@sarasotawell.com",
+            decision_maker="Dan",
+            review_count=32,
+            company_intel=intel,
+            profile=prof,
+        )
+        self.assertFalse(twin_skip)
+        self.assertGreater(twin_delta, 15.0)
+        self.assertIn("Athens Plumbing", twin_reason)
+
+        lid_mc = save_lead(cid, {
+            "company_name": "Sarasota Well Co",
+            "email": "dan@sarasotawell.com",
+            "decision_maker": "Dan",
+            "location": "Sarasota, FL",
+            "company_intel": intel,
+            "social_profiles": {"linkedin": "https://www.linkedin.com/company/sarasota-well"},
+            "lead_score": 92,
+        })
+        mc_queue = get_ready_multichannel_queue(campaign_id=cid, limit=5)
+        self.assertEqual(len(mc_queue), 1)
+        self.assertIn("linkedin.com/company/sarasota-well", mc_queue[0]["linkedin_url"])
+        mc_pack = build_linkedin_and_dm_copy({"company_name": "Sarasota Well Co", "decision_maker": "Dan", "company_intel": intel})
+        self.assertIn("Hi Dan", mc_pack["linkedin_connection_note"])
+        self.assertLessEqual(len(mc_pack["linkedin_connection_note"]), 275)
+
+        # 5. Bare "No" is classified deterministically as POLITE_DECLINE (not_interested, human_handoff=0), never hot_deal_in_progress
+        self.assertTrue(is_polite_decline_reply("No"))
+        self.assertTrue(is_polite_decline_reply("Nope."))
+        no_lid = save_lead(cid, {"company_name": "Martin Flood Co", "email": "robin@martinflood.com", "decision_maker": "Robin"})
+        res_no = asyncio.run(reply_agent.analyze_and_respond(no_lid, "No", reply_from_email="robin@martinflood.com"))
+        self.assertEqual(res_no["intent"], "POLITE_DECLINE")
+        conn = get_connection()
+        row_no = conn.execute("SELECT status, human_handoff FROM leads WHERE id = ?", (no_lid,)).fetchone()
+        conn.close()
+        self.assertEqual(row_no["status"], "not_interested")
+        self.assertEqual(int(row_no["human_handoff"] or 0), 0)
+
+        # 6. Batched Touch 1 writes multiple researched emails in ONE LLM call & Touch 2 rejects fake-reply hallucinations
+        batch_specs = [
+            {"company_name": "Sarasota Well Co", "city": "Sarasota", "decision_maker": "Dan", "company_intel": intel},
+            {"company_name": "Apex Pipe Pros", "city": "Dallas", "decision_maker": "Tyler", "pitch_angle": "daytime Mon-Fri hours with form-only requests"},
+        ]
+        fake_batch_json = {
+            "emails": [
+                {"idx": 0, "subject": "sarasota well hours", "body": "Hi Dan,\n\nSaw Sarasota Well Co is family-owned operating since 2004 handling repiping and well pump calls Mon-Fri. When urgent leaks ring after 5pm while crews are out, homeowners hate waiting for callbacks. Adding a simple text step behind your current line grabs their address and damage photos straight to your dispatch cell automatically.\n\nWorth seeing a quick example on your phone?\n\n- Ansh"},
+                {"idx": 1, "subject": "apex pipe intake", "body": "Hi Tyler,\n\nNoticed Apex Pipe Pros sends after-hours inquiries through a web contact form without an instant text option. When a burst pipe call arrives late while techs are busy, adding an immediate text behind your existing phone captures the homeowner address and damage photo upfront before they look elsewhere.\n\nOpen to seeing how that runs behind your current number?\n\n- Ansh"},
+            ]
+        }
+        with patch("core.clean_copywriter.llm.generate_json", return_value=fake_batch_json) as mock_batch_llm:
+            batch_out = asyncio.run(generate_touch1_batch(batch_specs))
+        self.assertEqual(mock_batch_llm.call_count, 1)
+        self.assertEqual(len(batch_out), 2)
+        self.assertIn("2004", batch_out[0]["body"])
+        self.assertIn("contact form", batch_out[1]["body"])
+
+        save_outreach(lid_mc, "email", "sarasota well hours", "Hi Dan,\n\nQuick question.", step=1)
+        with patch("core.llm_client.llm.generate_json", return_value={"body": "Hi Dan,\n\nI understand you've got 24/7 coverage and don't need another solution.\n\n- Ansh"}):
+            fu2 = asyncio.run(sequence_manager.generate_just_in_time_followup({"id": lid_mc, "campaign_id": cid, "company_name": "Sarasota Well Co", "decision_maker": "Dan", "location": "Sarasota, FL", "subject": "sarasota well hours"}, 2, None, None))
+        self.assertNotIn("i understand you've got", fu2["body"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

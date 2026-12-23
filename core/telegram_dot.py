@@ -239,6 +239,8 @@ class TelegramDotAgent:
             "• /goals — View active & completed Dot tasks\n"
             "• /apollo — Own-Apollo + LinkedIn/X 90d engine status\n"
             "• /linkedin <niche | city> — Hunt 30–90d active LinkedIn leads\n"
+            "• /lookalike [company/url | notes] — View or teach Best-Client Lookalike Twins\n"
+            "• /multichannel — Copy-ready LinkedIn/IG/FB 1-on-1 DMs for top leads\n"
             "• /x <niche | city> — Hunt active X/Twitter & builder leads\n"
             "• /setplatform <serper|x|linkedin|apify|apollo|hunter> <key> — Connect a platform key\n"
             "• /setapollo <api_key> — Plug in optional Apollo.io key securely\n"
@@ -248,6 +250,38 @@ class TelegramDotAgent:
             "• /setpass <id_or_email> <app_password> — Update Gmail App Password & resume\n"
             "• /pause or /resume — Toggle safety kill switch (asks confirmation)"
         )
+
+    def build_lookalike_text(self, campaign_id: Optional[int] = None) -> str:
+        from core.lookalike_engine import lookalike_engine
+        from core.auto_scheduler import auto_scheduler
+        cid = campaign_id or (auto_scheduler._get_active_campaign_ids() or [7])[0]
+        prof = lookalike_engine.build_lookalike_profile(cid)
+        seeds = ", ".join(prof.get("seed_companies") or ["None yet"])
+        kws = ", ".join(prof.get("winning_keywords") or []) or "general trade"
+        return (
+            f"🧬 Best-Client Lookalike DNA (Campaign #{cid})\n"
+            f"• Winning Seeds: {seeds}\n"
+            f"• Target Sub-Niches: {kws}\n"
+            f"• Ideal Review Range: {prof['ideal_review_min']}–{prof['ideal_review_max']} reviews\n"
+            f"• Auto-Skip 24/7 Live Answering Centers: ON\n\n"
+            "Tip: Add another ideal client anytime with:\n"
+            "`/lookalike Athens Plumbing | independent well & plumbing shop`"
+        )
+
+    def build_multichannel_text(self, limit: int = 5) -> str:
+        from core.multichannel_assist import get_ready_multichannel_queue
+        items = get_ready_multichannel_queue(limit=limit)
+        if not items:
+            return "No active leads with verified social/LinkedIn URLs in queue yet."
+        lines = ["💬 Ready 1-on-1 Multi-Channel Social/LinkedIn DMs:"]
+        for it in items[:limit]:
+            url = it.get("linkedin_url") or it.get("facebook_url") or it.get("instagram_url") or it.get("twitter_url")
+            chan = "LinkedIn" if it.get("linkedin_url") else ("Facebook" if it.get("facebook_url") else ("Instagram" if it.get("instagram_url") else "X"))
+            lines.append(
+                f"\n• {it['company_name']} ({chan}: {url})\n"
+                f"  Note: {it['linkedin_connection_note']}"
+            )
+        return "\n".join(lines)[:3800]
 
     def build_apollo_status_text(self) -> str:
         """Reports built-in $0 90-day live-signal Own-Apollo capabilities and platform connectors."""
@@ -1144,6 +1178,30 @@ class TelegramDotAgent:
             spec = text[len("/linkedin"):].strip()
             await self.send_message(chat_id, "🔎 Hunting LinkedIn (<90d active profiles)...")
             self._track_task(self._run_social_platform_hunt(chat_id, "linkedin", spec))
+        elif low == "/lookalike" or low.startswith("/lookalike "):
+            raw_arg = text[len("/lookalike"):].strip()
+            from core.auto_scheduler import auto_scheduler
+            cid = (auto_scheduler._get_active_campaign_ids() or [7])[0]
+            if raw_arg:
+                from core.lookalike_engine import lookalike_engine
+                parts = [p.strip() for p in raw_arg.split("|", 1)]
+                head = parts[0]
+                notes = parts[1] if len(parts) > 1 else ""
+                is_url = head.lower().startswith(("http://", "https://")) or ("." in head and " " not in head)
+                entry = lookalike_engine.add_best_client_seed(
+                    cid,
+                    company_name=head,
+                    website=(head if head.startswith("http") else (f"https://{head}" if is_url else "")),
+                    notes=notes,
+                )
+                await self.send_message(
+                    chat_id,
+                    f"🧬 Saved Best-Client Lookalike Seed: {entry['company_name']}\n{self.build_lookalike_text(cid)}",
+                )
+            else:
+                await self.send_message(chat_id, self.build_lookalike_text(cid))
+        elif low in ("/multichannel", "/dm", "/dms"):
+            await self.send_message(chat_id, self.build_multichannel_text(limit=5))
         elif low == "/x" or low.startswith("/x "):
             spec = text[len("/x"):].strip()
             await self.send_message(chat_id, "🔎 Hunting active X / Live <90d builders & catalysts...")

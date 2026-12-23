@@ -4,7 +4,7 @@ import json
 import re
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional, List
-from core.llm_client import llm
+from core.llm_client import llm, llm_priority
 from database import get_connection
 from config import BASE_DIR, settings
 
@@ -67,6 +67,7 @@ WRONG_PERSON_PATTERNS = (
 )
 
 POLITE_DECLINE_PATTERNS = (
+    r"^\s*(?:no|no\.|nope|nah|pass|no\s+need|not\s+now|not\s+right\s+now|not\s+at\s+this\s+time|no\s+interest|we'?re\s+good|i'?m\s+good|good\s+thanks)[.!,\s]*$",
     r"\ban\s+actual\s+person\s+answers\b",
     r"\bwe\s+answer\s+(?:every|all)\s+(?:call|calls|phone)\b",
     r"\blive\s+person\s+answers\b",
@@ -700,7 +701,8 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
             }
         else:
             try:
-                analysis = await llm.generate_json(prompt, system_prompt)
+                with llm_priority("high"):
+                    analysis = await llm.generate_json(prompt, system_prompt)
             except Exception as _llm_err:
                 print(f"[ReplyAgent] LLM analysis fallback notice: {_llm_err}")
                 analysis = {"raw_response": str(_llm_err)}
@@ -714,7 +716,7 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
         if llm_failed:
             fresh_low = fresh_reply.lower()
             no_go_toks = ("no thanks", "not interested", "stop", "unsubscribe", "remove me", "wrong email", "wrong person")
-            has_no_go = any(tok in fresh_low for tok in no_go_toks)
+            has_no_go = any(tok in fresh_low for tok in no_go_toks) or fresh_low.strip(".!, \r\n") in ("no", "nope", "nah", "pass", "not now")
             is_money_fb = is_money_or_purchase_inquiry(fresh_reply, pricing_stage=pricing_stage)
             explicit_booking = bool(
                 re.search(

@@ -99,7 +99,7 @@ def _classify_mx_provider(mx_host: str) -> str:
         return "GoDaddy"
     if "mimecast" in h or "pphosted" in h or "ppe-hosted" in h or "proofpoint" in h or "barracuda" in h:
         return "Enterprise Gateway"
-    if "Titan" in mx_host or "titan.email" in h or "privateemail" in h:
+    if "hostinger" in h or "titan" in h or "privateemail" in h:
         return "Hostinger / Namecheap"
     return mx_host or "Custom SMTP"
 
