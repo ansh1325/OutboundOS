@@ -385,6 +385,9 @@ def init_db():
     );
     """)
 
+    cursor.execute("INSERT OR IGNORE INTO system_state (key, value) VALUES ('client_checkpoint_date', '2027-02-25')")
+    cursor.execute("INSERT OR IGNORE INTO system_state (key, value) VALUES ('client_checkpoint_status', 'active')")
+
     conn.commit()
     conn.close()
 

@@ -3763,6 +3763,69 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             fu2 = asyncio.run(sequence_manager.generate_just_in_time_followup({"id": lid_mc, "campaign_id": cid, "company_name": "Sarasota Well Co", "decision_maker": "Dan", "location": "Sarasota, FL", "subject": "sarasota well hours"}, 2, None, None))
         self.assertNotIn("i understand you've got", fu2["body"].lower())
 
+    def test_60day_feb25_client_checkpoint_yes_continue_and_no_shutdown(self):
+        """Verify Feb 25, 2027 Telegram Yes/No option prompt, Yes continuation, and No full shutdown."""
+        from core.auto_scheduler import auto_scheduler
+        from core.telegram_dot import telegram_dot
+        from database import get_kill_switch_status, get_system_state, set_system_state
+
+        cp0 = auto_scheduler.get_client_checkpoint_state(today_override="2027-02-24")
+        self.assertEqual(cp0["date"], "2027-02-25")
+        self.assertEqual(cp0["status"], "active")
+        self.assertFalse(cp0["due_now"])
+        self.assertFalse(asyncio.run(auto_scheduler._maybe_prompt_60d_client_checkpoint(today_override="2027-02-24")))
+
+        sent_tg = []
+        async def _cap_msg(chat_id, text, reply_markup=None):
+            sent_tg.append({"chat_id": str(chat_id), "text": text, "reply_markup": reply_markup})
+            return True
+
+        with patch.object(telegram_dot, "default_reply_chat_id", return_value="1782280471"), \
+             patch.object(telegram_dot, "send_message", side_effect=_cap_msg):
+            prompted = asyncio.run(auto_scheduler._maybe_prompt_60d_client_checkpoint(today_override="2027-02-25"))
+            self.assertTrue(prompted)
+            # Duplicate call does not re-spam once awaiting_decision
+            self.assertFalse(asyncio.run(auto_scheduler._maybe_prompt_60d_client_checkpoint(today_override="2027-02-25")))
+
+        self.assertEqual(len(sent_tg), 1)
+        self.assertIn("Did you get a client from this agent?", sent_tg[0]["text"])
+        kb = sent_tg[0]["reply_markup"]["inline_keyboard"]
+        self.assertEqual(kb[0][0]["callback_data"], "checkpoint:yes")
+        self.assertEqual(kb[1][0]["callback_data"], "checkpoint:no")
+        self.assertEqual(get_system_state("client_checkpoint_status"), "awaiting_decision")
+        self.assertFalse(auto_scheduler.should_run_today())
+
+        # Option A: Clicking inline Yes button keeps all operations running
+        with patch.object(telegram_dot, "is_authorized", return_value=True), \
+             patch.object(telegram_dot, "answer_callback", return_value=None), \
+             patch.object(telegram_dot, "send_message", side_effect=_cap_msg):
+            asyncio.run(telegram_dot.handle_callback_query({
+                "id": "cb_yes",
+                "data": "checkpoint:yes",
+                "from": {"id": "1782280471"},
+                "message": {"chat": {"id": "1782280471"}},
+            }))
+        self.assertEqual(get_system_state("client_checkpoint_status"), "continued_yes")
+        self.assertFalse(get_kill_switch_status())
+        self.assertTrue(auto_scheduler.should_run_today())
+
+        # Option B: Re-arm awaiting_decision and reply typed "No" -> full shutdown
+        set_system_state("client_checkpoint_status", "awaiting_decision")
+        with patch.object(telegram_dot, "is_authorized", return_value=True), \
+             patch.object(telegram_dot, "send_message", side_effect=_cap_msg), \
+             patch.object(auto_scheduler, "perform_full_system_shutdown", wraps=auto_scheduler.perform_full_system_shutdown) as mock_shut:
+            asyncio.run(telegram_dot.handle_message({
+                "chat": {"id": "1782280471"},
+                "from": {"id": "1782280471"},
+                "text": "No",
+            }))
+        self.assertEqual(mock_shut.call_count, 1)
+        self.assertEqual(get_system_state("client_checkpoint_status"), "shutdown_no")
+        self.assertTrue(get_kill_switch_status())
+        self.assertFalse(auto_scheduler.should_run_today())
+        cycle_blocked = asyncio.run(auto_scheduler.trigger_cycle_now("manual"))
+        self.assertEqual(cycle_blocked["status"], "paused_for_60d_checkpoint")
+
 
 if __name__ == "__main__":
     unittest.main()

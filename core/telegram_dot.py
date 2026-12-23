@@ -412,6 +412,13 @@ class TelegramDotAgent:
         kill_str = "🛑 PAUSED (Kill Switch ON)" if get_kill_switch_status() else "🟢 SENDING ENABLED"
         daemon_str = "Active" if st.get("daemon_running") else "Stopped"
 
+        cp = st.get("client_checkpoint") or {}
+        cp_line = (
+            f"• 60d Client Check ({cp.get('date', '2027-02-25')}): {cp.get('status', 'active').replace('_', ' ').title()}"
+            if cp
+            else ""
+        )
+
         lines = [
             f"📊 Personal Dot Status — {kill_str}",
             f"• Scheduler: {daemon_str} | Buffer: {st.get('ready_leads_buffer', 0)} ready leads",
@@ -423,6 +430,8 @@ class TelegramDotAgent:
             f"• Hot Deals: {hot_cnt} | Background Dot Goals Running: {running_goals}",
             f"• Next Window/Wave: {st.get('next_scheduled_run', 'Pending')}",
         ]
+        if cp_line:
+            lines.append(cp_line)
         return "\n".join(lines)
 
     def build_accounts_text(self) -> str:
@@ -841,6 +850,13 @@ class TelegramDotAgent:
             await self.send_message(chat_id, "📬 Polling connected Gmail inboxes now...")
             self._track_task(self._run_poll_inbox_task(chat_id))
             return
+        if data in ("checkpoint:yes", "checkpoint:no"):
+            from core.auto_scheduler import auto_scheduler
+            ans = "yes" if data == "checkpoint:yes" else "no"
+            await self.answer_callback(cb_id, "Continuing operations..." if ans == "yes" else "Shutting down...")
+            await auto_scheduler.resolve_60d_client_checkpoint(ans, chat_id=chat_id)
+            return
+
         if data == "dot:toggle_pause":
             await self.answer_callback(cb_id, "Confirm action")
             target_pause = not get_kill_switch_status()
@@ -1019,6 +1035,17 @@ class TelegramDotAgent:
     async def _route_natural_language(self, chat_id: str, text: str) -> None:
         """Routes plain-English messages to Dot tools using fast patterns + LLM planner fallback."""
         low = text.lower().strip()
+
+        from core.auto_scheduler import auto_scheduler
+        cp_state = auto_scheduler.get_client_checkpoint_state()
+        if cp_state.get("status") == "awaiting_decision":
+            clean_ans = re.sub(r"[.!?\s]+$", "", low)
+            if clean_ans in ("yes", "y", "yeah", "yep", "got client", "got a client", "yes got client", "yes keep running", "continue"):
+                await auto_scheduler.resolve_60d_client_checkpoint("yes", chat_id=chat_id)
+                return
+            if clean_ans in ("no", "n", "nope", "nah", "no client", "shut down", "shutdown", "stop", "no shut down"):
+                await auto_scheduler.resolve_60d_client_checkpoint("no", chat_id=chat_id)
+                return
 
         if any(k in low for k in ("help", "menu", "commands", "what can you do")):
             await self.send_message(chat_id, self.build_help_text(), reply_markup=self.main_menu_keyboard())

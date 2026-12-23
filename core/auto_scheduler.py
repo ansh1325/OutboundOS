@@ -104,6 +104,165 @@ class AutoScheduler:
         except Exception:
             return True
 
+    DEFAULT_CLIENT_CHECKPOINT_DATE = "2027-02-25"
+
+    def get_client_checkpoint_state(self, today_override: Optional[str] = None) -> Dict[str, Any]:
+        """Returns persistent 60-day Feb 25, 2027 client checkpoint status."""
+        cp_date = (get_system_state("client_checkpoint_date", self.DEFAULT_CLIENT_CHECKPOINT_DATE) or self.DEFAULT_CLIENT_CHECKPOINT_DATE).strip()
+        cp_status = (get_system_state("client_checkpoint_status", "active") or "active").strip().lower()
+        today_iso = (today_override or datetime.now().date().isoformat()).strip()
+        return {
+            "date": cp_date,
+            "status": cp_status,
+            "due_now": bool(today_iso >= cp_date),
+            "prompt_sent_at": (get_system_state("client_checkpoint_prompt_sent_at", "") or "").strip(),
+            "answered_at": (get_system_state("client_checkpoint_answered_at", "") or "").strip(),
+        }
+
+    def perform_full_system_shutdown(self) -> bool:
+        """
+        Permanently stops all OutboundOS operations cleanly:
+        sets kill switch + agent_stopped.flag, ends watchdog scheduled task & kills daemon processes.
+        """
+        import subprocess
+        from pathlib import Path
+        from config import BASE_DIR
+        from database import set_kill_switch
+
+        set_kill_switch(True)
+        set_system_state("client_checkpoint_status", "shutdown_no")
+        self.stop()
+
+        if "unittest" not in sys.modules and not os.getenv("PYTEST_CURRENT_TEST"):
+            log_dir = BASE_DIR / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            stop_flag = log_dir / "agent_stopped.flag"
+            stop_flag.write_text(
+                f"60d checkpoint No answer ({datetime.now().strftime('%Y-%m-%d %H:%M:%S')})",
+                encoding="utf-8",
+            )
+            runner = BASE_DIR / "run_daemon.pyw"
+            venv_py = BASE_DIR / ".venv" / "Scripts" / "python.exe"
+            py_exe = str(venv_py if venv_py.exists() else Path(sys.executable))
+            if runner.exists():
+                flags = 0
+                if sys.platform == "win32":
+                    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                try:
+                    subprocess.Popen(
+                        [py_exe, "-c", f"import time, subprocess; time.sleep(1.0); subprocess.run([{py_exe!r}, {str(runner)!r}, '--stop'], check=False)"],
+                        cwd=str(BASE_DIR),
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=flags,
+                        close_fds=True,
+                    )
+                except Exception as exc:
+                    print(f"[AutoScheduler] Full stop launcher notice: {exc}")
+        return True
+
+    async def _maybe_prompt_60d_client_checkpoint(self, today_override: Optional[str] = None) -> bool:
+        """
+        On or after Feb 25, 2027 (day after the Feb 24 60-day cutoff), holds further automated outreach
+        and asks the user via Telegram inline options whether the agent got a client (Yes/No).
+        """
+        cp = self.get_client_checkpoint_state(today_override=today_override)
+        if not cp["due_now"] or cp["status"] != "active":
+            return False
+
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                """
+                SELECT COUNT(DISTINCT lead_id) AS biz_cnt,
+                       COUNT(*) AS total_sent
+                FROM outreach
+                WHERE status = 'sent' AND COALESCE(is_warmup, 0) = 0
+                """
+            ).fetchone()
+            won_cnt = int(
+                (conn.execute("SELECT COUNT(*) FROM leads WHERE status IN ('won', 'meeting_booked', 'trial_active')").fetchone() or [0])[0] or 0
+            )
+        finally:
+            conn.close()
+
+        biz_cnt = int((row["biz_cnt"] if row else 0) or 0)
+        total_sent = int((row["total_sent"] if row else 0) or 0)
+
+        from core.telegram_dot import telegram_dot
+        chat_id = telegram_dot.default_reply_chat_id()
+        if not chat_id:
+            return False
+
+        msg_txt = (
+            f"📊 60-Day Client Check ({cp['date']})\n\n"
+            f"Your 60-day outreach window through Feb 24 has reached {biz_cnt:,} businesses "
+            f"({total_sent:,} total cold emails, CRM wins/bookings: {won_cnt}).\n\n"
+            f"Did you get a client from this agent?\n"
+            f"• Tap Yes — all operations keep running normally\n"
+            f"• Tap No — shuts down all agent operations today\n\n"
+            f"(Tap a button below or reply Yes / No.)"
+        )
+        markup = {
+            "inline_keyboard": [
+                [{"text": "✅ Yes — Got a Client (Continue)", "callback_data": "checkpoint:yes"}],
+                [{"text": "🛑 No — No Client (Shut Everything Down)", "callback_data": "checkpoint:no"}],
+            ]
+        }
+        sent_ok = await telegram_dot.send_message(chat_id, msg_txt, reply_markup=markup)
+        if sent_ok:
+            set_system_state("client_checkpoint_status", "awaiting_decision")
+            set_system_state("client_checkpoint_prompt_sent_at", datetime.now().isoformat())
+            print(f"[AutoScheduler] Sent 60-day client checkpoint prompt ({cp['date']}); waiting for Yes/No decision.")
+            return True
+        return False
+
+    async def resolve_60d_client_checkpoint(self, answer: str, chat_id: str = "") -> Dict[str, Any]:
+        """Executes user decision ('yes' = keep operations running, 'no' = shut down all operations)."""
+        from pathlib import Path
+        from config import BASE_DIR
+        from database import set_kill_switch
+        from core.telegram_dot import telegram_dot
+
+        norm = (answer or "").strip().lower()
+        is_yes = norm in ("yes", "y", "yeah", "yep", "continue")
+        is_no = norm in ("no", "n", "nope", "nah", "shutdown", "shut down", "stop")
+        target_chat = chat_id or telegram_dot.default_reply_chat_id()
+
+        if is_yes:
+            set_system_state("client_checkpoint_status", "continued_yes")
+            set_system_state("client_checkpoint_answered_at", datetime.now().isoformat())
+            set_kill_switch(False)
+            if "unittest" not in sys.modules and not os.getenv("PYTEST_CURRENT_TEST"):
+                stop_flag = Path(BASE_DIR) / "logs" / "agent_stopped.flag"
+                try:
+                    stop_flag.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if target_chat:
+                await telegram_dot.send_message(
+                    target_chat,
+                    "✅ Answer saved: YES — Got a client!\nAll OutboundOS outreach, follow-ups, inbox polling, and lead finding will continue running as normal.",
+                    reply_markup=telegram_dot.main_menu_keyboard(),
+                )
+            self.request_early_cycle("client_checkpoint_yes")
+            return {"status": "continued_yes"}
+
+        if is_no:
+            set_system_state("client_checkpoint_status", "shutdown_no")
+            set_system_state("client_checkpoint_answered_at", datetime.now().isoformat())
+            set_kill_switch(True)
+            if target_chat:
+                await telegram_dot.send_message(
+                    target_chat,
+                    "🛑 Answer saved: NO — Shutting down.\nShutting down all OutboundOS sending, lead hunting, inbox polling, and background tasks now.",
+                )
+            self.perform_full_system_shutdown()
+            return {"status": "shutdown_no"}
+
+        return {"status": "invalid_answer"}
+
     def should_run_today(self) -> bool:
         """
         Determines if an outreach cycle should run:
@@ -115,6 +274,11 @@ class AutoScheduler:
         last_str = get_system_state("last_daily_cycle_run", "")
         from database import get_kill_switch_status
         if get_kill_switch_status():
+            return False
+        cp = self.get_client_checkpoint_state()
+        if cp["status"] in ("awaiting_decision", "shutdown_no"):
+            return False
+        if cp["due_now"] and cp["status"] == "active":
             return False
         if not last_str:
             return True
@@ -300,6 +464,10 @@ class AutoScheduler:
 
     async def trigger_cycle_now(self, trigger_source: str = "auto") -> Dict[str, Any]:
         """Executes warmup, lead replenishment (buffer-aware), cold sequence dispatch, and recovery."""
+        cp_chk = self.get_client_checkpoint_state()
+        if cp_chk["status"] in ("awaiting_decision", "shutdown_no") or (cp_chk["due_now"] and cp_chk["status"] == "active"):
+            await self._maybe_prompt_60d_client_checkpoint()
+            return {"status": "paused_for_60d_checkpoint", "checkpoint": self.get_client_checkpoint_state()}
         if self._cycle_lock.locked() and trigger_source in ("scheduled_24h", "boot_catchup", "account_pool_updated", "account_resumed", "manual_override"):
             return {"status": "already_running", "trigger": trigger_source}
 
@@ -493,6 +661,9 @@ class AutoScheduler:
 
     async def _run_autonomous_background_jobs(self, now_str: str, include_warmup_and_replenish: bool = False):
         """Runs quota-independent self-healing (warmup, bounce rescue, reactivation, SecondBrain, lead buffer)."""
+        cp_bg = self.get_client_checkpoint_state()
+        if cp_bg["status"] in ("awaiting_decision", "shutdown_no") or (cp_bg["due_now"] and cp_bg["status"] == "active"):
+            return
         if include_warmup_and_replenish:
             if self._hours_since_state("last_warmup_run", min_hours=4.0):
                 try:
@@ -581,6 +752,10 @@ class AutoScheduler:
             account_pool.check_and_resume_cooldown_accounts()
         except Exception:
             pass
+        try:
+            await self._maybe_prompt_60d_client_checkpoint()
+        except Exception as cp_err:
+            print(f"[AutoScheduler] 60d client checkpoint notice: {cp_err}")
         if self.should_run_today():
             print("[AutoScheduler] System boot check: triggering immediate catch-up check...")
             try:
@@ -643,6 +818,7 @@ class AutoScheduler:
                 await self._maybe_send_yesterday_wrapup()
                 await self._maybe_send_periodic_report()
                 await self._maybe_send_warmup_report()
+                await self._maybe_prompt_60d_client_checkpoint()
 
                 if self._hours_since_state("last_human_followup_run", min_hours=0.25):
                     try:
@@ -785,6 +961,7 @@ class AutoScheduler:
             "daily_work_complete": (eff_quota > 0 and remaining_cap == 0),
             "ready_leads_buffer": ready_buf,
             "audience_send_windows": audience_windows_info,
+            "client_checkpoint": self.get_client_checkpoint_state(),
             "last_cycle_summary": last_stats
         }
 
