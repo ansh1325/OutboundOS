@@ -764,17 +764,38 @@ def is_doorway_slug_str(slug: str) -> bool:
     return (len(s) >= 16 and kw_hits >= 2 and any(k in s for k in ("nearme", "local", "pros", "experts", "repair", "cleanup", "removal"))) or (len(s) >= 18 and kw_hits >= 3)
 
 
-def is_blocked_candidate_url(href: str, allow_global_orgs: bool = False) -> bool:
+DIRECTORY_AND_SOCIAL_DOMAINS = (
+    'yelp.com', 'angi.com', 'thumbtack.com', 'bbb.org', 'homeadvisor', 'yellowpages', 'bing.com',
+    'google.com', 'googleadservices.com', 'facebook.com', 'linkedin.com', 'instagram.com',
+    'x.com', 'twitter.com', 'tiktok.com', 'skool.com', 'reddit.com', 'quora.com', 'youtube.com',
+    'mapquest.com', 'expertise.com', 'porch.com', 'nextdoor.com', 'indeed.com',
+    'bark.com', 'houzz.com', 'chamberofcommerce', 'trustpilot', 'hotfrog', 'brownbook', 'cylex',
+    'merchantcircle', 'citysearch', 'foursquare', 'mapcarta', 'threebestrated', 'bestprosintown',
+    'bizapedia', 'dnb.com', 'opencorporates', 'zoominfo', 'apollo.io', 'manta.com', 'kompass',
+    'forbes.com', 'nerdwallet', 'birdeye', 'upcity', 'clutch.co', 'superpages',
+)
+
+
+def is_blocked_candidate_url(
+    href: str,
+    allow_global_orgs: bool = False,
+    is_restoration: Optional[bool] = None,
+) -> bool:
     href_low = (href or "").lower()
     if not href_low:
         return True
-    if any(b in href_low for b in BLOCKED_DOMAINS):
-        return True
-    if not allow_global_orgs and any(fr in href_low for fr in FRANCHISE_SKIP_TERMS):
-        return True
+    eff_restoration = (not allow_global_orgs) if is_restoration is None else bool(is_restoration)
+    if eff_restoration:
+        if any(b in href_low for b in BLOCKED_DOMAINS):
+            return True
+        if any(fr in href_low for fr in FRANCHISE_SKIP_TERMS):
+            return True
+    else:
+        if any(b in href_low for b in DIRECTORY_AND_SOCIAL_DOMAINS):
+            return True
     parsed = urlparse(href)
     url_path = (parsed.path or "").lower()
-    if any(p in url_path for p in DOORWAY_URL_PATH_FRAGMENTS):
+    if eff_restoration and any(p in url_path for p in DOORWAY_URL_PATH_FRAGMENTS):
         return True
     if url_path.count("/") > 4:
         return True
@@ -785,9 +806,11 @@ def is_blocked_candidate_url(href: str, allow_global_orgs: bool = False) -> bool
     dom = href_low.replace("https://", "").replace("http://", "").split("/")[0].removeprefix("www.")
     if not dom or dom.endswith((".gov", ".mil")):
         return True
-    if (not allow_global_orgs) and dom.endswith((".org", ".edu")):
+    if (not allow_global_orgs) and eff_restoration and dom.endswith((".org", ".edu")):
         return True
-    return False if allow_global_orgs else is_doorway_slug_str(dom.split(".", 1)[0])
+    if (not eff_restoration) or allow_global_orgs:
+        return False
+    return is_doorway_slug_str(dom.split(".", 1)[0])
 
 
 def is_clean_lead_email(
@@ -796,8 +819,10 @@ def is_clean_lead_email(
     *,
     allow_career_roles: bool = False,
     allow_global_tlds: bool = False,
+    is_restoration: Optional[bool] = None,
 ) -> bool:
     """Rejects placeholder, template, spam-trap, and off-domain emails with mode-aware career/global support."""
+    eff_restoration = (not allow_career_roles and not allow_global_tlds) if is_restoration is None else bool(is_restoration)
     el = (email or "").lower().strip().rstrip(".,;:!?")
     if not el or len(el) > 80 or "@" not in el or "%" in el or any(c.isspace() for c in el):
         return False
@@ -827,19 +852,20 @@ def is_clean_lead_email(
     tld = email_domain.rsplit(".", 1)[-1]
     if not re.match(r"^[a-z]{2,12}$", tld):
         return False
-    if not allow_global_tlds and any(email_domain.endswith(tld_bad) for tld_bad in NON_US_TLDS):
+    if not allow_global_tlds and eff_restoration and any(email_domain.endswith(tld_bad) for tld_bad in NON_US_TLDS):
         return False
     if email_domain.endswith(('.gov', '.mil')):
         return False
-    if not allow_global_tlds and email_domain.endswith(('.org', '.edu')):
+    if not allow_global_tlds and eff_restoration and email_domain.endswith(('.org', '.edu')):
         return False
-    if not allow_global_tlds and any(b in email_domain for b in (
+    if eff_restoration and not allow_global_tlds and any(b in email_domain for b in (
         '211info', 'conservice', 'calidadent', 'dental', 'dentistry', 'orthodont', 'chiropract', 'veterinar', 'realtor', 'lawfirm',
         'secureserver.net', 'weebly.com', 'jobber.com', 'housecallpro.com', 'servicetitan.com', 'typeform.com', 'jotform.com',
         'hubspot.com', 'mailchimp.com', 'constantcontact.com', 'calendly.com',
     )):
         return False
-    if any(b in email_domain for b in BLOCKED_DOMAINS):
+    domain_block_list = BLOCKED_DOMAINS if eff_restoration else DIRECTORY_AND_SOCIAL_DOMAINS
+    if any(b in email_domain for b in domain_block_list):
         return False
     if any(bad in email_domain for bad in (
         'domain.com', 'example.com', 'email.com', 'test.com', 'website.com', 'mailservice.com',
@@ -848,28 +874,33 @@ def is_clean_lead_email(
         return False
     if any(email_domain.endswith(bad_tld) for bad_tld in ('.con', '.vom', '.cm', '.ocm')):
         return False
-    if (not allow_career_roles) and any(b in email_domain for b in ('servpro', 'puroclean', 'pauldavis', 'servicemaster', 'advantaclean', 'mrrooter', 'rooter2', 'zplumberz', 'restoration1', 'restorationone', 'firstonsite', 'blusky', 'rytech')):
+    if eff_restoration and (not allow_career_roles) and any(b in email_domain for b in ('servpro', 'puroclean', 'pauldavis', 'servicemaster', 'advantaclean', 'mrrooter', 'rooter2', 'zplumberz', 'restoration1', 'restorationone', 'firstonsite', 'blusky', 'rytech')):
         return False
     junk_prefixes = [
         'sentry', 'wixpress', 'support@', 'tickets@', 'ticket@', 'zendesk@', 'freshdesk@', 'helpscout@',
         'alert@', 'alerts@', 'schedule@', 'dot@', 'host@', 'deepwaterhost@',
         'privacy@', 'abuse@', 'noreply', 'no-reply',
         'mailer-daemon', 'donotreply', 'webmaster@', 'hostmaster@', 'admin@', 'helpdesk@',
-        'billing@', 'postmaster@', 'marketing@', 'press@',
-        'pressrelease@', 'news@', 'newsroom@', 'editorial@', 'editor@', 'tips@', 'pr@', 'webadmin@',
-        'media@', 'feedback@', 'sales@', 'purchaseorder@', 'accounting@', 'invoices@',
+        'billing@', 'postmaster@',
+        'newsroom@', 'editorial@', 'webadmin@',
+        'purchaseorder@', 'accounting@', 'invoices@',
         'payroll@', 'legal@', 'dmca@', 'compliance@', 'security@',
         'welcome@', 'help@', 'subscriptions@', 'customersupport@',
-        'confirmation@', 'appointments@', 'scheduling@', 'alerts@', 'notifications@',
+        'confirmation@', 'appointments@', 'scheduling@', 'notifications@',
         'newsletter@', 'orders@', 'warranty@', 'do-not-reply@',
         'adminstration@', 'suport@', 'contac@', 'managment@', 'recption@', 'servcie@',
-        'webmaster', 'webdesign', 'vawagency', 'agency@', 'seo@', 'developer@', 'webdev@',
     ]
+    if eff_restoration:
+        junk_prefixes.extend([
+            'marketing@', 'press@', 'pressrelease@', 'news@', 'editor@', 'tips@', 'pr@',
+            'media@', 'feedback@', 'sales@',
+            'webmaster', 'webdesign', 'vawagency', 'agency@', 'seo@', 'developer@', 'webdev@',
+        ])
     if not allow_career_roles:
         junk_prefixes.extend(['careers@', 'jobs@', 'hr@'])
     if any(j in el for j in junk_prefixes):
         return False
-    if (not allow_career_roles) and el.startswith((
+    if eff_restoration and (not allow_career_roles) and el.startswith((
         'booking@', 'pressrelease@', 'press@', 'pr@', 'inquiries@', 'inquiry@',
         'custservice@', 'customerservice@', 'customercare@', 'reception@', 'workorders@', 'frontdesk@',
     )):
@@ -877,13 +908,13 @@ def is_clean_lead_email(
     if email_domain in FREE_EMAIL_DOMAINS:
         if local_part in ('info', 'contact', 'support', 'admin', 'sales', 'office', 'test', 'mail', 'hello', 'user', 'name', 'email', 'inquiry', 'impallari'):
             return False
-        if any(ag_tok in local_part for ag_tok in ('agency', 'webdesign', 'webdev', 'seoagency', 'marketingpro')):
+        if eff_restoration and any(ag_tok in local_part for ag_tok in ('agency', 'webdesign', 'webdev', 'seoagency', 'marketingpro')):
             return False
         if len(local_part) >= 28:
             return False
     dom_slug = email_domain.split(".", 1)[0]
     site_root_slug = _root_domain(website_domain).split(".", 1)[0] if website_domain else ""
-    if (not allow_global_tlds) and (is_doorway_slug_str(dom_slug) or is_doorway_slug_str(site_root_slug) or (email_domain in FREE_EMAIL_DOMAINS and is_doorway_slug_str(local_part))):
+    if eff_restoration and (not allow_global_tlds) and (is_doorway_slug_str(dom_slug) or is_doorway_slug_str(site_root_slug) or (email_domain in FREE_EMAIL_DOMAINS and is_doorway_slug_str(local_part))):
         if email_domain not in FREE_EMAIL_DOMAINS:
             return False
         if local_part in ("info", "hello", "contact", "quote", "quotes", "estimates", "team", "admin", "office", "service", "sales", "help") or is_doorway_slug_str(site_root_slug) or is_doorway_slug_str(local_part):
@@ -1503,13 +1534,12 @@ def verify_mx_detailed(email: str) -> Dict[str, Any]:
             str(r.exchange).rstrip(".").strip().lower()
             for r in sorted(answers, key=lambda r: getattr(r, "preference", 10))
         ]
-        bad_mx_tokens = ("park", "sedoparking", "bodis", "above.com", "expired", "nullmx")
         valid_mx = [
             h
             for h in mx_hosts
             if h
             and h not in (".", "localhost", "127.0.0.1", "0.0.0.0")
-            and not any(tok in h for tok in bad_mx_tokens)
+            and not re.search(r"(?:^|\.)(?:park(?:ed|ing)?|sedoparking|bodis|expired|nullmx)(?:[.-]|$)|(?:^|\.)above\.com$", h)
         ]
         if not valid_mx:
             return {"valid": False, "state": "invalid", "reason": "null_or_parked_mx"}
@@ -1835,9 +1865,10 @@ async def fetch_site_details(
                 website_domain=site_host,
                 allow_career_roles=allow_career_roles,
                 allow_global_tlds=allow_global_tlds,
+                is_restoration=require_water_icp,
             ):
                 details['email'] = enr_em
-                details['email_on_site'] = True
+                details['email_on_site'] = False
                 if enr.get("decision_maker") and not details['decision_maker']:
                     details['decision_maker'] = enr["decision_maker"]
         except Exception:
@@ -2020,6 +2051,7 @@ def qualify_buyer_lead(
     cuts bounce rate below 2%, rejects enterprises/directories/off-topic domains,
     and enforces person-over-domain discipline (role emails restricted to verified small operators).
     """
+    eff_restoration = bool(is_restoration) and (not allow_career_roles)
     em = (email or "").strip().lower()
     if not em or "@" not in em:
         return False, "missing_email"
@@ -2027,28 +2059,28 @@ def qualify_buyer_lead(
     parsed = urlparse(website or "")
     site_dom = (parsed.netloc or "").lower().removeprefix("www.") or ("" if email_domain in FREE_EMAIL_DOMAINS else email_domain)
 
-    if not is_clean_lead_email(em, website_domain=site_dom, allow_career_roles=allow_career_roles, allow_global_tlds=allow_global_tlds):
+    if not is_clean_lead_email(em, website_domain=site_dom, allow_career_roles=allow_career_roles, allow_global_tlds=allow_global_tlds, is_restoration=eff_restoration):
         return False, "dirty_or_offtopic_email"
 
     cname = (company_name or "").strip()
-    if len(cname) < 3 or _is_generic_brand(cname):
+    if len(cname) < 3 or (eff_restoration and _is_generic_brand(cname)):
         return False, "generic_brand"
-    if (not allow_career_roles) and any(fr in cname.lower() for fr in FRANCHISE_SKIP_TERMS):
+    if eff_restoration and any(fr in cname.lower() for fr in FRANCHISE_SKIP_TERMS):
         return False, "franchise_brand"
 
-    if website and (_is_poisoned_host(website) or is_blocked_candidate_url(website, allow_global_orgs=allow_global_tlds)):
+    if website and (_is_poisoned_host(website) or is_blocked_candidate_url(website, allow_global_orgs=allow_global_tlds, is_restoration=eff_restoration)):
         return False, "blocked_candidate_url"
 
     s_info = site_info or {}
     sig_meta = s_info.get("site_signals_meta") or {}
     c_intel = s_info.get("company_intel") or {}
-    if s_info.get("rejected_icp") or ((not allow_career_roles) and sig_meta.get("is_enterprise_giant")):
+    if s_info.get("rejected_icp") or (eff_restoration and sig_meta.get("is_enterprise_giant")):
         return False, "enterprise_or_rejected_icp"
-    if (not allow_career_roles) and c_intel.get("has_live_answering_service"):
+    if eff_restoration and c_intel.get("has_live_answering_service"):
         return False, "already_has_247_live_answering"
 
     rev_cnt = int(review_count or 0)
-    if (not allow_career_roles) and rev_cnt >= 600:
+    if eff_restoration and rev_cnt >= 600:
         return False, "large_enterprise_review_volume"
 
     v = verification or {}
@@ -2065,7 +2097,7 @@ def qualify_buyer_lead(
     dm_clean = (decision_maker or "").strip().lower()
     is_unnamed_free = (email_domain in FREE_EMAIL_DOMAINS) and (dm_clean in ("", "owner", "team", "unknown"))
 
-    if not allow_career_roles:
+    if eff_restoration:
         if (
             is_role_addr
             and v_stat != "verified"
@@ -2375,24 +2407,30 @@ class LeadReplenisher:
             ready_extra = []
             seen_extra_doms = set()
             for cand in extra_candidates:
+                cand_email = (cand.get("email") or "").strip().lower()
                 site_url = _sanitize_website_url(cand.get("website") or "")
                 dom = (cand.get("domain") or site_url.replace("https://", "").replace("http://", "").split("/")[0]).lower().removeprefix("www.")
+                if (not dom or any(s in dom for s in ("linkedin.com", "reddit.com", "x.com", "twitter.com", "news.ycombinator.com"))) and "@" in cand_email:
+                    em_dom = cand_email.split("@", 1)[1].strip().lower()
+                    if em_dom and em_dom not in FREE_EMAIL_DOMAINS:
+                        dom = em_dom
+                        site_url = f"https://{em_dom}"
                 if dom and (dom in existing_domains or dom in seen_extra_doms):
                     continue
-                if site_url and (_is_poisoned_host(site_url) or is_blocked_candidate_url(site_url, allow_global_orgs=allow_global)):
+                if site_url and (_is_poisoned_host(site_url) or is_blocked_candidate_url(site_url, allow_global_orgs=allow_global, is_restoration=is_water_damage)):
                     continue
                 if dom:
                     seen_extra_doms.add(dom)
-                if cand.get("source") == "apollo_api" and cand.get("email") and "@" in cand.get("email", ""):
+                if cand_email and "@" in cand_email and (cand.get("source") == "apollo_api" or not site_url.startswith("http")):
                     ready_extra.append((cand, dom, {
                         "reachable": True,
                         "rejected_icp": False,
-                        "email": cand["email"],
-                        "email_on_site": True,
-                        "decision_maker": cand.get("decision_maker") or "Owner",
+                        "email": cand_email,
+                        "email_on_site": False,
+                        "decision_maker": cand.get("decision_maker") or ("Founder / Hiring Lead" if is_job_search else "Owner"),
                         "company_name": cand.get("company_name") or "",
                         "phone": cand.get("phone") or "",
-                        "pitch_angle": cand.get("intent_signal") or "",
+                        "pitch_angle": cand.get("intent_signal") or cand.get("bio_snippet") or "",
                     }))
                 elif site_url.startswith("http"):
                     need_crawl.append((cand, dom, site_url))
@@ -2435,7 +2473,7 @@ class LeadReplenisher:
 
                 if not direct_email or "@" not in direct_email:
                     continue
-                if not is_clean_lead_email(direct_email, website_domain=dom, allow_career_roles=allow_career, allow_global_tlds=allow_global):
+                if not is_clean_lead_email(direct_email, website_domain=dom, allow_career_roles=allow_career, allow_global_tlds=allow_global, is_restoration=is_water_damage):
                     continue
                 if direct_email in existing_emails or is_email_suppressed(direct_email):
                     continue
@@ -2444,21 +2482,29 @@ class LeadReplenisher:
                     continue
 
                 cname = _strip_domain_brand((cand.get("company_name") or s_info.get("company_name") or "").strip())[:45]
-                if " " not in cname or _is_generic_brand(cname):
+                if " " not in cname or (is_water_damage and _is_generic_brand(cname)):
                     alt_c = _strip_domain_brand((s_info.get("company_name") or cand.get("company_name") or "").strip())[:45]
-                    if alt_c and not _is_generic_brand(alt_c) and (" " in alt_c or len(alt_c) > len(cname)):
+                    if alt_c and (not is_water_damage or not _is_generic_brand(alt_c)) and (" " in alt_c or len(alt_c) > len(cname)):
                         cname = alt_c
-                if _is_generic_brand(cname):
+                if (is_water_damage and _is_generic_brand(cname)) or len(cname) < 3:
                     slug = (dom.split(".")[0] if dom else "").replace("-", " ").title()
-                    cname = _normalize_trade_company_name(slug)
+                    cname = _normalize_trade_company_name(slug) if is_water_damage else (slug[:45] or cname)
                 dm_name = s_info.get("decision_maker") or ("Founder / Hiring Lead" if is_job_search else (infer_owner_from_email(direct_email, cname, s_info.get("site_text") or "") or "Owner"))
-                if len(cname) < 3 or _is_generic_brand(cname) or (not is_job_search and any(fr in cname.lower() for fr in FRANCHISE_SKIP_TERMS)):
+                if len(cname) < 3 or (is_water_damage and (_is_generic_brand(cname) or any(fr in cname.lower() for fr in FRANCHISE_SKIP_TERMS))):
                     continue
                 pre_extra.append((cand, dom, s_info, site_url, direct_email, dm_name, phone_val, pitch_val, email_dom, cname, email_was_on_site))
 
             extra_verifications = await asyncio.gather(
                 *[
-                    loop_hi.run_in_executor(None, verify_email_sync, item[4], None, item[10], False, item[1])
+                    loop_hi.run_in_executor(
+                        None,
+                        lambda it=item: verify_email_sync(
+                            it[4], None, it[10], False, it[1],
+                            allow_career_roles=allow_career,
+                            allow_global_tlds=allow_global,
+                            is_restoration=is_water_damage,
+                        ),
+                    )
                     for item in pre_extra
                 ],
                 return_exceptions=True,
@@ -2728,7 +2774,7 @@ class LeadReplenisher:
                     )
                     maps_q = maps_qset[p_val % len(maps_qset)]
                 else:
-                    raw_q = (camp_queries[0] if camp_queries else camp_icp) or "contractor"
+                    raw_q = (camp_queries[p_val % len(camp_queries)] if camp_queries else camp_icp) or "contractor"
                     clean_q = re.sub(r"[^a-zA-Z0-9 ]+", " ", raw_q).strip()[:40] or "contractor"
                     maps_q = f"{clean_q} {c_val} {s_val}".strip()
                 maps_queries.append({"query": maps_q, "city": c_val, "state": s_val, "full_loc": fl_val})
@@ -2982,10 +3028,10 @@ class LeadReplenisher:
                                 enr_pw_dom = enr_pw.split("@", 1)[-1] if "@" in enr_pw else ""
                                 enr_pw_personal = bool(enr_pw) and (not enr_pw.startswith(GENERIC_ROLE_PREFIXES)) and (enr_pw_dom not in FREE_EMAIL_DOMAINS)
                                 if enr_pw and (not cur_pw_em or enr_pw_personal) and is_clean_lead_email(
-                                    enr_pw, website_domain=domain, allow_career_roles=allow_career, allow_global_tlds=allow_global
+                                    enr_pw, website_domain=domain, allow_career_roles=allow_career, allow_global_tlds=allow_global, is_restoration=is_water_damage
                                 ):
                                     site_info["email"] = enr_pw
-                                    site_info["email_on_site"] = True
+                                    site_info["email_on_site"] = False
                             except Exception:
                                 pass
                         updated_batch.append((href, domain, clean_name, city, state, full_loc, site_info))
@@ -2999,7 +3045,7 @@ class LeadReplenisher:
                 email = (site_info.get('email') or '').strip().lower()
                 if not email or '@' not in email or site_info.get('rejected_icp'):
                     continue
-                if not is_clean_lead_email(email, website_domain=domain, allow_career_roles=allow_career, allow_global_tlds=allow_global):
+                if not is_clean_lead_email(email, website_domain=domain, allow_career_roles=allow_career, allow_global_tlds=allow_global, is_restoration=is_water_damage):
                     continue
                 if email in existing_emails or is_email_suppressed(email):
                     continue
@@ -3008,17 +3054,25 @@ class LeadReplenisher:
                     continue
                 llm_co = _normalize_trade_company_name(site_info.get('company_name') or "")
                 clean_name = _normalize_trade_company_name(clean_name)
-                if llm_co and 5 <= len(llm_co) <= 38 and not _is_generic_brand(llm_co):
+                if llm_co and 5 <= len(llm_co) <= 38 and (not is_water_damage or not _is_generic_brand(llm_co)):
                     # Only replace a clean multi-word Maps brand with an equal/better multi-word brand
                     if " " not in clean_name or (" " in llm_co and len(llm_co) >= len(clean_name) - 3):
                         clean_name = llm_co
-                if _is_generic_brand(clean_name) or (is_water_damage and any(fr in clean_name.lower() for fr in FRANCHISE_SKIP_TERMS)):
+                if len(clean_name) < 3 or (is_water_damage and (_is_generic_brand(clean_name) or any(fr in clean_name.lower() for fr in FRANCHISE_SKIP_TERMS))):
                     continue
                 pre_serp.append((href, domain, clean_name, city, state, full_loc, site_info, email, email_domain))
 
             serp_verifications = await asyncio.gather(
                 *[
-                    loop.run_in_executor(None, verify_email_sync, entry[7], None, bool(entry[6].get('email_on_site')), False, entry[1])
+                    loop.run_in_executor(
+                        None,
+                        lambda en=entry: verify_email_sync(
+                            en[7], None, bool(en[6].get('email_on_site')), False, en[1],
+                            allow_career_roles=allow_career,
+                            allow_global_tlds=allow_global,
+                            is_restoration=is_water_damage,
+                        ),
+                    )
                     for entry in pre_serp
                 ],
                 return_exceptions=True,
@@ -3192,7 +3246,7 @@ class LeadReplenisher:
                         print(f"[LeadReplenisher] Verified & drafted lead: {lead_data['company_name']} ({lead_data['email']}) in {lead_data['city']}")
 
         # Save next metro index for progressive coverage
-        set_system_state("lead_replenish_metro_idx", str(metro_idx))
+        set_system_state(metro_state_key, str(metro_idx))
 
         if added_leads:
             print(f"[LeadReplenisher] Successfully replenished {len(added_leads)} leads across: {', '.join(metros_searched)}")

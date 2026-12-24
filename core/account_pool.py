@@ -91,7 +91,7 @@ class AccountPoolManager:
                           OR LOWER(COALESCE(error_message, '')) LIKE '%rejected%'
                           OR LOWER(COALESCE(error_message, '')) LIKE '%denied%'
                       ))) THEN 1 ELSE 0 END) as blocks_7d,
-                SUM(CASE WHEN COALESCE(sent_at, created_at) >= datetime('now', '-48 hours') AND (
+                SUM(CASE WHEN COALESCE(sent_at, created_at) >= MAX(datetime('now', '-48 hours'), ?) AND (
                           status = 'blocked'
                           OR (status = 'failed' AND (
                               LOWER(COALESCE(error_message, '')) LIKE '%block%'
@@ -117,7 +117,7 @@ class AccountPoolManager:
               AND COALESCE(is_warmup, 0) = 0
               AND status IN ('sent', 'bounced', 'blocked', 'failed')
               AND COALESCE(sent_at, created_at) >= datetime('now', '-7 days')
-            """, (reset_at, reset_at, reset_at, reset_at, account_id))
+            """, (reset_at, reset_at, reset_at, reset_at, reset_at, account_id))
             row = cursor.fetchone()
         finally:
             conn.close()
@@ -406,59 +406,61 @@ class AccountPoolManager:
           with clean health reset and 0 manual button clicks needed.
         """
         conn = get_connection()
-        cursor = conn.cursor()
-        # Self-heal any orphaned warmup_only account that had cooldown_until=NULL
-        cursor.execute("""
-        UPDATE email_accounts
-        SET cooldown_until = datetime('now', '+24 hours')
-        WHERE status = 'warmup_only'
-          AND cooldown_until IS NULL
-        """)
-        if cursor.rowcount > 0:
-            conn.commit()
-        cursor.execute("""
-        SELECT id, email, cooldown_until 
-        FROM email_accounts 
-        WHERE status = 'warmup_only' 
-          AND cooldown_until IS NOT NULL 
-          AND cooldown_until <= CURRENT_TIMESTAMP
-        """)
-        expired = cursor.fetchall()
         resumed = []
-        for r in expired:
-            acc_id = r["id"]
-            acc_email = r["email"]
-            blk_row = cursor.execute("""
-                SELECT COUNT(*) as cnt FROM outreach
-                WHERE account_id = ?
-                  AND COALESCE(is_warmup, 0) = 0
-                  AND COALESCE(sent_at, created_at) >= datetime('now', '-7 days')
-                  AND (status = 'blocked' OR (status = 'failed' AND (
-                      LOWER(COALESCE(error_message, '')) LIKE '%block%'
-                      OR LOWER(COALESCE(error_message, '')) LIKE '%69585%'
-                      OR LOWER(COALESCE(error_message, '')) LIKE '%5.7.%'
-                      OR LOWER(COALESCE(error_message, '')) LIKE '%554%'
-                      OR LOWER(COALESCE(error_message, '')) LIKE '%spam%'
-                  )))
-            """, (acc_id,)).fetchone()
-            rolling_blks = int(blk_row["cnt"] if blk_row and blk_row["cnt"] else 0)
-            resumed_health = "degraded" if rolling_blks >= 4 else "healthy"
+        try:
+            cursor = conn.cursor()
+            # Self-heal any orphaned warmup_only account that had cooldown_until=NULL
             cursor.execute("""
-            UPDATE email_accounts 
-            SET status = 'active', 
-                cooldown_until = NULL, 
-                health_reset_at = CURRENT_TIMESTAMP,
-                health_status = ?,
-                last_error_message = NULL
-            WHERE id = ?
-            """, (resumed_health, acc_id))
-            resumed.append(acc_email)
-            mode_note = " (soft 50% ramp: repeat-block recovery)" if resumed_health == "degraded" else ""
-            print(f"[AccountPool] 🔄 Cooldown elapsed for {acc_email}. Automatically restored to ACTIVE sending pool{mode_note}!")
-        if resumed:
-            conn.commit()
-            self.invalidate_cache()
-        conn.close()
+            UPDATE email_accounts
+            SET cooldown_until = datetime('now', '+24 hours')
+            WHERE status = 'warmup_only'
+              AND cooldown_until IS NULL
+            """)
+            if cursor.rowcount > 0:
+                conn.commit()
+            cursor.execute("""
+            SELECT id, email, cooldown_until 
+            FROM email_accounts 
+            WHERE status = 'warmup_only' 
+              AND cooldown_until IS NOT NULL 
+              AND cooldown_until <= CURRENT_TIMESTAMP
+            """)
+            expired = cursor.fetchall()
+            for r in expired:
+                acc_id = r["id"]
+                acc_email = r["email"]
+                blk_row = cursor.execute("""
+                    SELECT COUNT(*) as cnt FROM outreach
+                    WHERE account_id = ?
+                      AND COALESCE(is_warmup, 0) = 0
+                      AND COALESCE(sent_at, created_at) >= datetime('now', '-7 days')
+                      AND (status = 'blocked' OR (status = 'failed' AND (
+                          LOWER(COALESCE(error_message, '')) LIKE '%block%'
+                          OR LOWER(COALESCE(error_message, '')) LIKE '%69585%'
+                          OR LOWER(COALESCE(error_message, '')) LIKE '%5.7.%'
+                          OR LOWER(COALESCE(error_message, '')) LIKE '%554%'
+                          OR LOWER(COALESCE(error_message, '')) LIKE '%spam%'
+                      )))
+                """, (acc_id,)).fetchone()
+                rolling_blks = int(blk_row["cnt"] if blk_row and blk_row["cnt"] else 0)
+                resumed_health = "degraded" if rolling_blks >= 4 else "healthy"
+                cursor.execute("""
+                UPDATE email_accounts 
+                SET status = 'active', 
+                    cooldown_until = NULL, 
+                    health_reset_at = CURRENT_TIMESTAMP,
+                    health_status = ?,
+                    last_error_message = NULL
+                WHERE id = ?
+                """, (resumed_health, acc_id))
+                resumed.append(acc_email)
+                mode_note = " (soft 50% ramp: repeat-block recovery)" if resumed_health == "degraded" else ""
+                print(f"[AccountPool] 🔄 Cooldown elapsed for {acc_email}. Automatically restored to ACTIVE sending pool{mode_note}!")
+            if resumed:
+                conn.commit()
+                self.invalidate_cache()
+        finally:
+            conn.close()
         return resumed
 
     def auto_retry_auth_required_accounts(self) -> List[str]:

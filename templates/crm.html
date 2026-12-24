@@ -333,12 +333,12 @@
                         <div class="space-y-2 pt-2 border-t border-slate-800">
                             <div class="flex items-center justify-between">
                                 <span class="text-xs font-bold text-slate-300">✉️ Send Direct Email in Thread</span>
-                                <button type="button" data-company="${esc(l.company_name)}" data-mode="${esc(d.campaign_mode || 'general_b2b')}" data-offer="${esc(d.campaign_offer || '')}" onclick="insertPitchStarter(${Number(l.id)}, this.dataset.company, this.dataset.mode, this.dataset.offer)" class="text-[11px] text-blue-400 hover:underline">Insert Tailored Reply Starter</button>
+                                <button type="button" data-company="${esc(l.company_name)}" data-mode="${esc(data.campaign_mode || 'general_b2b')}" data-offer="${esc(data.campaign_offer || '')}" onclick="insertPitchStarter(${Number(l.id)}, this.dataset.company, this.dataset.mode, this.dataset.offer)" class="text-[11px] text-blue-400 hover:underline">Insert Tailored Reply Starter</button>
                             </div>
                             <textarea id="replyBox-${Number(l.id)}" rows="3" placeholder="Write personal reply..." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-xs text-white"></textarea>
                             <div class="flex items-center justify-between">
                                 <label class="flex items-center gap-2 text-xs text-slate-300">
-                                    <input type="checkbox" id="attachDemo-${Number(l.id)}" ${d.campaign_mode === 'missed_call_restoration' ? 'checked' : ''}> Attach Custom Preview Video (.webm if applicable)
+                                    <input type="checkbox" id="attachDemo-${Number(l.id)}" ${data.campaign_mode === 'missed_call_restoration' ? 'checked' : ''}> Attach Custom Preview Video (.webm if applicable)
                                 </label>
                                 <button id="sendReplyBtn-${Number(l.id)}" onclick="sendManualReply(${Number(l.id)})" class="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white">Send Email</button>
                             </div>

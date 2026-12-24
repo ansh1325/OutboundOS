@@ -559,7 +559,7 @@ class RemoteNotifier:
             total_contacted = int((cur.fetchone()["cnt"] or 0))
 
             cur.execute(
-                "SELECT COUNT(*) as cnt FROM leads WHERE status IN ('replied', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won')"
+                "SELECT COUNT(*) as cnt FROM leads WHERE status IN ('replied', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'trial_active', 'won')"
             )
             total_replied = int((cur.fetchone()["cnt"] or 0))
 
@@ -685,14 +685,15 @@ class RemoteNotifier:
                        ) AS replied_at
                 FROM leads l
                 LEFT JOIN email_accounts ea ON l.assigned_account_id = ea.id
-                WHERE l.status IN ('meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won', 'replied')
+                WHERE l.status IN ('meeting_booked', 'call_booked', 'hot_deal_in_progress', 'trial_active', 'won', 'replied')
                 ORDER BY
                     CASE l.status
                         WHEN 'won' THEN 0
                         WHEN 'hot_deal_in_progress' THEN 1
-                        WHEN 'meeting_booked' THEN 2
-                        WHEN 'call_booked' THEN 3
-                        ELSE 4
+                        WHEN 'trial_active' THEN 2
+                        WHEN 'meeting_booked' THEN 3
+                        WHEN 'call_booked' THEN 4
+                        ELSE 5
                     END,
                     l.id DESC
                 LIMIT 8
@@ -954,7 +955,7 @@ class RemoteNotifier:
             {"name": "Company", "value": company_name, "inline": True},
             {"name": "Intent", "value": intent, "inline": True},
             {"name": "Prospect Said", "value": f"\"{prospect_reply[:300]}\"", "inline": False},
-            {"name": reply_label_plain, "value": recommended_reply[:500], "inline": False}
+            {"name": reply_label_plain, "value": (recommended_reply or "Manual review requested.")[:500], "inline": False}
         ]
 
         # Execute parallel dispatch across all active notification channels
@@ -1041,7 +1042,7 @@ class RemoteNotifier:
         # Inboxes
         accounts = []
         try:
-            accounts = c.execute("SELECT id, email, status, is_warmup_enabled, cooldown_until, created_at FROM email_accounts ORDER BY id ASC").fetchall()
+            accounts = c.execute("SELECT id, email, status, is_warmup_enabled, daily_limit, health_status, last_error_at, last_error_message, cooldown_until, created_at FROM email_accounts ORDER BY id ASC").fetchall()
         except Exception:
             pass
         conn.close()

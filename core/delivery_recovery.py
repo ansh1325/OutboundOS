@@ -399,7 +399,7 @@ def handle_delivery_failure(
 
     try:
         cur = conn.cursor()
-        cur.execute("SELECT id, campaign_id, email, company_name, status FROM leads WHERE id = ? LIMIT 1", (lead_id,))
+        cur.execute("SELECT id, campaign_id, email, company_name, status, COALESCE(human_handoff, 0) AS human_handoff FROM leads WHERE id = ? LIMIT 1", (lead_id,))
         lead_row = cur.fetchone()
         if not lead_row:
             return {"category": category, "reason": cls["reason"], "diag": diag, "suppressed": False, "rerouted": False}
@@ -407,6 +407,10 @@ def handle_delivery_failure(
         lead_dict = dict(lead_row)
         target_email = (to_email or lead_dict.get("email") or "").strip().lower()
         step = int(sequence_step or 1)
+        is_protected_deal = (
+            int(lead_dict.get("human_handoff") or 0) == 1
+            or (lead_dict.get("status") or "") in ("won", "meeting_booked", "hot_deal_in_progress", "trial_active")
+        )
 
         outreach_row = None
         if outreach_id:
@@ -435,13 +439,39 @@ def handle_delivery_failure(
                     """,
                     (account_id, diag, outreach_id),
                 )
+            elif is_protected_deal:
+                cur.execute(
+                    """
+                    INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, error_message, sent_at)
+                    VALUES (?, ?, 'email', ?, '', ?, 'blocked', ?, CURRENT_TIMESTAMP)
+                    """,
+                    (lead_id, account_id, (outreach_row or {}).get("subject") or "delivery failure", step, diag),
+                )
+
+            if is_protected_deal:
+                if close_conn:
+                    conn.commit()
+                return {
+                    "category": category,
+                    "reason": cls["reason"],
+                    "diag": diag,
+                    "suppressed": False,
+                    "rerouted": False,
+                    "account_id": account_id,
+                    "lead_status": lead_dict.get("status"),
+                }
+
             total_blocked = cur.execute(
                 "SELECT COUNT(*) AS c FROM outreach WHERE lead_id = ? AND status = 'blocked'",
                 (lead_id,),
             ).fetchone()["c"]
+            is_suppressed_now = bool(
+                target_email
+                and cur.execute("SELECT 1 FROM suppression_list WHERE LOWER(email) = LOWER(?)", (target_email,)).fetchone()
+            )
 
             rerouted = False
-            if total_blocked < MAX_BLOCK_RETRIES_PER_STEP and not is_email_suppressed(target_email or ""):
+            if total_blocked < MAX_BLOCK_RETRIES_PER_STEP and not is_suppressed_now:
                 retry_expr = f"+{int(cls.get('retry_hours') or 4)} hours"
                 if prior_sent > 0 and step >= 2:
                     new_lead_status = "contacted"
@@ -529,6 +559,18 @@ def handle_delivery_failure(
                     """,
                     (account_id, diag, outreach_id),
                 )
+            if is_protected_deal:
+                if close_conn:
+                    conn.commit()
+                return {
+                    "category": category,
+                    "reason": cls["reason"],
+                    "diag": diag,
+                    "suppressed": False,
+                    "rerouted": False,
+                    "account_id": account_id,
+                    "lead_status": lead_dict.get("status"),
+                }
             total_deferred = cur.execute(
                 "SELECT COUNT(*) AS c FROM outreach WHERE lead_id = ? AND sequence_step = ? AND status = 'deferred'",
                 (lead_id, step),
@@ -582,7 +624,8 @@ def handle_delivery_failure(
             add_to_suppression_list(target_email, reason=sup_reason, conn=conn)
             if outreach_id:
                 cur.execute("UPDATE outreach SET status = 'bounced' WHERE id = ?", (outreach_id,))
-            cur.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (lead_id,))
+            if not is_protected_deal:
+                cur.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (lead_id,))
             cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
             if close_conn:
                 conn.commit()
@@ -620,6 +663,66 @@ def handle_delivery_failure(
                 "lead_status": lead_dict.get("status"),
             }
 
+        if category == "sender_quota_limit":
+            if outreach_id:
+                cur.execute(
+                    """
+                    UPDATE outreach
+                    SET status = 'blocked',
+                        account_id = COALESCE(account_id, ?),
+                        sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP),
+                        error_message = ?
+                    WHERE id = ?
+                    """,
+                    (account_id, diag, outreach_id),
+                )
+            elif is_protected_deal:
+                cur.execute(
+                    """
+                    INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, error_message, sent_at)
+                    VALUES (?, ?, 'email', ?, '', ?, 'blocked', ?, CURRENT_TIMESTAMP)
+                    """,
+                    (lead_id, account_id, (outreach_row or {}).get("subject") or "delivery quota limit", step, diag),
+                )
+            if is_protected_deal:
+                if close_conn:
+                    conn.commit()
+                return {
+                    "category": category,
+                    "reason": cls["reason"],
+                    "diag": diag,
+                    "suppressed": False,
+                    "rerouted": False,
+                    "account_id": account_id,
+                    "lead_status": lead_dict.get("status"),
+                }
+            new_lead_status = "contacted" if (prior_sent > 0 and step >= 2) else "ready_for_outreach"
+            cur.execute("UPDATE leads SET status = ?, assigned_account_id = NULL WHERE id = ?", (new_lead_status, lead_id))
+            cur.execute("DELETE FROM outreach WHERE lead_id = ? AND sequence_step = ? AND status = 'drafted'", (lead_id, step))
+            cur.execute(
+                """
+                INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status, action_taken, retry_after)
+                VALUES (?, 'email', ?, ?, ?, 'drafted', 'REROUTE_AFTER_QUOTA', datetime('now', '+4 hours'))
+                """,
+                (
+                    lead_id,
+                    (outreach_row or {}).get("subject") or f"Re: {lead_dict.get('company_name') or 'quick question'}",
+                    "" if step >= 2 else ((outreach_row or {}).get("body") or ""),
+                    step,
+                ),
+            )
+            if close_conn:
+                conn.commit()
+            return {
+                "category": category,
+                "reason": cls["reason"],
+                "diag": diag,
+                "suppressed": False,
+                "rerouted": True,
+                "account_id": account_id,
+                "lead_status": new_lead_status,
+            }
+
         # recipient_hard_bounce OR domain_dead
         if category == "domain_dead":
             sup_reason = "preflight_mx_failed" if is_preflight else "domain_dead_mx"
@@ -655,18 +758,19 @@ def handle_delivery_failure(
                     (account_id, diag, outreach_id),
                 )
 
-        if is_preflight:
-            cur.execute(
-                "UPDATE leads SET status = 'filtered_invalid', mx_valid = 0, rescue_attempted_at = NULL WHERE id = ?",
-                (lead_id,),
-            )
-        elif category == "domain_dead":
-            cur.execute(
-                "UPDATE leads SET status = 'bounced', mx_valid = 0, rescue_attempted_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (lead_id,),
-            )
-        else:
-            cur.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (lead_id,))
+        if not is_protected_deal:
+            if is_preflight:
+                cur.execute(
+                    "UPDATE leads SET status = 'filtered_invalid', mx_valid = 0, rescue_attempted_at = NULL WHERE id = ?",
+                    (lead_id,),
+                )
+            elif category == "domain_dead":
+                cur.execute(
+                    "UPDATE leads SET status = 'bounced', mx_valid = 0, rescue_attempted_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (lead_id,),
+                )
+            else:
+                cur.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (lead_id,))
         cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
 
         if close_conn:
@@ -799,6 +903,7 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
                 website_domain=site_dom,
                 allow_career_roles=prof_dr["allow_career_roles"],
                 allow_global_tlds=prof_dr["allow_global_tlds"],
+                is_restoration=prof_dr["is_restoration"],
             ):
                 continue
             c_stat = cand.get("status") or ""
@@ -819,6 +924,7 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
         # Final live MX verification when alternative is another domain or pattern
         new_mx = await loop.run_in_executor(None, verify_mx_detailed, new_email)
         if new_mx.get("state") != "valid":
+            _mark_rescue_attempted(lead["id"])
             continue
 
         c_w = get_connection()
@@ -829,6 +935,7 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
                 (new_email, lead["id"]),
             ).fetchone()
             if dup:
+                _mark_rescue_attempted(lead["id"])
                 continue
 
             if old_email:
@@ -862,6 +969,10 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
             )
             cur_w.execute(
                 "UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'",
+                (lead["id"],),
+            )
+            cur_w.execute(
+                "UPDATE outreach SET status = 'replaced_by_rescue' WHERE lead_id = ? AND status = 'bounced'",
                 (lead["id"],),
             )
             cur_w.execute(

@@ -39,7 +39,7 @@ TITLE_NAME_REGEX = re.compile(
 def _deobfuscate_emails(raw_text: str) -> str:
     """Normalizes common HTML/text email obfuscations like 'mike [at] acme [dot] com'."""
     t = (raw_text or "").replace("%40", "@").replace("&#64;", "@").replace("&#064;", "@")
-    t = re.sub(r"\s*(?:\[at\]|\(at\)|\bat\b)\s*", "@", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s*(?:\[at\]|\(at\)|\{at\})\s*", "@", t, flags=re.IGNORECASE)
     t = re.sub(r"\s*(?:\[dot\]|\(dot\))\s*", ".", t, flags=re.IGNORECASE)
     return t
 
@@ -70,18 +70,22 @@ def verify_domain_mx(email: str) -> Dict[str, Any]:
         return {"valid": False, "reason": f"No MX records found for {domain}: {str(e)}"}
 
     # Fast optional SMTP RCPT TO mailbox check (skips immediately if port 25 is cached blocked)
-    from core.nominative_enricher import is_port_25_blocked, mark_port_25_blocked
+    from core.nominative_enricher import is_port_25_blocked, mark_port_25_blocked, reset_port_25_streak
     if primary_mx and not is_port_25_blocked():
         try:
             with smtplib.SMTP(primary_mx, 25, timeout=2.5) as smtp:
-                smtp.helo("gmail.com")
-                smtp.mail("verify@gmail.com")
-                code, msg = smtp.rcpt(email)
-                msg_txt = msg.decode("utf-8", errors="ignore").lower() if isinstance(msg, bytes) else str(msg).lower()
-                if code in (550, 551, 552, 553, 554, 511) or any(
-                    tok in msg_txt for tok in ("user unknown", "no such user", "does not exist", "recipient rejected", "mailbox unavailable")
-                ):
-                    return {"valid": False, "reason": f"SMTP 550 mailbox does not exist ({code})"}
+                smtp.helo("localhost")
+                mail_code, _ = smtp.mail("<>")
+                if mail_code >= 400:
+                    mail_code, _ = smtp.mail(f"probe@{domain}")
+                reset_port_25_streak()
+                if mail_code < 400:
+                    code, msg = smtp.rcpt(email)
+                    msg_txt = msg.decode("utf-8", errors="ignore").lower() if isinstance(msg, bytes) else str(msg).lower()
+                    if code in (550, 551, 553, 511) or any(
+                        tok in msg_txt for tok in ("user unknown", "no such user", "does not exist", "recipient rejected", "mailbox unavailable")
+                    ):
+                        return {"valid": False, "reason": f"SMTP {code} mailbox does not exist ({code})"}
         except (TimeoutError, OSError):
             mark_port_25_blocked()
         except Exception:

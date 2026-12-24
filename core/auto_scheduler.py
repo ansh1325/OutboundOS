@@ -66,12 +66,10 @@ class AutoScheduler:
             telegram_dot.stop()
         except Exception:
             pass
-        if self._task:
-            self._task.cancel()
-        if self._imap_task:
-            self._imap_task.cancel()
-        if self._telegram_task:
-            self._telegram_task.cancel()
+        for t_attr in ("_task", "_imap_task", "_telegram_task", "_active_cycle_task", "_bg_jobs_task", "_warmup_sweep_task"):
+            task_obj = getattr(self, t_attr, None)
+            if task_obj and not task_obj.done():
+                task_obj.cancel()
         print("[AutoScheduler] Daemon paused.")
 
     def request_early_cycle(self, reason: str = "account_pool_updated"):
@@ -79,8 +77,10 @@ class AutoScheduler:
         if not self._is_active:
             return
         self._held_retry_until = None
-        if not self._cycle_lock.locked():
-            asyncio.create_task(self.trigger_cycle_now(trigger_source=reason))
+        if not self._cycle_lock.locked() and (
+            not getattr(self, "_active_cycle_task", None) or self._active_cycle_task.done()
+        ):
+            self._active_cycle_task = asyncio.create_task(self.trigger_cycle_now(trigger_source=reason))
 
     @staticmethod
     def _hours_since_state(state_key: str, min_hours: float = 20.0) -> bool:

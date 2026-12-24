@@ -543,8 +543,10 @@ class TelegramDotAgent:
         return "\n".join(lines)
 
     def _track_task(self, coro) -> asyncio.Task:
-        """Creates a supervised asyncio task and removes it once done."""
-        task = asyncio.create_task(coro)
+        """Creates a supervised asyncio task detached from any request-scoped web capture sink."""
+        ctx = contextvars.copy_context()
+        ctx.run(_LOCAL_CAPTURE_SINK.set, None)
+        task = ctx.run(asyncio.create_task, coro)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
         return task
@@ -905,12 +907,18 @@ class TelegramDotAgent:
             return
 
         if act == "create_campaign":
+            strat_val = payload.get("strategy_json") or {}
+            if isinstance(strat_val, str):
+                try:
+                    strat_val = json.loads(strat_val)
+                except Exception:
+                    strat_val = {}
             cid = save_campaign(
-                payload.get("name") or "Custom Campaign",
-                payload.get("offer") or "",
-                payload.get("icp") or "",
-                payload.get("location") or "United States",
-                payload.get("strategy_json") or "{}",
+                offer=payload.get("offer") or "",
+                icp=payload.get("icp") or "",
+                location=payload.get("location") or "United States",
+                name=payload.get("name") or "Custom Campaign",
+                strategy=strat_val if isinstance(strat_val, dict) else {},
             )
             gid = create_agent_goal(chat_id, f"Seed 25 leads for Campaign #{cid}: {payload.get('name')}", "find_leads", {"campaign_id": cid, "count": 25}, status="running")
             await self.send_message(chat_id, f"✅ Campaign #{cid} created & active! Finding initial 25 leads (Goal #{gid})...")
@@ -930,7 +938,26 @@ class TelegramDotAgent:
             )
             if res.get("success"):
                 if payload.get("lead_id"):
-                    save_outreach(payload["lead_id"], "email", payload["subject"], payload["body"], step=98, angle_tag="telegram_dot_reply")
+                    save_outreach(
+                        payload["lead_id"],
+                        "email",
+                        payload["subject"],
+                        payload["body"],
+                        step=98,
+                        angle_tag="telegram_dot_reply",
+                        status="sent",
+                        account_id=res.get("account_id"),
+                        message_id=res.get("message_id"),
+                        allow_replied=True,
+                        sent_at_now=True,
+                    )
+                    conn_r = get_connection()
+                    try:
+                        conn_r.execute("UPDATE leads SET human_handoff = 1, human_last_outbound_at = CURRENT_TIMESTAMP WHERE id = ?", (payload["lead_id"],))
+                        conn_r.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (payload["lead_id"],))
+                        conn_r.commit()
+                    finally:
+                        conn_r.close()
                 await self.send_message(chat_id, f"✅ Reply sent to {payload['to_email']}!")
             else:
                 await self.send_message(chat_id, f"❌ Send failed: {res.get('error', 'unknown error')}")
@@ -946,6 +973,15 @@ class TelegramDotAgent:
             await self.send_message(chat_id, f"🚀 Wave Result:\n{json.dumps(res, indent=2)}", reply_markup=self.main_menu_keyboard())
         except Exception as exc:
             await self.send_message(chat_id, f"❌ Wave failed: {exc}")
+
+    async def _run_warmup_task(self, chat_id: str) -> None:
+        """Runs peer warmup without blocking Telegram's polling loop."""
+        try:
+            from core.peer_warmup_engine import peer_warmup_engine
+            res = await peer_warmup_engine.execute_p2p_warmup_round()
+            await self.send_message(chat_id, f"🔥 Warmup Round:\n{json.dumps(res, indent=2)}", reply_markup=self.main_menu_keyboard())
+        except Exception as exc:
+            await self.send_message(chat_id, f"❌ Warmup round failed: {exc}")
 
     async def _run_poll_inbox_task(self, chat_id: str) -> None:
         """Polls Gmail inboxes without blocking Telegram's polling loop."""
@@ -968,9 +1004,9 @@ class TelegramDotAgent:
             conn_c = get_connection()
             try:
                 for cid_cand in camp_ids:
-                    row_c = conn_c.execute("SELECT id, name, icp_description, location FROM campaigns WHERE id = ?", (cid_cand,)).fetchone()
+                    row_c = conn_c.execute("SELECT id, name, icp_description, target_location FROM campaigns WHERE id = ?", (cid_cand,)).fetchone()
                     if row_c:
-                        blob = f"{row_c['name'] or ''} {row_c['icp_description'] or ''} {row_c['location'] or ''}".lower()
+                        blob = f"{row_c['name'] or ''} {row_c['icp_description'] or ''} {row_c['target_location'] or ''}".lower()
                         if any(tok in blob for tok in re.findall(r"[a-z]{3,}", hint_low)):
                             campaign_id = int(row_c["id"])
                             break
@@ -1167,8 +1203,8 @@ class TelegramDotAgent:
             await self._execute_test_accounts_smtp(chat_id)
         elif low.startswith("/setpass "):
             await self._handle_set_password(chat_id, text[len("/setpass "):], message_id=message_id)
-        elif low in ("/find", "/find_leads") or low.startswith("/find "):
-            arg = text[len("/find"):].strip()
+        elif low in ("/find", "/find_leads") or low.startswith(("/find ", "/find_leads ")):
+            arg = re.sub(r"^/find(?:_leads)?\b", "", text, flags=re.IGNORECASE).strip()
             m_num = re.search(r"(\d{1,3})", arg)
             cnt = int(m_num.group(1)) if m_num else 25
             hint = re.sub(r"^\d{1,3}\s*", "", arg).strip()
@@ -1184,15 +1220,23 @@ class TelegramDotAgent:
         elif low == "/catchup":
             await self._start_catchup_wave(chat_id, "telegram_dot_catchup")
         elif low == "/warmup":
-            from core.peer_warmup_engine import peer_warmup_engine
-            res = await peer_warmup_engine.execute_p2p_warmup_round()
-            await self.send_message(chat_id, f"🔥 Warmup Round:\n{json.dumps(res, indent=2)}")
+            if _LOCAL_CAPTURE_SINK.get() is not None:
+                from core.peer_warmup_engine import peer_warmup_engine
+                res = await peer_warmup_engine.execute_p2p_warmup_round()
+                await self.send_message(chat_id, f"🔥 Warmup Round:\n{json.dumps(res, indent=2)}")
+            else:
+                await self.send_message(chat_id, "🔥 Warmup round started in background — I'll report back when done.")
+                self._track_task(self._run_warmup_task(chat_id))
         elif low == "/replies":
             await self.send_message(chat_id, self.build_replies_text())
         elif low in ("/poll", "/poll_inbox"):
-            from core.imap_poller import imap_poller
-            res = await imap_poller.poll_all_accounts()
-            await self.send_message(chat_id, f"📬 Inbox Poll Done:\n{json.dumps(res, indent=2)}")
+            if _LOCAL_CAPTURE_SINK.get() is not None:
+                from core.imap_poller import imap_poller
+                res = await imap_poller.poll_all_accounts()
+                await self.send_message(chat_id, f"📬 Inbox Poll Done:\n{json.dumps(res, indent=2)}")
+            else:
+                await self.send_message(chat_id, "📬 Polling Gmail inboxes in background...")
+                self._track_task(self._run_poll_inbox_task(chat_id))
         elif low in ("/goals", "/memory"):
             await self.send_message(chat_id, self.build_goals_and_memory_text())
         elif low == "/apollo":

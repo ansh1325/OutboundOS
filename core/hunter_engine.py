@@ -14,7 +14,7 @@ from core.nominative_enricher import (
 EMAIL_REGEX = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
 OBFUSCATED_AT_RE = re.compile(
     r"(?<![a-zA-Z0-9._%+\-])([a-zA-Z0-9._%+\-]{2,40})"
-    r"(?:\[at\]|\(at\)|\{at\}| (?:at|\[at\]|\(at\)|\{at\}) )"
+    r"(?:\s*(?:\[at\]|\(at\)|\{at\})\s*)"
     r"([a-zA-Z0-9\-]{1,63}(?:(?:\.| ?\[dot\] ?| ?\(dot\) ?)[a-zA-Z0-9\-]{1,63}){0,3}"
     r"(?:\.| ?\[dot\] ?| ?\(dot\) ?)[a-zA-Z]{2,8})\b",
     re.IGNORECASE,
@@ -46,7 +46,14 @@ def decode_cf_email(hex_str: str) -> str:
         return ""
 
 
-def extract_emails_from_html(html_text: str, domain_filter: str = "") -> List[str]:
+def extract_emails_from_html(
+    html_text: str,
+    domain_filter: str = "",
+    *,
+    allow_career_roles: bool = False,
+    allow_global_tlds: bool = False,
+    is_restoration: Optional[bool] = None,
+) -> List[str]:
     """Extracts clean real emails from HTML, mailto links, Cloudflare XOR tokens, and [at]/[dot] obfuscation."""
     if not html_text:
         return []
@@ -81,7 +88,13 @@ def extract_emails_from_html(html_text: str, domain_filter: str = "") -> List[st
         em_clean = em.strip(".,;:!?\"'()<>").lower()
         if em_clean in seen:
             continue
-        if is_clean_lead_email(em_clean, website_domain=dom_norm):
+        if is_clean_lead_email(
+            em_clean,
+            website_domain=dom_norm,
+            allow_career_roles=allow_career_roles,
+            allow_global_tlds=allow_global_tlds,
+            is_restoration=is_restoration,
+        ):
             seen.add(em_clean)
             deduped.append(em_clean)
     return deduped
@@ -124,8 +137,10 @@ def inspect_domain_dns(domain_or_url: str) -> Dict[str, Any]:
     if not mx_host:
         return res
 
-    bad_mx_tokens = ("park", "sedoparking", "bodis", "above.com", "expired", "nullmx")
-    if any(tok in mx_host.lower() for tok in bad_mx_tokens):
+    if re.search(
+        r"(?:^|\.)(?:park(?:ed|ing)?|sedoparking|bodis|expired|nullmx)(?:[.-]|$)|(?:^|\.)above\.com$",
+        mx_host.lower(),
+    ):
         return res
 
     mx_low = mx_host.lower()
@@ -191,6 +206,10 @@ def score_email_confidence(
     smtp_state: str = "unprobed",
     matches_pattern: bool = False,
     site_domain: str = "",
+    *,
+    allow_career_roles: bool = False,
+    allow_global_tlds: bool = False,
+    is_restoration: Optional[bool] = None,
 ) -> Tuple[int, str, List[str]]:
     """
     Computes an honest 0-100 deliverability confidence score & verdict:
@@ -204,7 +223,13 @@ def score_email_confidence(
 
     el = (email or "").strip().lower()
     dom = normalize_domain(site_domain or domain_dns.get("domain") or (el.split("@", 1)[1] if "@" in el else ""))
-    if not el or not is_clean_lead_email(el, website_domain=dom):
+    if not el or not is_clean_lead_email(
+        el,
+        website_domain=dom,
+        allow_career_roles=allow_career_roles,
+        allow_global_tlds=allow_global_tlds,
+        is_restoration=is_restoration,
+    ):
         return 0, "invalid", ["Failed syntax, role, or blocked-domain guard"]
 
     if not domain_dns.get("mx_valid"):
@@ -283,6 +308,10 @@ def verify_email_sync(
     on_site: bool = False,
     matches_pattern: bool = False,
     site_domain: str = "",
+    *,
+    allow_career_roles: bool = False,
+    allow_global_tlds: bool = False,
+    is_restoration: Optional[bool] = None,
 ) -> Dict[str, Any]:
     from core.lead_replenisher import GENERIC_ROLE_PREFIXES
     el = (email or "").strip().lower()
@@ -304,6 +333,9 @@ def verify_email_sync(
         smtp_state=smtp_state,
         matches_pattern=matches_pattern,
         site_domain=site_domain,
+        allow_career_roles=allow_career_roles,
+        allow_global_tlds=allow_global_tlds,
+        is_restoration=is_restoration,
     )
     return {
         "email": el,
@@ -322,16 +354,42 @@ def verify_email_sync(
     }
 
 
-async def verify_email(email: str, website_domain: str = "") -> Dict[str, Any]:
+async def verify_email(
+    email: str,
+    website_domain: str = "",
+    *,
+    allow_career_roles: bool = False,
+    allow_global_tlds: bool = False,
+    is_restoration: Optional[bool] = None,
+) -> Dict[str, Any]:
     """Async Hunter-style single email verification returning confidence score & deliverability signals."""
     el = (email or "").strip().lower()
     loop = asyncio.get_running_loop()
     dns_dom = el.split("@", 1)[1] if "@" in el else normalize_domain(website_domain)
     dns_info = await loop.run_in_executor(None, inspect_domain_dns, dns_dom)
-    return await loop.run_in_executor(None, verify_email_sync, el, dns_info, False, False, website_domain)
+    return await loop.run_in_executor(
+        None,
+        lambda: verify_email_sync(
+            el,
+            dns_info,
+            False,
+            False,
+            website_domain,
+            allow_career_roles=allow_career_roles,
+            allow_global_tlds=allow_global_tlds,
+            is_restoration=is_restoration,
+        ),
+    )
 
 
-async def search_domain(domain_or_url: str, full_name: str = "") -> Dict[str, Any]:
+async def search_domain(
+    domain_or_url: str,
+    full_name: str = "",
+    *,
+    allow_career_roles: bool = False,
+    allow_global_tlds: bool = False,
+    is_restoration: Optional[bool] = None,
+) -> Dict[str, Any]:
     """
     Hunter.io-equivalent async domain finder:
     Crawls homepage/contact/about/team pages, decodes obfuscated emails, inspects MX/SPF/DMARC,
@@ -355,11 +413,11 @@ async def search_domain(domain_or_url: str, full_name: str = "") -> Dict[str, An
     dns_task = loop.run_in_executor(None, inspect_domain_dns, domain)
 
     paths = ("", "/contact", "/contact-us", "/about", "/about-us", "/team")
-    base_url = f"https://{domain}"
+    candidate_bases = (f"https://{domain}", f"https://www.{domain}", f"http://{domain}")
     site_emails_ordered: List[str] = []
     discovered_names: List[str] = []
 
-    async def _fetch_page(client: httpx.AsyncClient, path: str) -> str:
+    async def _fetch_page(client: httpx.AsyncClient, path: str, base_url: str) -> str:
         try:
             r = await client.get(base_url + path)
             if r.status_code < 400 and r.text:
@@ -373,7 +431,15 @@ async def search_domain(domain_or_url: str, full_name: str = "") -> Dict[str, An
         follow_redirects=True,
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0"},
     ) as client:
-        pages = await asyncio.gather(*(_fetch_page(client, p) for p in paths))
+        active_base = candidate_bases[0]
+        home_html = ""
+        for cand_base in candidate_bases:
+            home_html = await _fetch_page(client, "", cand_base)
+            if home_html:
+                active_base = cand_base
+                break
+        sub_pages = await asyncio.gather(*(_fetch_page(client, p, active_base) for p in paths[1:]))
+        pages = [home_html, *sub_pages]
 
     dns_info = await dns_task
     from core.lead_replenisher import _extract_json_ld_details
@@ -388,7 +454,13 @@ async def search_domain(domain_or_url: str, full_name: str = "") -> Dict[str, An
         for page_html in pages:
             if not page_html:
                 continue
-            for em in extract_emails_from_html(page_html, domain_filter=domain):
+            for em in extract_emails_from_html(
+                page_html,
+                domain_filter=domain,
+                allow_career_roles=allow_career_roles,
+                allow_global_tlds=allow_global_tlds,
+                is_restoration=is_restoration,
+            ):
                 if em not in seen_local:
                     seen_local.add(em)
                     emails_acc.append(em)
@@ -438,6 +510,9 @@ async def search_domain(domain_or_url: str, full_name: str = "") -> Dict[str, An
             on_site=on_site,
             smtp_state=smtp_st,
             matches_pattern=is_pat,
+            allow_career_roles=allow_career_roles,
+            allow_global_tlds=allow_global_tlds,
+            is_restoration=is_restoration,
         )
         if status == "invalid":
             continue

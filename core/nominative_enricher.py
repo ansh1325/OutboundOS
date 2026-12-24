@@ -2,34 +2,39 @@ import asyncio
 import re
 import smtplib
 import socket
+import threading
 import time
 from typing import Dict, Any, List, Optional
 import dns.resolver
 import httpx
 from config import settings
 
+_PORT_25_LOCK = threading.Lock()
 _PORT_25_BLOCKED_UNTIL: float = 0.0
 _PORT_25_TIMEOUT_STREAK: int = 0
 
 
 def is_port_25_blocked() -> bool:
     """Returns True when outbound port 25 was recently confirmed ISP-firewalled."""
-    return time.monotonic() < _PORT_25_BLOCKED_UNTIL
+    with _PORT_25_LOCK:
+        return time.monotonic() < _PORT_25_BLOCKED_UNTIL
 
 
 def mark_port_25_blocked(ttl_seconds: float = 1800.0):
     """Caches ISP port-25 firewall state only after repeated timeouts across distinct hosts."""
     global _PORT_25_BLOCKED_UNTIL, _PORT_25_TIMEOUT_STREAK
-    _PORT_25_TIMEOUT_STREAK += 1
-    if _PORT_25_TIMEOUT_STREAK >= 2:
-        _PORT_25_BLOCKED_UNTIL = time.monotonic() + ttl_seconds
+    with _PORT_25_LOCK:
+        _PORT_25_TIMEOUT_STREAK += 1
+        if _PORT_25_TIMEOUT_STREAK >= 2:
+            _PORT_25_BLOCKED_UNTIL = time.monotonic() + ttl_seconds
 
 
 def reset_port_25_streak():
     """Resets timeout streak once any live port-25 SMTP handshake succeeds."""
     global _PORT_25_BLOCKED_UNTIL, _PORT_25_TIMEOUT_STREAK
-    _PORT_25_TIMEOUT_STREAK = 0
-    _PORT_25_BLOCKED_UNTIL = 0.0
+    with _PORT_25_LOCK:
+        _PORT_25_TIMEOUT_STREAK = 0
+        _PORT_25_BLOCKED_UNTIL = 0.0
 
 
 def _clean_name_part(raw: str) -> str:
@@ -88,7 +93,10 @@ def _probe_smtp_candidates(mx_host: str, domain: str, candidates: List[str]) -> 
 
     # Fast single-IP port-25 reachability check so dual-stack/multi-MX hosts never stall 6 x 2.5s = 15s+
     try:
-        addr_list = socket.getaddrinfo(mx_host, 25, socket.AF_INET, socket.SOCK_STREAM) or socket.getaddrinfo(mx_host, 25, socket.AF_UNSPEC, socket.SOCK_STREAM)
+        try:
+            addr_list = socket.getaddrinfo(mx_host, 25, socket.AF_INET, socket.SOCK_STREAM)
+        except socket.gaierror:
+            addr_list = socket.getaddrinfo(mx_host, 25, socket.AF_UNSPEC, socket.SOCK_STREAM)
         if not addr_list:
             return {"verified_email": None, "verified_emails": [], "rejected_emails": [], "is_catch_all": False, "port_25_blocked": False}
         af, socktype, proto, _, sa = addr_list[0]
@@ -96,6 +104,8 @@ def _probe_smtp_candidates(mx_host: str, domain: str, candidates: List[str]) -> 
             probe_sock.settimeout(2.0)
             probe_sock.connect(sa)
         reset_port_25_streak()
+    except socket.gaierror:
+        return {"verified_email": None, "verified_emails": [], "rejected_emails": [], "is_catch_all": False, "port_25_blocked": False}
     except (socket.timeout, TimeoutError, OSError):
         mark_port_25_blocked()
         return {"verified_email": None, "verified_emails": [], "rejected_emails": [], "is_catch_all": False, "port_25_blocked": is_port_25_blocked()}
@@ -105,8 +115,12 @@ def _probe_smtp_candidates(mx_host: str, domain: str, candidates: List[str]) -> 
     rejected: List[str] = []
     try:
         with smtplib.SMTP(mx_host, 25, timeout=2.5) as smtp:
-            smtp.helo("mail.outboundos.local")
-            smtp.mail("verify@outboundos.local")
+            smtp.helo("localhost")
+            mail_code, _ = smtp.mail("<>")
+            if mail_code >= 400:
+                mail_code, _ = smtp.mail(f"probe@{domain}")
+            if mail_code >= 400:
+                return {"verified_email": None, "verified_emails": [], "rejected_emails": [], "is_catch_all": False, "port_25_blocked": False}
 
             # Catch-all guard: if server accepts a guaranteed fake mailbox, do NOT guess
             code_fake, _ = smtp.rcpt(fake_probe)

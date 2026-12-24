@@ -325,10 +325,20 @@ def init_db():
         sample_quote TEXT,
         performance_score REAL DEFAULT 1.0,
         times_applied INTEGER DEFAULT 0,
+        campaign_id INTEGER,
+        campaign_mode TEXT DEFAULT 'missed_call_restoration',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
     """)
+    cursor.execute("PRAGMA table_info(second_brain_memory)")
+    sb_cols = [r["name"] for r in cursor.fetchall()]
+    if "campaign_id" not in sb_cols:
+        cursor.execute("ALTER TABLE second_brain_memory ADD COLUMN campaign_id INTEGER")
+    if "campaign_mode" not in sb_cols:
+        cursor.execute("ALTER TABLE second_brain_memory ADD COLUMN campaign_mode TEXT DEFAULT 'missed_call_restoration'")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_cat ON second_brain_memory(category)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_second_brain_scope ON second_brain_memory(campaign_id, campaign_mode)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_outreach_message_id ON outreach(message_id)")
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS system_notifications (
@@ -585,6 +595,36 @@ def save_lead(campaign_id: int, lead_data: dict) -> int:
 
         if existing_id is not None:
             lead_id = existing_id
+            raw_intel_up = lead_data.get("company_intel") or ""
+            intel_up_str = json.dumps(raw_intel_up) if isinstance(raw_intel_up, (dict, list)) else str(raw_intel_up)
+            cursor.execute("""
+            UPDATE leads
+            SET website = COALESCE(NULLIF(TRIM(website), ''), ?),
+                email = COALESCE(NULLIF(TRIM(email), ''), ?),
+                phone = COALESCE(NULLIF(TRIM(phone), ''), ?),
+                location = COALESCE(NULLIF(TRIM(location), ''), ?),
+                decision_maker = CASE
+                    WHEN NULLIF(TRIM(decision_maker), '') IS NULL OR LOWER(TRIM(decision_maker)) IN ('owner', 'team', 'unknown')
+                    THEN COALESCE(NULLIF(TRIM(?), ''), decision_maker)
+                    ELSE decision_maker
+                END,
+                site_signal = COALESCE(NULLIF(TRIM(site_signal), ''), ?),
+                company_intel = COALESCE(NULLIF(TRIM(company_intel), ''), ?),
+                email_confidence = CASE WHEN COALESCE(email_confidence, 0) = 0 THEN ? ELSE email_confidence END,
+                email_verification_status = COALESCE(NULLIF(TRIM(email_verification_status), ''), ?)
+            WHERE id = ?
+            """, (
+                website,
+                lead_email or lead_data.get("email", ""),
+                lead_data.get("phone", ""),
+                lead_data.get("location", ""),
+                lead_data.get("decision_maker", ""),
+                (lead_data.get("site_signal") or lead_data.get("pitch_angle") or "")[:450],
+                intel_up_str[:2500],
+                int(lead_data.get("email_confidence") or 0),
+                str(lead_data.get("email_verification_status") or ""),
+                lead_id,
+            ))
         else:
             raw_intel = lead_data.get("company_intel") or ""
             intel_str = json.dumps(raw_intel) if isinstance(raw_intel, (dict, list)) else str(raw_intel)
@@ -665,22 +705,40 @@ def save_funnel(lead_id: int, slug: str, headline: str, subheadline: str, html_c
     try:
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO funnels (lead_id, slug, headline, subheadline, html_content)
+        INSERT INTO funnels (lead_id, slug, headline, subheadline, html_content)
         VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(lead_id) DO UPDATE SET
+            slug = COALESCE(NULLIF(funnels.slug, ''), excluded.slug),
+            headline = excluded.headline,
+            subheadline = excluded.subheadline,
+            html_content = excluded.html_content
         """, (lead_id, slug, headline, subheadline, html_content))
         conn.commit()
     finally:
         conn.close()
 
 
-def save_outreach(lead_id: int, channel: str, subject: str, body: str, step: int = 1, account_id: Optional[int] = None, angle_tag: Optional[str] = None):
+def save_outreach(
+    lead_id: int,
+    channel: str,
+    subject: str,
+    body: str,
+    step: int = 1,
+    account_id: Optional[int] = None,
+    angle_tag: Optional[str] = None,
+    status: str = "drafted",
+    allow_replied: bool = False,
+    sent_at_now: bool = False,
+    message_id: Optional[str] = None,
+):
     conn = get_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT email, status FROM leads WHERE id = ?", (lead_id,))
         lead_row = cursor.fetchone()
         if lead_row:
-            if lead_row["status"] in ("bounced", "unsubscribed", "replied"):
+            blocked_lead_statuses = ("bounced", "unsubscribed") if allow_replied else ("bounced", "unsubscribed", "replied")
+            if lead_row["status"] in blocked_lead_statuses:
                 return None
             lead_email = (lead_row["email"] or "").strip().lower()
             if lead_email:
@@ -688,18 +746,25 @@ def save_outreach(lead_id: int, channel: str, subject: str, body: str, step: int
                 if cursor.fetchone():
                     return None
 
-        cursor.execute("""
-        SELECT id FROM outreach
-        WHERE lead_id = ? AND sequence_step = ? AND status IN ('sent', 'drafted')
-        LIMIT 1
-        """, (lead_id, step))
-        if cursor.fetchone():
-            return None
+        if status in ("sent", "drafted") and int(step or 0) < 98:
+            cursor.execute("""
+            SELECT id FROM outreach
+            WHERE lead_id = ? AND sequence_step = ? AND status IN ('sent', 'drafted')
+            LIMIT 1
+            """, (lead_id, step))
+            if cursor.fetchone():
+                return None
 
-        cursor.execute("""
-        INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, account_id, angle_tag)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        """, (lead_id, channel, subject, body, step, account_id, angle_tag))
+        if sent_at_now:
+            cursor.execute("""
+            INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status, sent_at, account_id, angle_tag, message_id)
+            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?, ?, ?)
+            """, (lead_id, channel, subject, body, step, status, account_id, angle_tag, message_id))
+        else:
+            cursor.execute("""
+            INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status, account_id, angle_tag, message_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (lead_id, channel, subject, body, step, status, account_id, angle_tag, message_id))
         outreach_id = cursor.lastrowid
         conn.commit()
         return outreach_id
@@ -712,8 +777,15 @@ def save_dossier(lead_id: int, dossier: dict):
     try:
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO dossiers (lead_id, company_summary, key_pain_points, conversation_openers, budget_tier, pricing_recommendation, objection_handlers)
+        INSERT INTO dossiers (lead_id, company_summary, key_pain_points, conversation_openers, budget_tier, pricing_recommendation, objection_handlers)
         VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(lead_id) DO UPDATE SET
+            company_summary = excluded.company_summary,
+            key_pain_points = excluded.key_pain_points,
+            conversation_openers = excluded.conversation_openers,
+            budget_tier = excluded.budget_tier,
+            pricing_recommendation = excluded.pricing_recommendation,
+            objection_handlers = excluded.objection_handlers
         """, (
             lead_id,
             dossier.get("company_summary", ""),

@@ -90,15 +90,21 @@ class LookalikeEngine:
             camp_mode = "missed_call_restoration"
             if campaign_id is not None:
                 c_row = conn.execute(
-                    "SELECT strategy_json, icp_description, offer_description FROM campaigns WHERE id = ?",
+                    "SELECT * FROM campaigns WHERE id = ?",
                     (campaign_id,),
                 ).fetchone()
                 if c_row:
+                    c_dict = dict(c_row)
                     try:
-                        st = json.loads(c_row["strategy_json"] or "{}")
+                        from core.campaign_profile import resolve_campaign_profile
+                        prof_resolved = resolve_campaign_profile(campaign=c_dict, campaign_id=campaign_id)
+                        camp_mode = prof_resolved["mode"]
+                    except Exception:
+                        pass
+                    try:
+                        st = json.loads(c_dict.get("strategy_json") or "{}")
                         if isinstance(st, dict):
                             seeds.extend(st.get("best_clients") or [])
-                            camp_mode = str(st.get("campaign_mode") or camp_mode)
                     except Exception:
                         pass
 
@@ -170,7 +176,7 @@ class LookalikeEngine:
             "ideal_review_min": min_rev,
             "ideal_review_max": max_rev,
             "best_client_examples": seeds,
-            "avoid_if_live_answering": True,
+            "avoid_if_live_answering": (camp_mode == "missed_call_restoration"),
         }
 
     def score_lookalike_match(
@@ -189,21 +195,24 @@ class LookalikeEngine:
         Returns (delta_points, human_reason, should_skip_wrong_fit).
         """
         prof = profile or {}
+        camp_mode = str(prof.get("campaign_mode") or "missed_call_restoration")
+        is_restoration = (camp_mode == "missed_call_restoration")
         intel = self._parse_intel(company_intel)
         meta = dict(site_signals_meta or {})
 
-        if intel.get("has_live_answering_service"):
+        if is_restoration and intel.get("has_live_answering_service"):
             return -35.0, "Already advertises 24/7 live human receptionist/answering service", True
 
         score_delta = 0.0
         reasons: List[str] = []
 
-        if meta.get("has_chat_or_sms_widget") or intel.get("has_chat_or_sms_widget"):
-            score_delta -= 14.0
-            reasons.append("already has webchat/SMS widget")
-        elif intel.get("intake_gap") in ("form_only_intake", "daytime_hours_voicemail", "emergency_no_text_backup"):
-            score_delta += 8.0
-            reasons.append(f"clear gap ({intel['intake_gap'].replace('_', ' ')})")
+        if is_restoration:
+            if meta.get("has_chat_or_sms_widget") or intel.get("has_chat_or_sms_widget"):
+                score_delta -= 14.0
+                reasons.append("already has webchat/SMS widget")
+            elif intel.get("intake_gap") in ("form_only_intake", "daytime_hours_voicemail", "emergency_no_text_backup"):
+                score_delta += 8.0
+                reasons.append(f"clear gap ({intel['intake_gap'].replace('_', ' ')})")
 
         rev = int(review_count or 0)
         lo_r = int(prof.get("ideal_review_min") or 5)
@@ -211,7 +220,7 @@ class LookalikeEngine:
         if lo_r <= rev <= hi_r:
             score_delta += 7.0
             reasons.append(f"sweet-spot SMB size ({rev} reviews)")
-        elif rev >= 400:
+        elif is_restoration and rev >= 400:
             score_delta -= 12.0
 
         em = (email or "").strip().lower()

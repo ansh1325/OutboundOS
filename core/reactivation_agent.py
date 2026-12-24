@@ -35,13 +35,14 @@ class AutonomousReactivationAgent:
                 WHERE o2.lead_id = l.id AND o2.status IN ('sent', 'replied')
             )
             WHERE l.status = 'replied'
+              AND c.status = 'active'
               AND COALESCE(l.human_handoff, 0) = 0
               AND l.status NOT IN ('meeting_booked', 'call_booked', 'won', 'unsubscribed', 'bounced', 'not_interested')
               AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
               AND COALESCE(o.sent_at, o.created_at) <= datetime('now', '-2 days')
               AND COALESCE(o.sent_at, o.created_at) >= datetime('now', '-14 days')
               AND l.id NOT IN (
-                  SELECT lead_id FROM outreach WHERE sequence_step = 98
+                  SELECT lead_id FROM outreach WHERE lead_id IS NOT NULL AND sequence_step = 98
               )
             ORDER BY COALESCE(o.sent_at, o.created_at) ASC
             """)
@@ -58,18 +59,19 @@ class AutonomousReactivationAgent:
                 WHERE o2.lead_id = l.id AND o2.status IN ('sent', 'replied')
             )
             WHERE l.status = 'hot_deal_in_progress'
+              AND c.status = 'active'
               AND COALESCE(l.human_handoff, 0) = 0
               AND COALESCE(l.human_followup_count, 0) = 0
               AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
               AND COALESCE(o.sent_at, o.created_at) <= datetime('now', '-48 hours')
               AND COALESCE(o.sent_at, o.created_at) >= datetime('now', '-14 days')
-              AND l.id NOT IN (SELECT lead_id FROM outreach WHERE sequence_step = 97 OR action_taken IN ('HUMAN_GMAIL_SENT', 'MANUAL_REPLY'))
+              AND l.id NOT IN (SELECT lead_id FROM outreach WHERE lead_id IS NOT NULL AND (sequence_step = 97 OR action_taken IN ('HUMAN_GMAIL_SENT', 'MANUAL_REPLY')))
             ORDER BY COALESCE(o.sent_at, o.created_at) ASC
             LIMIT 10
             """)
             stalled_meetings = [dict(r) for r in cursor.fetchall()]
 
-            # Phase 3: Re-queue verified out_of_office leads cleanly after 6 days so they never die in an OOO black hole
+            # Phase 3: Re-queue verified out_of_office leads cleanly after 6 days across both IMAP and outreach logs
             cursor.execute("""
                 SELECT l.id,
                        l.campaign_id,
@@ -78,12 +80,16 @@ class AutonomousReactivationAgent:
                            WHERE o2.lead_id = l.id AND o2.status = 'sent' AND o2.sequence_step BETWEEN 1 AND 5
                        ) AS max_cold_step
                 FROM leads l
-                JOIN outreach o ON o.id = (
-                    SELECT MAX(o3.id) FROM outreach o3 WHERE o3.lead_id = l.id AND o3.status = 'replied'
-                )
+                JOIN campaigns c ON l.campaign_id = c.id
                 WHERE l.status = 'out_of_office'
-                  AND COALESCE(o.sent_at, o.created_at) <= datetime('now', '-6 days')
+                  AND c.status = 'active'
                   AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
+                  AND COALESCE(
+                      (SELECT MAX(pm.processed_at) FROM processed_inbox_messages pm
+                       WHERE pm.detected_intent = 'OUT_OF_OFFICE' AND LOWER(TRIM(pm.sender_email)) = LOWER(TRIM(l.email))),
+                      (SELECT MAX(COALESCE(o3.sent_at, o3.created_at)) FROM outreach o3
+                       WHERE o3.lead_id = l.id AND o3.status = 'replied')
+                  ) <= datetime('now', '-6 days')
             """)
             ooo_rows = cursor.fetchall()
             from core.campaign_profile import resolve_profile_for_lead
@@ -207,10 +213,17 @@ class AutonomousReactivationAgent:
 
             if not evaluation.get("should_reactivate"):
                 print(f"[Reactivation] Skipping {cand['company_name']}: {evaluation.get('reason', 'AI deemed ineligible')}")
-                if evaluation.get("detected_status"):
+                det_st = str(evaluation.get("detected_status") or "").strip().lower()
+                if det_st in ("unsubscribed", "not_interested", "meeting_booked", "won"):
                     c_u = get_connection()
                     try:
-                        c_u.execute("UPDATE leads SET status = ? WHERE id = ?", (evaluation["detected_status"], lead_id))
+                        if det_st == "meeting_booked":
+                            c_u.execute("UPDATE leads SET status = 'meeting_booked', human_handoff = 1 WHERE id = ?", (lead_id,))
+                        else:
+                            c_u.execute("UPDATE leads SET status = ? WHERE id = ?", (det_st, lead_id))
+                        if det_st == "unsubscribed" and cand.get("email"):
+                            from database import add_to_suppression_list
+                            add_to_suppression_list(cand["email"], reason="reactivation_detected_unsubscribe", conn=c_u)
                         c_u.commit()
                     finally:
                         c_u.close()

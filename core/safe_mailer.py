@@ -1,5 +1,6 @@
 import asyncio
 import random
+import re
 import smtplib
 from pathlib import Path
 from email import encoders
@@ -128,14 +129,29 @@ class SafeMailer:
         try:
             conn_g = get_connection()
             cur_g = conn_g.cursor()
-            cur_g.execute("""
+            to_clean = to_email.strip().lower()
+            l_row = cur_g.execute("""
                 SELECT id, status, COALESCE(human_handoff, 0) AS human_handoff FROM leads
-                WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
-                   OR id IN (SELECT lead_id FROM outreach WHERE sequence_step = 99 AND LOWER(COALESCE(reply_snippet, '')) LIKE ?)
+                WHERE LOWER(TRIM(email)) = ?
                 ORDER BY COALESCE(human_handoff, 0) DESC, id DESC
                 LIMIT 1
-            """, (to_email, f"%{to_email.strip().lower()}%"))
-            l_row = cur_g.fetchone()
+            """, (to_clean,)).fetchone()
+            if not l_row:
+                cand_rows = cur_g.execute("""
+                    SELECT l.id, l.status, COALESCE(l.human_handoff, 0) AS human_handoff,
+                           COALESCE(o.reply_snippet, '') AS reply_snippet
+                    FROM leads l
+                    JOIN outreach o ON o.lead_id = l.id
+                    WHERE o.sequence_step = 99
+                      AND LOWER(COALESCE(o.reply_snippet, '')) LIKE ?
+                    ORDER BY COALESCE(l.human_handoff, 0) DESC, l.id DESC
+                    LIMIT 10
+                """, (f"%{to_clean}%",)).fetchall()
+                em_pat = re.compile(rf"(?<![a-z0-9._%+\-]){re.escape(to_clean)}(?![a-z0-9.\-])", re.IGNORECASE)
+                for cr in cand_rows:
+                    if em_pat.search(cr["reply_snippet"] or ""):
+                        l_row = cr
+                        break
             if l_row:
                 if (not allow_human_handoff) and int(l_row["human_handoff"] or 0) == 1:
                     print(f"[SafeMailer] 🙋 Blocked automated send to {to_email}: lead #{l_row['id']} is under strict human_handoff.")
@@ -144,15 +160,16 @@ class SafeMailer:
                 if l_row["status"] in blocked_statuses:
                     print(f"[SafeMailer] 🛑 Blocked send to {to_email}: Lead status is '{l_row['status']}'.")
                     return {"success": False, "held": True, "error": f"Blocked: lead status is {l_row['status']}"}
-                cur_g.execute("""
-                    SELECT id FROM outreach
-                    WHERE lead_id = ? AND status = 'sent' AND COALESCE(is_warmup, 0) = 0
-                      AND sent_at >= datetime('now', '-3 minutes')
-                    LIMIT 1
-                """, (l_row["id"],))
-                if cur_g.fetchone():
-                    print(f"[SafeMailer] ⏳ Rapid-fire lock: already emailed {to_email} <3 mins ago.")
-                    return {"success": False, "held": True, "error": "Rapid-fire protection: emailed <3 mins ago."}
+                if not is_reply:
+                    cur_g.execute("""
+                        SELECT id FROM outreach
+                        WHERE lead_id = ? AND status = 'sent' AND COALESCE(is_warmup, 0) = 0
+                          AND sent_at >= datetime('now', '-3 minutes')
+                        LIMIT 1
+                    """, (l_row["id"],))
+                    if cur_g.fetchone():
+                        print(f"[SafeMailer] ⏳ Rapid-fire lock: already emailed {to_email} <3 mins ago.")
+                        return {"success": False, "held": True, "error": "Rapid-fire protection: emailed <3 mins ago."}
         except Exception:
             pass
         finally:
@@ -247,7 +264,8 @@ class SafeMailer:
             if not account:
                 summary = account_pool.get_pool_summary()
                 if summary.get("remaining_capacity", 0) > 0:
-                    wait_sec = min(60, max(5, int(getattr(account_pool, "get_min_wait_for_available_account", lambda: 15)())))
+                    raw_wait = getattr(account_pool, "get_min_wait_for_available_account", lambda: 15)()
+                    wait_sec = min(60, max(5, int(15 if raw_wait is None else raw_wait)))
                     await asyncio.sleep(wait_sec)
                     account = account_pool.get_next_available_account(
                         exclude_account_ids=exclude_account_ids,
@@ -462,8 +480,11 @@ class SafeMailer:
         err_msg = str(last_error or "Unknown SMTP error")
         err_low = err_msg.lower()
 
-        # Check for provider/Google sender daily quota limits (NOT a recipient bounce!)
-        is_limit_exceeded = any(tok in err_low for tok in [
+        # Check for provider/Google sender daily quota limits (exclude recipient full-mailbox 552 5.2.2)
+        is_recipient_full = any(tok in err_low for tok in (
+            "5.2.2", "mailbox is full", "mailbox full", "over quota", "out of storage space", "insufficient system storage", "user is over quota"
+        ))
+        is_limit_exceeded = (not is_recipient_full) and any(tok in err_low for tok in [
             "daily user sending limit", "sending limit exceeded", "5.4.5",
             "quota exceeded", "too many messages", "rate limit exceeded"
         ])
@@ -471,15 +492,17 @@ class SafeMailer:
         if is_limit_exceeded:
             if acc_id:
                 conn = get_connection()
-                cursor = conn.cursor()
-                cursor.execute("""
-                UPDATE email_accounts 
-                SET last_error_at = CURRENT_TIMESTAMP, 
-                    last_error_message = 'Google 24h rolling sending limit reached (5.4.5)'
-                WHERE id = ?
-                """, (acc_id,))
-                conn.commit()
-                conn.close()
+                try:
+                    cursor = conn.cursor()
+                    cursor.execute("""
+                    UPDATE email_accounts 
+                    SET last_error_at = CURRENT_TIMESTAMP, 
+                        last_error_message = 'Google 24h rolling sending limit reached (5.4.5)'
+                    WHERE id = ?
+                    """, (acc_id,))
+                    conn.commit()
+                finally:
+                    conn.close()
             account_pool.invalidate_cache()
             return {
                 "success": False,
@@ -523,7 +546,7 @@ class SafeMailer:
             conn = get_connection()
             try:
                 cursor = conn.cursor()
-                status_update = "degraded" if (is_bounce or is_block or is_auth_err) else "healthy"
+                mark_degraded = is_bounce or is_block or is_auth_err
                 if is_auth_err:
                     cursor.execute("""
                     UPDATE email_accounts
@@ -548,9 +571,9 @@ class SafeMailer:
                     UPDATE email_accounts 
                     SET last_error_at = CASE WHEN ? = 1 THEN last_error_at ELSE CURRENT_TIMESTAMP END,
                         last_error_message = CASE WHEN ? = 1 THEN last_error_message ELSE ? END, 
-                        health_status = CASE WHEN ? = 1 THEN health_status ELSE ? END
+                        health_status = CASE WHEN ? = 1 OR ? = 0 THEN health_status ELSE 'degraded' END
                     WHERE id = ?
-                    """, (1 if is_transient else 0, 1 if is_transient else 0, err_msg, 1 if is_transient else 0, status_update, acc_id))
+                    """, (1 if is_transient else 0, 1 if is_transient else 0, err_msg, 1 if is_transient else 0, 1 if mark_degraded else 0, acc_id))
                 conn.commit()
             finally:
                 conn.close()

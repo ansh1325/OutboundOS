@@ -4003,6 +4003,322 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertNotIn("leak call", mc["linkedin_connection_note"].lower())
         self.assertNotIn("damage photo", mc["social_dm"].lower())
 
+    def test_regression_db_upserts_and_safe_mailer_delivery_guards(self):
+        """Verify non-destructive upserts, SafeMailer reply exemption/5.2.2 isolation, and recovery guards."""
+        from types import SimpleNamespace
+        from database import save_campaign, save_dossier, save_funnel, save_lead, save_outreach
+        from core.delivery_recovery import handle_delivery_failure, rescue_bounced_leads_batch
+        from core.safe_mailer import safe_mailer
+
+        cid = save_campaign("Offer A", "ICP A", "Texas", "Camp A", {"campaign_mode": "missed_call_restoration"})
+        lid = save_lead(cid, {"company_name": "Acme Water", "website": "https://acmewater.com", "email": "", "decision_maker": "Owner"})
+        # Backfill missing email and real decision_maker on same domain
+        lid2 = save_lead(cid, {"company_name": "Acme Water", "website": "https://acmewater.com", "email": "mike@acmewater.com", "decision_maker": "Mike Jones"})
+        self.assertEqual(lid, lid2)
+
+        save_funnel(lid, "acme-water", "Old Head", "Old Sub", "<h1>1</h1>")
+        conn = get_connection()
+        conn.execute("UPDATE funnels SET visits = 7, booking_clicked = 2 WHERE lead_id = ?", (lid,))
+        conn.execute("INSERT INTO dossiers (lead_id, company_summary, deal_outcome, deal_value, pipeline_stage, probability, activity_log) VALUES (?, 'Init', 'won', 596.0, 'won', 100, '[{\"type\":\"note\"}]')", (lid,))
+        conn.commit()
+        conn.close()
+
+        save_funnel(lid, "new-slug-ignored", "New Head", "New Sub", "<h1>2</h1>")
+        save_dossier(lid, {"company_summary": "Updated summary", "key_pain_points": ["p1"], "conversation_openers": [], "budget_tier": "Growth", "pricing_recommendation": {}, "objection_handlers": []})
+        conn = get_connection()
+        f_row = conn.execute("SELECT slug, headline, visits, booking_clicked FROM funnels WHERE lead_id = ?", (lid,)).fetchone()
+        d_row = conn.execute("SELECT company_summary, deal_outcome, deal_value, pipeline_stage, probability, activity_log FROM dossiers WHERE lead_id = ?", (lid,)).fetchone()
+        l_row = conn.execute("SELECT email, decision_maker FROM leads WHERE id = ?", (lid,)).fetchone()
+        conn.close()
+        self.assertEqual(l_row["email"], "mike@acmewater.com")
+        self.assertEqual(l_row["decision_maker"], "Mike Jones")
+        self.assertEqual(f_row["slug"], "acme-water")
+        self.assertEqual(f_row["headline"], "New Head")
+        self.assertEqual(f_row["visits"], 7)
+        self.assertEqual(f_row["booking_clicked"], 2)
+        self.assertEqual(d_row["company_summary"], "Updated summary")
+        self.assertEqual(d_row["deal_outcome"], "won")
+        self.assertEqual(float(d_row["deal_value"]), 596.0)
+        self.assertEqual(d_row["pipeline_stage"], "won")
+
+        # SafeMailer: reply exempt from 3-min rapid lock, 5.2.2 mailbox full doesn't quarantine account,
+        # and snippet boundary matching avoids sibling prefix false positives
+        conn = get_connection()
+        conn.execute(
+            "INSERT INTO email_accounts (email, smtp_host, smtp_port, smtp_user, smtp_password, status, health_status, first_send_date) "
+            "VALUES ('sender@validb2b.io', 'smtp.gmail.com', 587, 'sender@validb2b.io', 'realpass123456', 'active', 'healthy', date('now', '-30 days'))"
+        )
+        acc_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.commit()
+        conn.close()
+        lid_h = save_lead(cid, {"company_name": "Volt Flow", "email": "alex@volt.example", "website": "https://volt.example"})
+        lid_ok = save_lead(cid, {"company_name": "Balt Flow", "email": "balt@volt.example", "website": "https://baltvolt.example"})
+        conn = get_connection()
+        conn.execute("UPDATE leads SET human_handoff = 1 WHERE id = ?", (lid_h,))
+        conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 'Hello', 'Body', 1, 'sent', CURRENT_TIMESTAMP)", (lid_ok, acc_id))
+        conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, reply_snippet, sent_at) VALUES (?, ?, 'email', 'Re:', '', 99, 'replied', 'From alt@volt.example', CURRENT_TIMESTAMP)", (lid_h, acc_id))
+        conn.commit()
+        conn.close()
+
+        class _OkSMTP:
+            def __init__(self, *a, **kw): pass
+            def starttls(self): pass
+            def login(self, u, p): pass
+            def send_message(self, m): pass
+            def quit(self): pass
+
+        class _FullMailboxSMTP(_OkSMTP):
+            def send_message(self, m):
+                import smtplib as _sm
+                raise _sm.SMTPDataError(552, b"5.2.2 The email account that you tried to reach is over quota.")
+
+        acc_mock = {"id": acc_id, "email": "sender@validb2b.io", "smtp_user": "sender@validb2b.io", "smtp_password": "realpass123456", "smtp_host": "smtp.gmail.com", "smtp_port": 587}
+        with patch("core.safe_mailer.smtplib.SMTP", _OkSMTP), \
+             patch("core.account_pool.account_pool.get_next_available_account", return_value=acc_mock):
+            r_reply = asyncio.run(safe_mailer.send_plain_email("balt@volt.example", "Re: Hello", "Quick reply", is_reply=True))
+            r_cold_fast = asyncio.run(safe_mailer.send_plain_email("balt@volt.example", "Hello again", "Body", is_reply=False))
+            r_handoff_sub = asyncio.run(safe_mailer.send_plain_email("alt@volt.example", "Re:", "Body", is_reply=True))
+        self.assertTrue(r_reply["success"])
+        self.assertFalse(r_cold_fast["success"])
+        self.assertIn("Rapid-fire", r_cold_fast["error"])
+        self.assertFalse(r_handoff_sub["success"])
+        self.assertIn("human handoff", r_handoff_sub["error"].lower())
+
+        with patch("core.safe_mailer.smtplib.SMTP", _FullMailboxSMTP), \
+             patch("core.account_pool.account_pool.get_next_available_account", return_value=acc_mock):
+            r_522 = asyncio.run(safe_mailer.send_plain_email("fullbox@example.com", "Hi", "Body", is_reply=True))
+        self.assertFalse(r_522["success"])
+        conn = get_connection()
+        acc_row = conn.execute("SELECT health_status, status FROM email_accounts WHERE id = ?", (acc_id,)).fetchone()
+        conn.close()
+        self.assertEqual(acc_row["status"], "active")
+        self.assertEqual(acc_row["health_status"], "healthy")
+
+        # handle_delivery_failure protects human_handoff=1 even with outreach_id=None on sender_blocked AND sender_quota_limit, plus preserves deal status on hard bounce
+        res_ql = handle_delivery_failure(
+            lead_id=lid_h, outreach_id=None, account_id=acc_id, sequence_step=1,
+            to_email="alex@volt.example", raw_error="550 5.4.5 Daily user sending limit exceeded",
+        )
+        res_sb = handle_delivery_failure(
+            lead_id=lid_h, outreach_id=None, account_id=acc_id, sequence_step=1,
+            to_email="alex@volt.example", raw_error="550 5.7.1 Message rejected https://support.google.com/mail/answer/69585",
+        )
+        self.assertFalse(res_ql["suppressed"])
+        self.assertFalse(res_ql["rerouted"])
+        self.assertFalse(res_sb["suppressed"])
+        self.assertFalse(res_sb["rerouted"])
+        handle_delivery_failure(
+            lead_id=lid_h, outreach_id=None, account_id=acc_id, sequence_step=1,
+            to_email="alt2@volt.example", raw_error="550 5.1.1 user unknown",
+        )
+        conn = get_connection()
+        st_h = conn.execute("SELECT status, human_handoff FROM leads WHERE id = ?", (lid_h,)).fetchone()
+        blk_cnt = conn.execute("SELECT COUNT(*) FROM outreach WHERE lead_id = ? AND status = 'blocked'", (lid_h,)).fetchone()[0]
+        conn.close()
+        self.assertEqual(int(st_h["human_handoff"]), 1)
+        self.assertNotEqual(st_h["status"], "bounced")
+        self.assertGreaterEqual(blk_cnt, 1)
+
+        # rescue_bounced_leads_batch marks previous 'bounced' outreach rows 'replaced_by_rescue'
+        lid_b = save_lead(cid, {"company_name": "Rescue Test Co", "website": "https://rescuetestco.com", "email": "dead@rescuetestco.com"})
+        conn = get_connection()
+        conn.execute("UPDATE leads SET status = 'bounced' WHERE id = ?", (lid_b,))
+        conn.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status) VALUES (?, ?, 'email', 'Hi', 'Body', 1, 'bounced')", (lid_b, acc_id))
+        conn.commit()
+        conn.close()
+        with patch("core.hunter_engine.search_domain", return_value={"mx_valid": True, "emails": [{"email": "owner@rescuetestco.com", "confidence": 92, "status": "verified"}]}), \
+             patch("core.lead_replenisher.verify_mx_detailed", return_value={"valid": True, "state": "valid"}), \
+             patch("core.clean_copywriter.generate_dynamic_touch1", return_value={"subject": "Quick question", "body": "Hi there, quick note for Rescue Test Co.", "angle_tag": "rescue"}):
+            asyncio.run(rescue_bounced_leads_batch(max_leads=5))
+        conn = get_connection()
+        old_b_cnt = conn.execute("SELECT COUNT(*) FROM outreach WHERE lead_id = ? AND status = 'bounced'", (lid_b,)).fetchone()[0]
+        rep_cnt = conn.execute("SELECT COUNT(*) FROM outreach WHERE lead_id = ? AND status = 'replaced_by_rescue'", (lid_b,)).fetchone()[0]
+        conn.close()
+        self.assertEqual(old_b_cnt, 0)
+        self.assertGreaterEqual(rep_cnt, 1)
+
+    def test_regression_imap_reply_agent_and_hunter_guards(self):
+        """Verify IMAP Junk Email quoting + subject 'failure' safety, ReplyAgent invoice/preview isolation, and Hunter text/MX guards."""
+        from types import SimpleNamespace
+        from core.hunter_engine import extract_emails_from_html
+        from core.imap_poller import imap_poller
+        from core.lead_replenisher import verify_mx_detailed
+        from core.reply_agent import reply_agent
+        from database import save_campaign, save_lead, save_outreach
+
+        # Hunter: plain English 'at' must NOT extract 'us@acme.com', while '[at]/[dot]' DOES
+        html_sample = "<p>Reach us at acme.com today, or email jane [at] acme [dot] com.</p>"
+        extracted = extract_emails_from_html(html_sample, domain_filter="acme.com")
+        self.assertNotIn("us@acme.com", extracted)
+        self.assertIn("jane@acme.com", extracted)
+
+        # SparkPost MX must NOT be rejected by parked-domain token match
+        fake_mx_rec = SimpleNamespace(exchange="smtp.sparkpostmail.com.", preference=10)
+        with patch("core.lead_replenisher.dns.resolver.resolve", return_value=[fake_mx_rec]), \
+             patch("core.nominative_enricher.is_port_25_blocked", return_value=True):
+            mx_res = verify_mx_detailed("bob@sparkcompany.com")
+        self.assertTrue(mx_res["valid"])
+
+        # IMAP poller: quotes spaces in folder name ('Junk Email') and doesn't treat 'sump pump failure' as bounce
+        cid = save_campaign("Offer", "Plumbers", "Austin, TX", "Resto", {"campaign_mode": "missed_call_restoration"})
+        lid = save_lead(cid, {"company_name": "Pump Pros", "email": "mike@pumppros.example"})
+        save_outreach(lid, "email", "sump pump failure", "Hi Mike", step=1, status="sent", sent_at_now=True)
+        conn_ip = get_connection()
+        conn_ip.execute("UPDATE leads SET status = 'contacted' WHERE id = ?", (lid,))
+        conn_ip.commit()
+        conn_ip.close()
+
+        selected_folders = []
+        raw_reply_bytes = (
+            b"From: Mike <mike@pumppros.example>\r\n"
+            b"To: sender@test.com\r\n"
+            b"Subject: Re: sump pump failure\r\n"
+            b"Message-ID: <reply-pump-1@pumppros.example>\r\n"
+            b"Content-Type: text/plain\r\n\r\n"
+            b"Yes, we handle sump pump failures every week. How does your workflow help?\r\n"
+        )
+
+        class _FakeIMAP:
+            def __init__(self, host, port, timeout=25): pass
+            def login(self, u, p): return ("OK", [b"logged in"])
+            def select(self, folder):
+                selected_folders.append(folder)
+                if folder == '"Junk Email"':
+                    return ("OK", [b"0"])
+                if folder == "INBOX":
+                    return ("OK", [b"1"])
+                return ("NO", [])
+            def uid(self, cmd, *args):
+                if cmd == "search":
+                    return ("OK", [b"1"] if selected_folders[-1] == "INBOX" else [b""])
+                if cmd == "fetch":
+                    if "HEADER.FIELDS" in str(args):
+                        return ("OK", [(b"1 (UID 1 BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])", raw_reply_bytes.split(b"\r\n\r\n")[0])])
+                    return ("OK", [(b"1 (UID 1 BODY[])", raw_reply_bytes)])
+                return ("OK", [])
+            def close(self): pass
+            def logout(self): pass
+
+        with patch("core.imap_poller.imaplib.IMAP4_SSL", _FakeIMAP), \
+             patch("core.reply_agent.reply_agent.analyze_and_respond", return_value={"intent": "QUESTION", "recommended_response": "Sounds good"}):
+            replies = asyncio.run(imap_poller.poll_account({
+                "id": 99,
+                "email": "sender@test.com",
+                "smtp_user": "sender@test.com",
+                "smtp_password": "pass",
+                "smtp_host": "mail.customb2b.com",
+                "imap_host": "mail.customb2b.com",
+            }))
+        self.assertIn('"Junk Email"', selected_folders)
+        self.assertEqual(len(replies), 1)
+        self.assertEqual(replies[0]["from_email"], "mike@pumppros.example")
+
+        # ReplyAgent: money / invoice ask never hijacked by preview heuristic and forces NEEDS_HUMAN_REVIEW
+        with patch("core.llm_client.llm.generate_json", return_value={"intent": "QUESTION", "is_hot_lead": True, "chosen_actions": ["BUILD_CUSTOM_INTAKE_MOCKUP"], "recommended_response": "Want to see a preview?", "reasoning": "test"}), \
+             patch("core.llm_client.llm.generate_text", return_value=""):
+            res_inv = asyncio.run(reply_agent.analyze_and_respond(lid, "Send the invoice so we can pay for live setup preview", reply_from_email="mike@pumppros.example", dry_run=True))
+        self.assertEqual(res_inv["intent"], "NEEDS_HUMAN_REVIEW")
+        self.assertTrue(res_inv["requires_human_handoff"])
+        self.assertEqual(res_inv["executed_actions"], [])
+        self.assertEqual(res_inv["response_draft"], "")
+
+    def test_regression_lookalike_crm_and_telegram_dot_flows(self):
+        """Verify non-restoration Lookalike/buyer gates, CRM stage handoff & $0 B2B preservation, and Telegram Dot campaign/reply fixes."""
+        from core.auto_scheduler import auto_scheduler
+        from core.crm_engine import crm_engine
+        from core.lead_replenisher import qualify_buyer_lead
+        from core.lookalike_engine import lookalike_engine
+        from core.telegram_dot import telegram_dot
+        from database import get_dot_approval, save_campaign, save_lead, save_outreach
+
+        # Non-restoration lookalike + buyer gate
+        b2b_cid = save_campaign("Outsourced Dev Pod", "SaaS CTOs hiring engineers", "Remote US", "B2B Dev", {"campaign_mode": "general_b2b"})
+        prof = lookalike_engine.build_lookalike_profile(campaign_id=b2b_cid)
+        self.assertEqual(prof["campaign_mode"], "general_b2b")
+        self.assertFalse(prof["avoid_if_live_answering"])
+        delta, _rsn, skip = lookalike_engine.score_lookalike_match(
+            company_name="CloudScale SaaS",
+            review_count=500,
+            company_intel={"has_live_answering_service": True, "services": ["saas"]},
+            profile=prof,
+        )
+        self.assertFalse(skip)
+        q_ok, q_rsn = qualify_buyer_lead(
+            company_name="CloudScale SaaS",
+            website="https://cloudscalesaas.io",
+            email="sales@cloudscalesaas.io",
+            decision_maker="Jane Doe",
+            verification={"mx_valid": True, "status": "likely_valid", "confidence": 75, "has_spf": True, "has_dmarc": True},
+            site_info={"company_intel": {"has_live_answering_service": True}},
+            review_count=750,
+            is_restoration=False,
+        )
+        self.assertTrue(q_ok, msg=f"Expected general_b2b lead to qualify cleanly, got {q_rsn}")
+
+        # CRM move_deal_stage: 'demo_booked' sets handoff & cancels drafted; 'won' preserves $0 B2B value & skips restoration provisioning
+        b2b_lid = save_lead(b2b_cid, {"company_name": "CloudScale SaaS", "email": "cto@cloudscalesaas.io", "decision_maker": "Jane Doe"})
+        save_outreach(b2b_lid, "email", "Touch 2", "Followup", step=2, status="drafted")
+        mv1 = crm_engine.move_deal_stage(b2b_lid, "demo_booked")
+        self.assertEqual(mv1["lead_status"], "meeting_booked")
+        self.assertEqual(float(mv1["deal_value"]), 0.0)
+        conn = get_connection()
+        r_lead = conn.execute("SELECT human_handoff, status FROM leads WHERE id = ?", (b2b_lid,)).fetchone()
+        r_out = conn.execute("SELECT status FROM outreach WHERE lead_id = ? AND sequence_step = 2", (b2b_lid,)).fetchone()
+        conn.close()
+        self.assertEqual(int(r_lead["human_handoff"]), 1)
+        self.assertEqual(r_out["status"], "cancelled")
+
+        with patch("service_delivery.provisioning_agent.ClientProvisioningAgent.provision_client") as mock_prov:
+            mv2 = crm_engine.move_deal_stage(b2b_lid, "won")
+        mock_prov.assert_not_called()
+        self.assertEqual(float(mv2["deal_value"]), 0.0)
+
+        # Telegram Dot: save_campaign parameter order, save_outreach sent reply, and multi-campaign /find target_location query
+        async def _fake_send(*a, **kw): return True
+        with patch.object(telegram_dot, "send_message", side_effect=_fake_send), \
+             patch.object(telegram_dot, "_track_task", side_effect=lambda coro: coro.close()):
+            asyncio.run(telegram_dot._execute_approved_action("12345", {
+                "action_type": "create_campaign",
+                "payload": {
+                    "name": "Dentist Redesign TX",
+                    "offer": "Mobile-first dentist websites",
+                    "icp": "Dental clinic owners",
+                    "location": "Austin, TX",
+                    "strategy_json": {"campaign_mode": "general_b2b"},
+                },
+            }))
+        conn = get_connection()
+        c_new = conn.execute("SELECT name, offer_description, icp_description, target_location, strategy_json FROM campaigns ORDER BY id DESC LIMIT 1").fetchone()
+        conn.close()
+        self.assertEqual(c_new["name"], "Dentist Redesign TX")
+        self.assertEqual(c_new["offer_description"], "Mobile-first dentist websites")
+        self.assertEqual(c_new["icp_description"], "Dental clinic owners")
+        self.assertEqual(c_new["target_location"], "Austin, TX")
+
+        # Multiple active campaigns + /find hint should query target_location without sqlite OperationalError
+        with patch.object(telegram_dot, "send_message", side_effect=_fake_send), \
+             patch.object(telegram_dot, "_track_task", side_effect=lambda coro: coro.close()):
+            asyncio.run(telegram_dot._queue_find_leads_from_text("12345", 10, "Austin dental"))
+
+        # Telegram Dot approved email reply logs status='sent' with allow_replied=True
+        conn = get_connection()
+        conn.execute("UPDATE leads SET status = 'replied' WHERE id = ?", (b2b_lid,))
+        conn.commit()
+        conn.close()
+        with patch("core.safe_mailer.safe_mailer.send_plain_email", return_value={"success": True, "account_id": None, "message_id": "<tg-rep-1>"}), \
+             patch.object(telegram_dot, "send_message", side_effect=_fake_send):
+            asyncio.run(telegram_dot._execute_approved_action("12345", {
+                "action_type": "send_reply_email",
+                "payload": {"lead_id": b2b_lid, "to_email": "cto@cloudscalesaas.io", "subject": "Re: Hi", "body": "Sent from Dot"},
+            }))
+        conn = get_connection()
+        rep_row = conn.execute("SELECT status, sequence_step, message_id FROM outreach WHERE lead_id = ? AND sequence_step = 98 ORDER BY id DESC LIMIT 1", (b2b_lid,)).fetchone()
+        conn.close()
+        self.assertIsNotNone(rep_row)
+        self.assertEqual(rep_row["status"], "sent")
+        self.assertEqual(rep_row["message_id"], "<tg-rep-1>")
+        auto_scheduler.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

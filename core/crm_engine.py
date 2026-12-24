@@ -215,13 +215,15 @@ class UnifiedCRMEngine:
 
             rows = [dict(r) for r in cursor.execute("""
             SELECT
-                l.id, l.company_name, l.email, l.location, l.website, l.phone,
+                l.id, l.campaign_id, l.company_name, l.email, l.location, l.website, l.phone,
                 l.decision_maker, l.status, l.lead_score, l.email_confidence,
                 l.email_verification_status, l.site_signal, l.next_action, l.next_action_at,
+                c.offer_description AS campaign_offer, c.icp_description AS campaign_icp, c.strategy_json AS campaign_strategy,
                 d.deal_value, d.deal_outcome, d.pipeline_stage, d.probability,
                 (SELECT MAX(CASE WHEN o.action_taken LIKE '%ATTACH_DEMO_VIDEO%' THEN 1 ELSE 0 END) FROM outreach o WHERE o.lead_id = l.id) AS has_demo_video,
                 (SELECT o.reply_snippet FROM outreach o WHERE o.lead_id = l.id AND o.status = 'replied' ORDER BY o.id DESC LIMIT 1) AS latest_reply
             FROM leads l
+            LEFT JOIN campaigns c ON l.campaign_id = c.id
             LEFT JOIN dossiers d ON l.id = d.lead_id
             WHERE l.status IN ('discovered', 'ready_for_outreach', 'audited', 'contacted', 'replied', 'meeting_booked', 'hot_deal_in_progress', 'won')
             ORDER BY
@@ -243,11 +245,30 @@ class UnifiedCRMEngine:
         columns: Dict[str, List[Dict[str, Any]]] = {s["id"]: [] for s in STAGE_DEFINITIONS if s["id"] != "lost"}
         stage_totals: Dict[str, Dict[str, float]] = {s["id"]: {"count": 0, "total_value": 0.0, "weighted_value": 0.0} for s in STAGE_DEFINITIONS if s["id"] != "lost"}
 
+        from core.campaign_profile import resolve_campaign_profile
+        prof_cache: Dict[int, bool] = {}
+
         for r in rows:
             st_id = _resolve_stage(r.get("status", ""), r.get("pipeline_stage", ""), bool(r.get("has_demo_video")))
             if st_id not in columns:
                 continue
-            val = float(r.get("deal_value") or 0) or (596.0 if st_id in ("engaged", "demo_sent", "demo_booked", "proposal", "won") else 596.0)
+            cid_r = r.get("campaign_id")
+            if cid_r not in prof_cache:
+                camp_dict = {
+                    "id": cid_r,
+                    "offer_description": r.get("campaign_offer") or "",
+                    "icp_description": r.get("campaign_icp") or "",
+                    "strategy_json": r.get("campaign_strategy") or "",
+                }
+                prof_cache[cid_r] = resolve_campaign_profile(campaign=camp_dict, campaign_id=cid_r)["is_restoration"]
+            is_rest_row = prof_cache[cid_r]
+            raw_dv = r.get("deal_value")
+            if raw_dv is not None and float(raw_dv) > 0:
+                val = float(raw_dv)
+            elif raw_dv is not None and not is_rest_row:
+                val = float(raw_dv)
+            else:
+                val = 596.0 if is_rest_row else 0.0
             prob = STAGE_BY_ID[st_id]["probability"]
             stage_totals[st_id]["count"] += 1
             stage_totals[st_id]["total_value"] += val
@@ -387,12 +408,14 @@ class UnifiedCRMEngine:
                 raise ValueError("Lead not found")
             lead = dict(row)
 
+            from core.campaign_profile import resolve_profile_for_lead
+            prof_move = resolve_profile_for_lead(lead)
             new_lead_status = st_def["default_status"]
-            if stage_id in ("won", "meeting_booked", "hot_deal_in_progress", "proposal_sent"):
+            if stage_id in ("won", "demo_booked", "proposal", "meeting_booked", "hot_deal_in_progress", "proposal_sent"):
                 cursor.execute("UPDATE leads SET status = ?, human_handoff = 1 WHERE id = ?", (new_lead_status, lead_id))
             else:
                 cursor.execute("UPDATE leads SET status = ? WHERE id = ?", (new_lead_status, lead_id))
-            if new_lead_status in ("won", "not_interested", "unsubscribed", "meeting_booked"):
+            if new_lead_status in ("won", "not_interested", "unsubscribed", "meeting_booked", "call_booked") or stage_id in ("won", "demo_booked", "proposal", "lost"):
                 cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
 
             dossier = _ensure_dossier_row(
@@ -410,7 +433,12 @@ class UnifiedCRMEngine:
                 "text": f"Moved to {st_def['label']}" + (f" — {note}" if note else ""),
             })
 
-            final_val = float(deal_value) if deal_value is not None else float(dossier.get("deal_value") or 596.0)
+            if deal_value is not None:
+                final_val = float(deal_value)
+            elif dossier.get("deal_value") is not None:
+                final_val = float(dossier["deal_value"])
+            else:
+                final_val = 596.0 if prof_move["is_restoration"] else 0.0
             outcome = "won" if stage_id == "won" else ("lost" if stage_id == "lost" else "pending")
             cursor.execute(
                 """
@@ -421,7 +449,7 @@ class UnifiedCRMEngine:
                 (stage_id, st_def["probability"], outcome, final_val, json.dumps(logs[-40:]), lead_id),
             )
             conn.commit()
-            if stage_id == "won":
+            if stage_id == "won" and prof_move["is_restoration"]:
                 try:
                     from config import settings
                     from service_delivery.provisioning_agent import ClientProvisioningAgent
@@ -578,33 +606,42 @@ class UnifiedCRMEngine:
         decision_maker: str = "",
         campaign_id: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Apollo/Hunter bridge: verifies contact, saves into DB, and drafts custom Touch 1 immediately."""
+        """Apollo/Hunter bridge: verifies contact strictly, saves into DB, and drafts custom Touch 1 immediately."""
         from database import is_email_suppressed
         clean_em = (email or "").strip().lower()
         if is_email_suppressed(clean_em):
             raise ValueError(f"Email {clean_em} is on permanent suppression list (unsubscribed or previously bounced)")
-        from core.hunter_engine import verify_email
-        ver = await verify_email(clean_em, website_domain=website)
-        if not ver.get("mx_valid") or ver.get("status") == "invalid":
-            raise ValueError(f"Email failed pre-flight verification ({', '.join(ver.get('signals') or ['Invalid MX/mailbox'])})")
 
         cid = resolve_campaign_id(campaign_id)
+        from core.campaign_profile import resolve_profile_for_lead
+        prof = resolve_profile_for_lead({"campaign_id": cid}, campaign_id=cid)
+
+        from core.hunter_engine import verify_email
+        ver = await verify_email(
+            clean_em,
+            website_domain=website,
+            allow_career_roles=prof["allow_career_roles"],
+            allow_global_tlds=prof["allow_global_tlds"],
+            is_restoration=prof["is_restoration"],
+        )
+        v_stat = str(ver.get("status") or "").lower()
+        if not ver.get("mx_valid") or ver.get("high_bounce_risk") or v_stat in ("invalid", "risky_unverified", "mx_only", "risky_catch_all"):
+            raise ValueError(f"Email failed pre-flight verification ({v_stat or 'unverified'}: {', '.join(ver.get('signals') or ['Invalid MX/mailbox'])})")
+
         lead_data = {
             "company_name": company_name.strip(),
-            "email": email.strip().lower(),
+            "email": clean_em,
             "website": website.strip(),
             "location": location.strip() or "United States",
             "decision_maker": decision_maker.strip() or "Owner",
-            "lead_score": 92.0 if "@" in email and not email.lower().startswith(("info@", "contact@", "office@")) else 82.0,
+            "lead_score": 92.0 if "@" in clean_em and not clean_em.startswith(("info@", "contact@", "office@")) else 82.0,
             "mx_valid": 1,
             "email_confidence": ver.get("confidence", 0),
             "email_verification_status": ver.get("status", ""),
         }
         lead_id = save_lead(cid, lead_data)
 
-        from core.campaign_profile import resolve_profile_for_lead
         from core.clean_copywriter import generate_dynamic_touch1
-        prof = resolve_profile_for_lead({"campaign_id": cid}, campaign_id=cid)
         city = lead_data["location"].split(",")[0].strip()
         t1 = await generate_dynamic_touch1(
             company_name=lead_data["company_name"],
@@ -612,17 +649,19 @@ class UnifiedCRMEngine:
             decision_maker=lead_data["decision_maker"],
             offer=prof["offer"],
             icp=prof["icp"],
+            campaign_mode=prof["mode"],
             strategy_json=prof.get("strategy"),
             lead_idx=lead_id,
         )
-        save_outreach(
-            lead_id,
-            channel="email",
-            subject=t1["subject"],
-            body=t1["body"],
-            step=1,
-            angle_tag=t1.get("angle_tag"),
-        )
+        if t1 and t1.get("body"):
+            save_outreach(
+                lead_id,
+                channel="email",
+                subject=t1["subject"],
+                body=t1["body"],
+                step=1,
+                angle_tag=t1.get("angle_tag"),
+            )
         return {"lead_id": lead_id, "verification": ver, "draft_touch1": t1}
 
 

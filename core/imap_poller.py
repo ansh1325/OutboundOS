@@ -274,8 +274,9 @@ class IMAPPoller:
                    COALESCE(human_followup_count, 0) AS human_followup_count
             FROM leads
             WHERE LOWER(TRIM(email)) = ?
-              AND status IN ('contacted', 'audited', 'discovered', 'replied', 'hot_deal_in_progress',
-                             'meeting_booked', 'completed_no_reply', 'out_of_office', 'not_interested', 'unsubscribed')
+              AND status IN ('contacted', 'audited', 'discovered', 'ready_for_outreach', 'replied', 'hot_deal_in_progress',
+                             'meeting_booked', 'call_booked', 'trial_active', 'won', 'interested',
+                             'completed_no_reply', 'out_of_office', 'not_interested', 'unsubscribed')
             ORDER BY id DESC LIMIT 1
             """,
             (clean_from,),
@@ -296,6 +297,7 @@ class IMAPPoller:
                     FROM leads
                     WHERE LOWER(email) LIKE ?
                       AND status IN ('contacted', 'replied', 'hot_deal_in_progress', 'meeting_booked',
+                                     'call_booked', 'trial_active', 'won', 'interested',
                                      'completed_no_reply', 'out_of_office', 'not_interested', 'unsubscribed')
                     ORDER BY CASE WHEN assigned_account_id = ? THEN 0 ELSE 1 END, id DESC
                     LIMIT 1
@@ -389,13 +391,14 @@ class IMAPPoller:
 
                     from core.peer_warmup_engine import peer_warmup_engine
 
-                    def _collect_from_folder(folder_name: str, check_spam_only: bool = False):
+                    def _collect_from_folder(folder_name: str, check_spam_only: bool = False) -> bool:
                         try:
-                            st_sel, _ = mail.select(f'"{folder_name}"' if "[" in folder_name else folder_name)
+                            quoted_folder = f'"{folder_name}"' if ("[" in folder_name or " " in folder_name) else folder_name
+                            st_sel, _ = mail.select(quoted_folder)
                             if st_sel != "OK":
-                                return
+                                return False
                         except Exception:
-                            return
+                            return False
 
                         candidate_uids = []
                         seen_uids = set()
@@ -651,8 +654,7 @@ class IMAPPoller:
                     spam_folders = ("[Gmail]/Spam",) if "gmail" in imap_host.lower() else ("Junk Email", "Junk", "Spam", "[Gmail]/Spam")
                     for sf in spam_folders:
                         try:
-                            _collect_from_folder(sf, check_spam_only=True)
-                            if sf != "[Gmail]/Spam":
+                            if _collect_from_folder(sf, check_spam_only=True) and sf != "[Gmail]/Spam":
                                 break
                         except Exception:
                             continue
@@ -779,8 +781,9 @@ class IMAPPoller:
                     continue
 
                 # 0.5 BOUNCE DAEMON & DELIVERY FAILURE NOTIFICATION CHECK
+                subj_low_b = (reply.get("subject") or "").lower()
                 is_bounce_daemon = any(daemon in from_email for daemon in ["mailer-daemon", "postmaster", "mail-daemon", "daemon"]) or \
-                                   any(fail_word in reply["subject"].lower() for fail_word in ["delivery status notification", "failure", "undelivered", "returned to sender", "undeliverable"])
+                                   any(fail_word in subj_low_b for fail_word in ["delivery status notification", "delivery failure", "failure notice", "mail delivery failed", "undelivered", "returned to sender", "undeliverable"])
 
                 if is_bounce_daemon:
                     msg_id = reply["message_id"]

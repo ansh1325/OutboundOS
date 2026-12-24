@@ -240,6 +240,7 @@ async def save_apollo_setup(req: ApolloSetupRequest):
     field_map = (
         (req.apollo_api_key, "APOLLO_API_KEY", "apollo_api_key"),
         (req.hunter_api_key, "HUNTER_API_KEY", "hunter_api_key"),
+        (req.anymailfinder_api_key, "ANYMAILFINDER_API_KEY", "anymailfinder_api_key"),
         (req.serper_api_key, "SERPER_API_KEY", "serper_api_key"),
         (req.x_bearer_token, "X_BEARER_TOKEN", "x_bearer_token"),
         (req.apify_api_token, "APIFY_API_TOKEN", "apify_api_token"),
@@ -250,8 +251,6 @@ async def save_apollo_setup(req: ApolloSetupRequest):
             val = raw_v.strip()
             setattr(settings, attr_name, val)
             set_system_state(state_k, val)
-    if req.anymailfinder_api_key is not None:
-        settings.ANYMAILFINDER_API_KEY = req.anymailfinder_api_key.strip()
     return {"success": True, "capabilities": apollo_engine.get_capabilities()}
 
 @app.post("/api/scheduler/trigger")
@@ -363,6 +362,7 @@ async def save_llm_setup(req: LLMSetupRequest):
     )
 
 @app.post("/api/accounts/bulk-import")
+@app.post("/api/accounts/bulk-import-text")
 async def bulk_import_accounts_text(req: BulkTextImportRequest):
     from core.domain_onboarder import bulk_import_accounts_from_text
     return bulk_import_accounts_from_text(
@@ -1047,8 +1047,16 @@ async def stripe_auto_onboard(request: Request):
                 cur.execute("UPDATE leads SET status = 'won', human_handoff = 1 WHERE id = ?", (lid,))
                 cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lid,))
                 cur.execute(
-                    "UPDATE dossiers SET deal_outcome = 'won', deal_value = ? WHERE lead_id = ?",
-                    (deal_value, lid),
+                    """
+                    INSERT INTO dossiers (lead_id, deal_outcome, deal_value, pipeline_stage, probability)
+                    VALUES (?, 'won', ?, 'won', 100)
+                    ON CONFLICT(lead_id) DO UPDATE SET
+                        deal_outcome = 'won',
+                        deal_value = excluded.deal_value,
+                        pipeline_stage = 'won',
+                        probability = 100
+                    """,
+                    (lid, deal_value),
                 )
             conn.commit()
         finally:
@@ -1261,7 +1269,18 @@ async def submit_activation_page(
                 cur.execute("UPDATE leads SET status = ?, human_handoff = 1 WHERE id = ?", (target_status, lid))
                 cur.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lid,))
                 if not stripe_link:
-                    cur.execute("UPDATE dossiers SET deal_outcome = 'won', deal_value = 596.0 WHERE lead_id = ?", (lid,))
+                    cur.execute(
+                        """
+                        INSERT INTO dossiers (lead_id, deal_outcome, deal_value, pipeline_stage, probability)
+                        VALUES (?, 'won', 596.0, 'won', 100)
+                        ON CONFLICT(lead_id) DO UPDATE SET
+                            deal_outcome = 'won',
+                            deal_value = 596.0,
+                            pipeline_stage = 'won',
+                            probability = 100
+                        """,
+                        (lid,),
+                    )
             conn.commit()
         finally:
             conn.close()
@@ -1320,27 +1339,42 @@ async def update_status(req: UpdateStatusRequest):
         cursor = conn.cursor()
         if req.status in ("meeting_booked", "call_booked", "hot_deal_in_progress", "won"):
             cursor.execute("UPDATE leads SET human_handoff = 1 WHERE id = ?", (req.lead_id,))
-        if req.status in ("won", "meeting_booked", "not_interested", "unsubscribed"):
+        if req.status in ("won", "meeting_booked", "call_booked", "not_interested", "unsubscribed", "lost"):
             cursor.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (req.lead_id,))
         lead_row = cursor.execute("SELECT * FROM leads WHERE id = ? LIMIT 1", (req.lead_id,)).fetchone()
         if req.status in ("won", "lost"):
-            cursor.execute("UPDATE dossiers SET deal_outcome = ?, deal_value = ? WHERE lead_id = ?", (req.status, req.deal_value, req.lead_id))
+            st_p = "won" if req.status == "won" else "lost"
+            prob_p = 100 if req.status == "won" else 0
+            cursor.execute(
+                """
+                INSERT INTO dossiers (lead_id, deal_outcome, deal_value, pipeline_stage, probability)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(lead_id) DO UPDATE SET
+                    deal_outcome = excluded.deal_outcome,
+                    deal_value = excluded.deal_value,
+                    pipeline_stage = excluded.pipeline_stage,
+                    probability = excluded.probability
+                """,
+                (req.lead_id, req.status, req.deal_value, st_p, prob_p),
+            )
         conn.commit()
     finally:
         conn.close()
 
     if req.status == "won" and lead_row:
         try:
-            from service_delivery.provisioning_agent import ClientProvisioningAgent
-            domain_base = (getattr(settings, "PUBLIC_BASE_URL", "http://localhost:8000") or "http://localhost:8000").rstrip("/")
-            ClientProvisioningAgent().provision_client(
-                company_name=lead_row["company_name"] or "Partner Company",
-                owner_name=lead_row["decision_maker"] or "Owner",
-                contractor_cell=lead_row["phone"] or "",
-                city=lead_row["location"] or "USA",
-                email=lead_row["email"] or "",
-                domain_base=domain_base,
-            )
+            from core.campaign_profile import resolve_profile_for_lead
+            if resolve_profile_for_lead(dict(lead_row))["is_restoration"]:
+                from service_delivery.provisioning_agent import ClientProvisioningAgent
+                domain_base = (getattr(settings, "PUBLIC_BASE_URL", "http://localhost:8000") or "http://localhost:8000").rstrip("/")
+                ClientProvisioningAgent().provision_client(
+                    company_name=lead_row["company_name"] or "Partner Company",
+                    owner_name=lead_row["decision_maker"] or "Owner",
+                    contractor_cell=lead_row["phone"] or "",
+                    city=lead_row["location"] or "USA",
+                    email=lead_row["email"] or "",
+                    domain_base=domain_base,
+                )
         except Exception:
             pass
     return {"success": True}
@@ -1414,7 +1448,7 @@ async def import_leads_csv(
 
     conn = get_connection()
     try:
-        existing_emails = {r["email"].lower() for r in conn.execute("SELECT email FROM leads WHERE email IS NOT NULL AND email != ''")}
+        existing_emails = {r["email"].lower() for r in conn.execute("SELECT email FROM leads WHERE campaign_id = ? AND email IS NOT NULL AND email != ''", (cid,))}
     finally:
         conn.close()
 
@@ -1425,6 +1459,7 @@ async def import_leads_csv(
             email,
             allow_career_roles=camp_prof["allow_career_roles"],
             allow_global_tlds=camp_prof["allow_global_tlds"],
+            is_restoration=camp_prof["is_restoration"],
         ):
             skipped_invalid += 1
             continue
@@ -1512,6 +1547,9 @@ async def import_leads_csv(
             skipped_invalid += 1
             continue
         row_item, t1 = pair
+        if not isinstance(t1, dict) or not t1.get("body") or not t1.get("subject"):
+            skipped_invalid += 1
+            continue
         email, company, dm, website, city, state, loc, phone = row_item
         lead_data = {
             "company_name": company,
@@ -1739,6 +1777,8 @@ async def crm_send_manual_reply(lead_id: int, req: ManualReplyRequest):
         if vid.get("attachment"):
             attachments.append(vid["attachment"])
 
+    from core.campaign_profile import resolve_profile_for_lead
+    camp_prof = resolve_profile_for_lead(lead)
     subj, msg_id, acc_id = reply_agent._resolve_reply_thread_context(lead)
     send_res = await safe_mailer.send_plain_email(
         to_email=to_email,
@@ -1748,6 +1788,10 @@ async def crm_send_manual_reply(lead_id: int, req: ManualReplyRequest):
         preferred_account_id=acc_id,
         attachments=attachments or None,
         is_reply=True,
+        allow_human_handoff=True,
+        allowed_account_ids=camp_prof.get("allowed_account_ids"),
+        account_tag=camp_prof.get("account_tag") or "",
+        allow_shared_fallback=camp_prof.get("allow_shared_fallback", True),
     )
     if not send_res.get("success"):
         raise HTTPException(status_code=500, detail=send_res.get("error") or "SMTP send failed")

@@ -985,7 +985,7 @@ HIGH-REPLY RULES (CRITICAL):
         fallbacks = [
             (
                 f"{co_short} after hours",
-                f"{greeting}\n\n{peer_open}{{When an urgent call drops to voicemail while techs are already out|Whenever incoming calls spill to voicemail during busy jobs}}, callers rarely leave clear photos or a usable street address.\n\nWe set up a {{lightweight missed-call text backup|simple automatic SMS reply}} behind {co_label}'s existing phone line so homeowners send their address plus 1-2 damage photos straight to your {{on-call cell|dispatch phone}}.\n\n{{Want me to text a quick test preview to your phone|Open to trying a quick sample flow on your phone}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{peer_open}{{When an urgent call drops to voicemail while techs are already out|Whenever incoming calls spill to voicemail during busy jobs}}, callers rarely leave clear photos or a usable street address.\n\nWe set up a {{lightweight missed-call text backup|simple automatic SMS reply}} behind {co_label}'s existing phone line so homeowners send their address plus 1-2 damage photos straight to your {{on-call cell|dispatch phone}}.\n\n{{Want me to text a quick test preview to your phone|Open to trying a quick sample preview on your phone}}?\n\n- {sender_name}"
             ),
             (
                 f"quick q - {city_short}",

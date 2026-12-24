@@ -434,7 +434,8 @@ class ReplyAgent:
         safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", raw_offer).strip() if pricing_stage != "INSISTING_REPEAT_ASK" else raw_offer
         thread_context = "\n".join(thread_lines[-8:]) if thread_lines else "First inbound reply after cold outreach."
 
-        cal_link = settings.CALCOM_LINK
+        raw_cal = (settings.CALCOM_LINK or "").strip()
+        cal_link = raw_cal if (raw_cal and "your-agency" not in raw_cal.lower()) else ""
         stripe_link = (getattr(settings, "STRIPE_PAYMENT_LINK", "") or "") if is_restoration else ""
         stripe_note = f"\nCHECKOUT / ONBOARDING LINK (ONLY include when intent == ASYNC_DEAL_READY and they are ready to pay/activate now): {stripe_link}\n" if stripe_link else ""
         from core.feedback_loop import second_brain
@@ -514,10 +515,10 @@ class ReplyAgent:
             for tok in ("contact detail", "contact info", "reach out", "schedule", "calendly", "calendar", "meet", "zoom", "google meet", "talk", "call", "chat")
         )
         sender_contact_block = (
-            f"VERIFIED SENDER CONTACT INFO (Use ONLY when intent == MEETING_READY or prospect explicitly asked to talk/connect; NEVER shove {cal_link} uninvited into QUESTION/OBJECTION/ACKNOWLEDGEMENT replies, and NEVER invent a phone number!):\n"
+            f"VERIFIED SENDER CONTACT INFO (Use ONLY when intent == MEETING_READY or prospect explicitly asked to talk/connect; NEVER shove calendar links uninvited into QUESTION/OBJECTION/ACKNOWLEDGEMENT replies, and NEVER invent a phone number!):\n"
             f"- Name: {sender_name}\n"
             f"- Direct Email: {inbox_email or 'this Gmail address'}\n"
-            + (f"- Primary Scheduling Link (Use ONLY for MEETING_READY / explicit request to connect): {cal_link}\n" if asks_contact_or_call else "- Scheduling Link: Do NOT drop a raw Calendly URL uninvited unless they asked to talk/schedule; earn the conversation naturally first.\n")
+            + (f"- Primary Scheduling Link (Use ONLY for MEETING_READY / explicit request to connect): {cal_link}\n" if (asks_contact_or_call and cal_link) else "- Scheduling Link: Do NOT drop a raw Calendly URL uninvited unless they asked to talk/schedule; earn the conversation naturally first.\n")
             + "- Phone Number: None configured—when MEETING_READY, offer the Calendly link or ask for two open times.\n"
         )
 
@@ -534,7 +535,7 @@ EXACT SERVICE FACTS (never invent stats or features):
 - When a call goes unanswered, the homeowner receives an immediate text for their address and a damage photo, sent directly to your dispatch team ready to book.
 - Live deployment takes ~48 hours once confirmed (mention onboarding timing ONLY if they ask how fast/how setup works—do NOT dump backend setup details unasked).
 - Zero-risk trial offer: try it free on your own company phone for 7 days, and $97/mo only if you keep it (month-to-month, zero lock-in).
-- STRICT NO-UNINVITED-CALL RULE: Handle questions, objections, demos, and trial activation 100% asynchronously like a helpful human over email. NEVER suggest a call, 10-minute call, or send {cal_link} unless the prospect explicitly asks to schedule/talk!
+- STRICT NO-UNINVITED-CALL RULE: Handle questions, objections, demos, and trial activation 100% asynchronously like a helpful human over email. NEVER suggest a call, 10-minute call, or send any scheduling link unless the prospect explicitly asks to schedule/talk!
 
 {pricing_guidance}
 {timing_block}
@@ -568,7 +569,7 @@ HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 3. "POLITE_DECLINE": They clearly let us know they already have live coverage, said the file is closed, said "we'll keep that in mind if anything comes up", acknowledged receiving our final/closing note without asking a question, or declined politely -> chosen_actions=["NONE"]. Respect them completely! NEVER challenge their process, NEVER ask a sales question, and NEVER push for a call. Leave recommended_response="" when replying after Touch 5 or after a prior closing reply, or at most 1 brief kind line ("Appreciate the update - wishing your team a great week ahead.\n\n- {sender_name}").
 4. "ACKNOWLEDGEMENT": They actually engaged by explaining how their crew handles calls/photos today WITHOUT closing the door or saying "noted/keep in mind" -> Reply warmly like a real person (greet them by first name if known), appreciate what they shared without parroting it, give one practical point on after-hours voicemails, and gently ask if they'd like to see the quick 1-minute walkthrough we made for a local restoration shop (ZERO call push, ZERO Calendly links, ZERO localhost URLs!).
 5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, or "show me / how does it work / send a demo" reply -> If they asked for a demo/video/walkthrough, include "ATTACH_DEMO_VIDEO" and explain naturally we put that walkthrough together for a local restoration business to show the workflow (zero call pressure!). Otherwise answer directly like {sender_name} (do NOT volunteer unasked pricing numbers on FIRST_TIME_ASK), share NO Calendly URL unless intent == MEETING_READY, and close naturally.
-6. "MEETING_READY": Asked for contact details, asked to talk/meet, said "send times/link", or confirmed interest in talking -> Reply warmly and decisively as {sender_name}. Only clarify our service briefly if an intake rep mistook Touch 1 for a homeowner inquiry. Share {inbox_email} and {cal_link} cleanly alongside inviting two times that work for them. Never promise unscheduled cold calls and never invent a phone number!
+6. "MEETING_READY": Asked for contact details, asked to talk/meet, said "send times/link", or confirmed interest in talking -> Reply warmly and decisively as {sender_name}. Only clarify our service briefly if an intake rep mistook Touch 1 for a homeowner inquiry. {f"Share {inbox_email} and {cal_link} cleanly alongside inviting two times that work for them." if cal_link else f"Share {inbox_email} cleanly and invite two times that work for them."} Never promise unscheduled cold calls and never invent a phone number!
 7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, thorough setup details + baseline pricing/checkout link.
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
@@ -828,11 +829,19 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
         # When prospect asks for preview/demo/video OR says yes to seeing the live preview link,
         # attach BOTH their custom branded intake preview AND walkthrough video (without localhost or uninvited Calendly pressure!)
         offered_preview_in_thread = any(tok in thread_context.lower() for tok in ("preview", "live link", "intake page", "clip", "try it"))
+        fresh_low_demo = fresh_reply.lower()
+        is_money_or_purchase = is_money_or_purchase_inquiry(fresh_reply, intent=intent, pricing_stage=pricing_stage)
+        asks_scheduling_link = bool(
+            re.search(r"\b(?:calendar\s+link|calendly|book\s+(?:a\s+)?(?:call|time|meeting)|schedule\s+(?:a\s+)?(?:call|time|meeting))\b", fresh_low_demo)
+        )
         wants_preview_or_demo = bool(
-            re.search(
-                r"\b(?:video|recording|record\s+(?:a|one)|loom|clip|send\s+(?:me\s+|over\s+)?(?:a\s+|the\s+)?(?:demo|preview|link|it)|watch\s+(?:a\s+)?demo|show\s+(?:us|me)|walkthrough|walk\s+through|sample|see\s+(?:it|how\s+it\s+works)|preview|live\s+link|try\s+it|test\s+(?:it|page))\b"
-                + (r"|^\s*(?:yes|yeah|yep|sure|ok|okay|please|go\s+ahead|sounds\s+good)\b" if offered_preview_in_thread else ""),
-                fresh_reply.lower(),
+            (not is_money_or_purchase)
+            and (not asks_scheduling_link)
+            and (intent != "NEEDS_HUMAN_REVIEW")
+            and re.search(
+                r"\b(?:video|recording|record\s+(?:a|one)|loom|clip|send\s+(?:me\s+|over\s+)?(?:a\s+|the\s+)?(?:demo|preview|walkthrough)|watch\s+(?:a\s+)?demo|show\s+(?:us|me)|walkthrough|walk\s+through|sample|see\s+(?:it|how\s+it\s+works)|preview|live\s+link|try\s+it|test\s+(?:it|page))\b"
+                + (r"|^\s*(?:yes|yeah|yep|sure|ok|okay|please|go\s+ahead|sounds\s+good)\b" if (offered_preview_in_thread and pricing_stage != "FIRST_TIME_ASK") else ""),
+                fresh_low_demo,
             )
         )
         has_demo_asset = bool(
@@ -1018,11 +1027,14 @@ Return JSON: {{"recommended_response": string}}
                 or any(tok in draft_low for tok in ("15-min", "15 min", "quick call", "demo", "video", "48 hour", "48-hour", "friction"))
             )
             if has_pushy_pitch or len(response_draft.split()) > 35:
-                response_draft = (
-                    "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."
-                    if intent == "WRONG_PERSON"
-                    else "Appreciate you letting me know—respect how cleanly your team handles calls. Wishing you a great week ahead."
-                )
+                if intent == "WRONG_PERSON":
+                    response_draft = "So sorry about the mix-up on our end—appreciate you letting me know, and I won't bother you again."
+                elif is_restoration:
+                    response_draft = "Appreciate you letting me know—respect how cleanly your team handles calls. Wishing you a great week ahead."
+                elif is_job:
+                    response_draft = "Appreciate you letting me know—thank you for your time and wishing the team a great week ahead."
+                else:
+                    response_draft = "Appreciate the clear update—thanks for getting back to me and wishing your team a great week ahead."
 
         def _polish_draft(raw_text: str) -> str:
             txt = str(raw_text or "").strip()
@@ -1102,7 +1114,7 @@ Return JSON: {{"recommended_response": string}}
                         "3. Our reply invents a fake phone number, fake percentage stat, placeholders like [Name], or continues claiming a specific job like 'Riverside St.'.\n"
                         "4. PRICING STAGE is FIRST_TIME_ASK or NOT_ASKED and our reply writes ANY '$' symbol or price estimate ($X to $Y, $497, $99). Note: on FIRST_TIME_ASK, NOT quoting numbers and offering to discuss exact pricing based on their setup IS intentional and GOOD—do NOT ask to add numbers.\n"
                         f"5. If overlap_followup is true or age_hours >= 24, our reply pretends it's an instant reply without briefly acknowledging the delay.\n"
-                        f"6. Note: when DETECTED INTENT is MEETING_READY, sharing direct email AND our calendar link ({cal_link}) is intentional and helpful—do NOT strip it.\n"
+                        + (f"6. Note: when DETECTED INTENT is MEETING_READY, sharing direct email AND our calendar link ({cal_link}) is intentional and helpful—do NOT strip it.\n" if cal_link else "6. Note: when DETECTED INTENT is MEETING_READY, sharing direct email and inviting two open times is intentional and helpful.\n")
                         + ("7. Check if our draft unnecessarily calls us a 'developer'/'software builder'/'small tool' or over-explains backend wiring mechanics unasked instead of moving forward cleanly.\n" if is_restoration else f"7. Reject any leaked water-damage/restoration/homeowner boilerplate if unrelated to {profile['offer'][:80]}.\n")
                         + 'Return ONLY JSON: {"send_ok": true/false, "reason": "short reason", "better_reply": "optional natural warm replacement (NO brackets like [Name], NO $ figures on FIRST_TIME_ASK) or empty"}'
                     )
@@ -1206,6 +1218,13 @@ Return JSON: {{"recommended_response": string}}
             is_hot = True
             response_draft = ""
 
+        if is_money_or_purchase:
+            intent = "NEEDS_HUMAN_REVIEW"
+            is_hot = True
+            response_draft = ""
+            attachments = []
+            executed_actions = []
+
         requires_human_handoff = bool(
             is_money_or_purchase
             or intent in ("MEETING_READY", "NEEDS_HUMAN_REVIEW")
@@ -1246,6 +1265,10 @@ Return JSON: {{"recommended_response": string}}
             # Human handoff activates STRICTLY when money/purchase/billing is involved,
             # a meeting/call was requested (MEETING_READY), or NEEDS_HUMAN_REVIEW — NEVER on routine
             # demos/Q&A/objections/free-trial signups so AI keeps conversing seamlessly at scale.
+            cur_h_row = cursor.execute("SELECT status, COALESCE(human_handoff, 0) AS human_handoff FROM leads WHERE id = ?", (lead_id,)).fetchone()
+            was_handoff = bool(cur_h_row and int(cur_h_row["human_handoff"] or 0) == 1)
+            existing_status = (cur_h_row["status"] if cur_h_row else "") or ""
+
             if intent == "UNSUBSCRIBE":
                 cursor.execute("UPDATE leads SET status = 'unsubscribed', human_handoff = 0 WHERE id = ?", (lead_id,))
                 from database import add_to_suppression_list
@@ -1254,32 +1277,39 @@ Return JSON: {{"recommended_response": string}}
                 if target_reply_email and target_reply_email.lower() != (lead.get("email") or "").strip().lower():
                     add_to_suppression_list(target_reply_email, reason="prospect_unsubscribed", conn=conn)
             elif intent in ("POLITE_DECLINE", "WRONG_PERSON"):
-                cursor.execute("UPDATE leads SET status = 'not_interested', human_handoff = 0 WHERE id = ?", (lead_id,))
+                if (not was_handoff) and existing_status not in ("won", "meeting_booked", "trial_active"):
+                    cursor.execute("UPDATE leads SET status = 'not_interested', human_handoff = 0 WHERE id = ?", (lead_id,))
             elif intent == "OUT_OF_OFFICE":
-                cursor.execute("UPDATE leads SET status = 'out_of_office' WHERE id = ?", (lead_id,))
+                if (not was_handoff) and existing_status not in ("won", "meeting_booked", "trial_active", "hot_deal_in_progress"):
+                    cursor.execute("UPDATE leads SET status = 'out_of_office' WHERE id = ?", (lead_id,))
             elif intent == "MEETING_READY":
                 cursor.execute(
                     "UPDATE leads SET status = ?, human_handoff = 1 WHERE id = ?",
-                    ("meeting_booked" if confirmed_booking else "hot_deal_in_progress", lead_id),
+                    ("meeting_booked" if (confirmed_booking or existing_status == "meeting_booked") else "hot_deal_in_progress", lead_id),
                 )
             elif intent == "NEEDS_HUMAN_REVIEW" or is_money_or_purchase:
                 cursor.execute("UPDATE leads SET status = 'hot_deal_in_progress', human_handoff = 1 WHERE id = ?", (lead_id,))
             elif intent == "ASYNC_DEAL_READY":
                 trial_stat = "trial_active" if profile.get("conversion_goal") == "free_trial" else "hot_deal_in_progress"
-                cursor.execute("UPDATE leads SET status = ?, human_handoff = 0 WHERE id = ?", (trial_stat, lead_id))
-            elif "ATTACH_DEMO_VIDEO" in executed_actions or "BUILD_CUSTOM_INTAKE_MOCKUP" in executed_actions:
-                cursor.execute("UPDATE leads SET status = 'replied', human_handoff = 0 WHERE id = ?", (lead_id,))
+                cursor.execute("UPDATE leads SET status = ?, human_handoff = ? WHERE id = ?", (trial_stat, 1 if was_handoff else 0, lead_id))
             else:
-                cursor.execute("UPDATE leads SET status = 'replied', human_handoff = 0 WHERE id = ?", (lead_id,))
+                if (not was_handoff) and existing_status not in ("won", "meeting_booked", "trial_active"):
+                    cursor.execute("UPDATE leads SET status = 'replied', human_handoff = 0 WHERE id = ?", (lead_id,))
 
             action_str = ",".join(executed_actions) if executed_actions else ("TRIAL_SIGNUP_SENT" if intent == "ASYNC_DEAL_READY" else "NONE")
             stored_subject = reply_subject if (reply_subject or "").lower().startswith("re:") else (f"Re: {reply_subject}" if reply_subject else "Re: Reply Received")
 
-            # Save incoming reply snippet, drafted response, and executed action telemetry
+            will_attempt_send = bool(
+                getattr(settings, "AUTO_REPLY_ENABLED", True)
+                and response_draft
+                and intent not in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "NEEDS_HUMAN_REVIEW")
+                and (not is_money_or_purchase)
+            )
+            # Store body only once actually dispatched so unsent/held drafts are never mistaken for sent replies
             cursor.execute("""
             INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status, reply_snippet, action_taken)
             VALUES (?, 'email', ?, ?, 99, 'replied', ?, ?)
-            """, (lead_id, stored_subject, response_draft, reply_text, action_str))
+            """, (lead_id, stored_subject, "" if will_attempt_send else "", reply_text, action_str))
             outreach_row_id = cursor.lastrowid
 
             conn.commit()
@@ -1312,6 +1342,7 @@ Return JSON: {{"recommended_response": string}}
             getattr(settings, "AUTO_REPLY_ENABLED", True)
             and response_draft
             and intent not in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "NEEDS_HUMAN_REVIEW")
+            and (not is_money_or_purchase)
         )
         # Notify human immediately ONLY when money/purchase is involved, a meeting was requested,
         # human review is required, OR a prospect converted onto a trial/async deal — keep routine Q&A quiet & autonomous!
@@ -1466,6 +1497,8 @@ Return JSON: {{"recommended_response": string}}
                 receiving_inbox=receiving_inbox,
             )
 
+            from core.campaign_profile import resolve_profile_for_lead
+            prof_disp = resolve_profile_for_lead(lead)
             # Brief human stagger (12s) before sending autonomously so it feels natural
             await asyncio.sleep(12)
             res = await safe_mailer.send_plain_email(
@@ -1477,6 +1510,9 @@ Return JSON: {{"recommended_response": string}}
                 attachments=attachments,
                 is_reply=True,
                 allow_human_handoff=allow_handoff_confirm,
+                allowed_account_ids=prof_disp["allowed_account_ids"],
+                account_tag=prof_disp["account_tag"],
+                allow_shared_fallback=not bool(prof_disp["strategy"].get("strict_inbox_isolation")),
             )
             if not res.get("success") and outreach_row_id:
                 try:
@@ -1497,11 +1533,12 @@ Return JSON: {{"recommended_response": string}}
                         UPDATE outreach
                         SET account_id = COALESCE(account_id, ?),
                             subject = ?,
+                            body = ?,
                             message_id = ?,
                             sent_at = CURRENT_TIMESTAMP
                         WHERE id = ?
                         """,
-                        (res.get("account_id") or account_id, subject, res.get("message_id"), outreach_row_id),
+                        (res.get("account_id") or account_id, subject, reply_body, res.get("message_id"), outreach_row_id),
                     )
                     row_act = conn.execute("SELECT action_taken FROM outreach WHERE id = ?", (outreach_row_id,)).fetchone()
                     if row_act and "TRIAL" in str(row_act["action_taken"] or ""):
