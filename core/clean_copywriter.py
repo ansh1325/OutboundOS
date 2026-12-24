@@ -117,9 +117,17 @@ def _extract_concrete_site_fact(
             spec_short = re.sub(r"^(?:a\s+wide\s+range\s+of\s+|residential\s+and\s+commercial\s+)", "", spec_short, flags=re.IGNORECASE).strip()
             if 6 <= len(spec_short) <= 70:
                 return f"Noticed on your site you focus on {spec_short.lower()}."
-    elif raw and 10 <= len(raw) <= 110 and not FAKE_TEMPLATE_OPENER_RE.search(raw):
-        cleaned = re.sub(r"^(?:the\s+company|we)\s+(?:provide|provides|offer|offers|operates?)\s+", "", raw, flags=re.IGNORECASE).strip().rstrip(".")
-        return f"Saw on your site: {cleaned.lower()}."
+    else:
+        age_sigs = [str(x).strip() for x in (intel.get("website_age_signals") or []) if str(x).strip()]
+        if age_sigs and services:
+            return f"Noticed {company_name or 'your site'} highlights {services[0]}, while the site {' and '.join(age_sigs[:2])}."
+        if age_sigs:
+            return f"Checked {company_name or 'your'} site{f' in {city}' if city else ''} and noticed it {' and '.join(age_sigs[:2])}."
+        if services:
+            return f"Saw on your site that {company_name or 'your team'} focuses on {' and '.join(services[:2])}{f' in {city}' if city else ''}."
+        if raw and 10 <= len(raw) <= 110 and not FAKE_TEMPLATE_OPENER_RE.search(raw):
+            cleaned = re.sub(r"^(?:the\s+company|we)\s+(?:provide|provides|offer|offers|operates?)\s+", "", raw, flags=re.IGNORECASE).strip().rstrip(".")
+            return f"Saw on your site: {cleaned.lower()}."
     return ""
 
 BAD_NAME_TOKENS = {
@@ -963,7 +971,11 @@ HIGH-REPLY RULES (CRITICAL):
         fallbacks = [
             (
                 default_subj_hint,
-                f"{greeting}\n\n{sig_hook}We help {profile['icp']} convert incoming inquiries with {offer_bit} while keeping your current workflow simple and avoiding wasted leads on delays.\n\nOpen to seeing a brief example of how teams set this up for {prompt_company}?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}We help {profile['icp']} with {offer_bit} while keeping your current workflow simple and avoiding wasted inquiries.\n\nOpen to seeing a quick example for {prompt_company}?\n\n- {sender_name}"
+            ),
+            (
+                f"quick note - {co_short}",
+                f"{greeting}\n\n{sig_hook}Built a practical approach around {offer_bit} specifically for {profile['icp']}{f' in {city_clean}' if city_clean else ''}.\n\nWorth sending over two quick bullets, or already covered on this?\n\n- {sender_name}"
             ),
         ]
     else:
@@ -977,15 +989,15 @@ HIGH-REPLY RULES (CRITICAL):
             ),
             (
                 f"quick q - {city_short}",
-                f"{greeting}\n\n{peer_open}{{When someone calls {co_label} off-hours and nobody can pick up right away|If an evening leak call hits voicemail while your crew is in the field}}, how do you currently get their address and damage photos before morning?\n\nOur setup connects behind normal call forwarding and texts the caller back for both details right away.\n\n{{Already have every off-hours call answered live|Covered live round the clock}}, or worth seeing how that runs?\n\nThanks,\n{sender_name}"
+                f"{greeting}\n\n{peer_open}{{When someone calls {co_label} off-hours and nobody can pick up right away|If an evening leak call hits voicemail while your crew is in the field}}, how do you currently get their address and damage photos before morning?\n\nOur setup connects cleanly behind normal call forwarding without changing your phone number and texts the caller back for both details straight to your cell.\n\n{{Already have every off-hours call answered live|Is someone already answering every call live}}, or worth seeing how that runs?\n\nThanks,\n{sender_name}"
             ),
             (
                 f"{city_short} dispatch",
-                f"{greeting}\n\n{peer_open}{{Would putting an automatic text reply behind {co_label}'s current line save callbacks on busy nights|Could a missed-call SMS behind your current number help filter urgent calls}}? Instead of another crew app or number switch, callers just text back their street address and 1-2 photos right to dispatch.\n\n{{Everything runs behind normal call forwarding|Setup finishes in under a day with zero crew software}}.\n\n{{Fair to share a 30-second sample|Worth sending a quick phone test}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{peer_open}{{Would putting an automatic text reply behind {co_label}'s current line save callbacks on busy nights|Could a missed-call SMS behind your current number help filter urgent calls}}? Instead of adding another crew app or changing phone numbers, callers text back their street address and 1-2 damage photos straight to dispatch.\n\n{{Everything runs quietly behind standard call forwarding|Setup finishes in under a day with nothing for techs to install}}.\n\n{{Fair to share a 30-second sample on your phone|Worth sending a quick phone test}}?\n\n- {sender_name}"
             ),
             (
                 f"question for {co_short}",
-                f"{greeting}\n\n{peer_open}{{Rolling a truck off a rushed voicemail wastes time when you don't yet know the street address or whether it's a small drip or active burst pipe|Most crews tell us late-night voicemails leave no street address or photos to gauge urgency}}.\n\nAdding one automatic text step behind {co_label}'s existing number captures both upfront before a panicked caller dials the next listing.\n\n{{Open to testing a quick sample on your own phone|Already handling every call live}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{peer_open}{{Rolling a truck off a rushed voicemail wastes time when you don't yet know the street address or whether it's a small drip or active burst pipe|Most local crews tell us late-night voicemails leave no street address or photos to gauge urgency before dispatching}}.\n\nAdding one automatic text step behind {co_label}'s existing company number captures both upfront and sends them to dispatch before a homeowner dials another listing.\n\n{{Open to testing a quick sample on your own phone|Already handling every call live round the clock}}?\n\n- {sender_name}"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]

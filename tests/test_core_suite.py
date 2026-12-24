@@ -3932,6 +3932,77 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(gem_out, '{"subject": "quick q", "body": "Hi there,"}')
         self.assertEqual(captured_payloads[0][1]["generationConfig"]["responseMimeType"], "application/json")
 
+    def test_reel_general_b2b_stale_site_detector_and_multichannel_icp(self):
+        """Verify outdated site detection (no viewport, old copyright, http://) and dynamic LinkedIn/email copy for non-restoration B2B campaigns like dental website redesign."""
+        from core.clean_copywriter import generate_dynamic_touch1
+        from core.lead_replenisher import _extract_factual_site_signal, _extract_rich_company_intel
+        from core.multichannel_assist import build_linkedin_and_dm_copy
+        from database import save_campaign, save_lead
+
+        old_clinic_html = (
+            "<html><head><title>Lone Star Smiles | Family & Cosmetic Dentistry</title></head>"
+            "<body><table><tr><td>Welcome to Lone Star Smiles in Austin, TX. Dental implants &amp; veneers.</td></tr></table>"
+            "<form><input type='text'/></form>"
+            "<footer>Copyright 2018 Lone Star Smiles</footer></body></html>"
+        )
+        old_clinic_txt = "Lone Star Smiles Family Cosmetic Dentistry Dental implants veneers Austin TX Copyright 2018"
+        intel = _extract_rich_company_intel(
+            raw_html=old_clinic_html,
+            plain_text=old_clinic_txt,
+            url="http://lonestarsmiles.com",
+            company_name="Lone Star Smiles",
+            is_restoration=False,
+        )
+        self.assertTrue(intel["needs_site_redesign"])
+        self.assertIn("site lacks a mobile viewport meta tag", intel["website_age_signals"])
+        self.assertIn("footer copyright still reads 2018", intel["website_age_signals"])
+        self.assertIn("loads over unencrypted http", intel["website_age_signals"])
+        sig_txt = _extract_factual_site_signal(old_clinic_txt, domain="http://lonestarsmiles.com", raw_html=old_clinic_html, is_restoration=False)
+        self.assertIn("viewport", sig_txt.lower())
+
+        cid = save_campaign(
+            "Dental Web Redesign TX",
+            "Modern mobile-first website redesign + online patient booking for dental clinics",
+            "Dental clinic owners in Texas with outdated websites",
+            "Texas",
+            '{"campaign_mode":"general_b2b"}',
+        )
+        lid = save_lead(cid, {
+            "company_name": "Lone Star Smiles",
+            "email": "drsmith@lonestarsmiles.com",
+            "decision_maker": "Dr. Sarah Smith",
+            "location": "Austin, TX",
+            "company_intel": intel,
+            "site_signal": sig_txt,
+        })
+        email_t1 = asyncio.run(generate_dynamic_touch1(
+            company_name="Lone Star Smiles",
+            city="Austin, TX",
+            decision_maker="Dr. Sarah Smith",
+            offer="Modern mobile-first website redesign + online patient booking for dental clinics",
+            icp="Dental clinic owners in Texas with outdated websites",
+            pitch_angle=sig_txt,
+            campaign_mode="general_b2b",
+            company_intel=intel,
+            skip_llm=True,
+        ))
+        self.assertIn("mobile viewport", email_t1["body"].lower())
+        self.assertNotIn("water damage", email_t1["body"].lower())
+        self.assertNotIn("missed-call", email_t1["body"].lower())
+
+        mc = build_linkedin_and_dm_copy({
+            "id": lid,
+            "campaign_id": cid,
+            "company_name": "Lone Star Smiles",
+            "decision_maker": "Dr. Sarah Smith",
+            "location": "Austin, TX",
+            "company_intel": intel,
+            "site_signal": sig_txt,
+        })
+        self.assertIn("mobile viewport", mc["linkedin_connection_note"].lower())
+        self.assertNotIn("leak call", mc["linkedin_connection_note"].lower())
+        self.assertNotIn("damage photo", mc["social_dm"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

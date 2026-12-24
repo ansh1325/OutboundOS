@@ -1192,8 +1192,8 @@ def _extract_json_ld_details(html: str) -> Dict[str, str]:
     return out
 
 
-def _inspect_site_conversion_signals(raw_html: str = "", plain_text: str = "") -> Dict[str, bool]:
-    """Detects live chat/SMS widgets, paid ad tracking pixels, self-booking funnels, and enterprise scale markers."""
+def _inspect_site_conversion_signals(raw_html: str = "", plain_text: str = "", url: str = "") -> Dict[str, Any]:
+    """Detects live chat/SMS widgets, paid ad pixels, self-booking funnels, enterprise markers, and outdated-site signals."""
     raw_low = (raw_html or "").lower()
     txt_low = (plain_text or "").lower()
     both = f"{raw_low} {txt_low}"
@@ -1234,6 +1234,18 @@ def _inspect_site_conversion_signals(raw_html: str = "", plain_text: str = "") -
     has_contact_form = ("<form" in raw_low) or any(
         k in txt_low for k in ("contact us", "request a quote", "free estimate", "consultation", "get a quote", "fill out the form")
     )
+    has_viewport = bool(re.search(r'<meta[^>]+name=["\']viewport["\']', raw_low))
+    missing_mobile_viewport = bool(raw_low) and ("<html" in raw_low or "<head" in raw_low or "<body" in raw_low) and (not has_viewport)
+    no_https = bool((url or "").strip().lower().startswith("http://"))
+    stale_years = [int(y) for y in re.findall(r"(?:©|copyright|\(c\))\s*(?:19\d\d\s*[-–]\s*)?(20[012]\d|199\d)\b", txt_low)]
+    stale_copyright_year = max(stale_years) if stale_years else 0
+    if not (1995 <= stale_copyright_year <= 2022):
+        stale_copyright_year = 0
+    legacy_html_markup = bool(raw_low) and (
+        any(tok in raw_low for tok in ("<marquee", "<font ", "jquery-1.", "jquery/1."))
+        or (raw_low.count("<table") >= 3 and not has_viewport)
+    )
+    needs_site_redesign = any((missing_mobile_viewport, no_https, bool(stale_copyright_year), legacy_html_markup))
     return {
         "has_chat_or_sms_widget": has_chat_or_sms,
         "has_ad_pixels": has_ad_pixels,
@@ -1241,6 +1253,11 @@ def _inspect_site_conversion_signals(raw_html: str = "", plain_text: str = "") -
         "is_enterprise_giant": is_enterprise_giant,
         "claims_247": claims_247,
         "has_contact_form": has_contact_form,
+        "missing_mobile_viewport": missing_mobile_viewport,
+        "no_https": no_https,
+        "stale_copyright_year": stale_copyright_year,
+        "legacy_html_markup": legacy_html_markup,
+        "needs_site_redesign": needs_site_redesign,
     }
 
 
@@ -1261,7 +1278,7 @@ def _extract_rich_company_intel(
     txt = plain_text or ""
     low = txt.lower()
     raw_low = raw.lower()
-    sig = _inspect_site_conversion_signals(raw_html=raw, plain_text=txt)
+    sig = _inspect_site_conversion_signals(raw_html=raw, plain_text=txt, url=url)
 
     # Prioritize headings/title when identifying primary services so tiny footer links don't mislabel a plumber
     heading_chunks = re.findall(r"<(?:title|h1|h2)[^>]*>(.*?)</(?:title|h1|h2)>", raw, re.IGNORECASE | re.DOTALL)
@@ -1294,13 +1311,22 @@ def _extract_rich_company_intel(
         for label, keys in (
             ("custom home construction", ("custom home", "remodel")),
             ("commercial HVAC", ("commercial hvac", "rooftop unit")),
-            ("patient consultations", ("patient", "dental", "clinic", "medspa")),
+            ("cosmetic & implant dentistry", ("cosmetic dentistry", "dental implants", "invisalign", "orthodontics", "veneers")),
+            ("family dental care", ("dental", "dentist", "dentistry", "teeth cleaning")),
+            ("medical & medspa treatments", ("medspa", "botox", "laser", "aesthetic", "clinic", "patient")),
+            ("legal representation", ("law firm", "attorney", "litigation", "personal injury")),
             ("enterprise demos", ("book a demo", "schedule a demo", "platform")),
         ):
             if any(k in heading_blob or low.count(k) >= 2 for k in keys):
                 services.append(label)
             if len(services) >= 3:
                 break
+        if not services:
+            h_clean = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h)).strip() for h in heading_chunks]
+            for hc in h_clean:
+                if 6 <= len(hc) <= 55 and not _is_generic_brand(hc) and (company_name or "").lower() not in hc.lower():
+                    services.append(hc.lower())
+                    break
 
     ownership_note = ""
     if any(k in low for k in ("family-owned", "family owned", "family run", "family business")):
@@ -1353,6 +1379,16 @@ def _extract_rich_company_intel(
     else:
         intake_gap = "phone_only"
 
+    website_age_signals: List[str] = []
+    if sig["missing_mobile_viewport"]:
+        website_age_signals.append("site lacks a mobile viewport meta tag")
+    if sig["stale_copyright_year"]:
+        website_age_signals.append(f"footer copyright still reads {sig['stale_copyright_year']}")
+    if sig["no_https"]:
+        website_age_signals.append("loads over unencrypted http")
+    if sig["legacy_html_markup"]:
+        website_age_signals.append("uses older table-based layout markup")
+
     facts: List[str] = []
     if ownership_note and years_or_founded:
         facts.append(f"{ownership_note} shop {years_or_founded}")
@@ -1364,12 +1400,18 @@ def _extract_rich_company_intel(
     if services:
         facts.append(f"site focuses on {', '.join(services[:2])}")
 
-    if office_hours:
-        facts.append(f"lists {office_hours} hours with callers outside hours waiting on voicemail")
-    elif intake_gap == "form_only_intake":
-        facts.append("contact page uses a standard web form without instant text/photo intake")
-    elif sig["claims_247"] and not sig["has_chat_or_sms_widget"]:
-        facts.append("24/7 emergency dispatch line without instant caller text/photo backup")
+    if is_restoration:
+        if office_hours:
+            facts.append(f"lists {office_hours} hours with callers outside hours waiting on voicemail")
+        elif intake_gap == "form_only_intake":
+            facts.append("contact page uses a standard web form without instant text/photo intake")
+        elif sig["claims_247"] and not sig["has_chat_or_sms_widget"]:
+            facts.append("24/7 emergency dispatch line without instant caller text/photo backup")
+    else:
+        if website_age_signals:
+            facts.append(" and ".join(website_age_signals[:2]))
+        if not sig["has_booking_widget"] and (sig["has_contact_form"] or "book" in low or "appointment" in low):
+            facts.append("uses a static contact form with no online booking widget")
 
     return {
         "services": services,
@@ -1380,6 +1422,9 @@ def _extract_rich_company_intel(
         "has_chat_or_sms_widget": sig["has_chat_or_sms_widget"],
         "has_booking_widget": sig["has_booking_widget"],
         "has_ad_pixels": sig["has_ad_pixels"],
+        "claims_247": sig["claims_247"],
+        "needs_site_redesign": sig["needs_site_redesign"],
+        "website_age_signals": website_age_signals,
         "intake_gap": intake_gap,
         "website_facts": facts[:4],
     }
@@ -1388,7 +1433,7 @@ def _extract_rich_company_intel(
 def _extract_factual_site_signal(text: str, domain: str = "", raw_html: str = "", is_restoration: bool = True) -> str:
     """Builds a short factual 0ms observation strictly from scraped website text/HTML (never invents stats or dates)."""
     low = (text or "").lower()
-    sig = _inspect_site_conversion_signals(raw_html=raw_html, plain_text=text)
+    sig = _inspect_site_conversion_signals(raw_html=raw_html, plain_text=text, url=domain)
     intel = _extract_rich_company_intel(raw_html=raw_html, plain_text=text, url=domain, is_restoration=is_restoration)
     notes: List[str] = []
     if is_restoration:
@@ -1412,6 +1457,11 @@ def _extract_factual_site_signal(text: str, domain: str = "", raw_html: str = ""
         return ", ".join(notes[:3]) if notes else ""
     if sig["has_ad_pixels"] and not sig["has_booking_widget"]:
         return "Active ad tracking with form-only intake / no self-booking link"
+    if intel.get("website_age_signals"):
+        age_txt = " & ".join(intel["website_age_signals"][:2])
+        if intel.get("services"):
+            return f"{intel['services'][0]}; {age_txt}"
+        return age_txt
     if (sig["has_contact_form"] or "book" in low or "demo" in low or "consultation" in low) and not sig["has_chat_or_sms_widget"] and not sig["has_booking_widget"]:
         return "High-intent intake page without direct online booking"
     m_title = re.search(r"<title[^>]*>(.*?)</title>", raw_html or "", re.IGNORECASE | re.DOTALL)
@@ -1741,7 +1791,7 @@ async def fetch_site_details(
 
     joined_all = " ".join(collected_text_chunks)
     raw_joined = " ".join(raw_html_chunks)
-    sig_meta = _inspect_site_conversion_signals(raw_html=raw_joined, plain_text=joined_all)
+    sig_meta = _inspect_site_conversion_signals(raw_html=raw_joined, plain_text=joined_all, url=url)
     details['site_signals_meta'] = sig_meta
     details['company_intel'] = _extract_rich_company_intel(
         raw_html=raw_joined,
