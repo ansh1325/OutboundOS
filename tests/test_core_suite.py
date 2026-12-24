@@ -3902,6 +3902,36 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertIn("deadmueller@gmail.com", bounced_set)
         self.assertTrue(l2 > l1)
 
+        # 6. Gemini backup caller passes native JSON config and skips thought parts cleanly
+        captured_payloads = []
+        class _FakeGemResp:
+            status_code = 200
+            text = ""
+            def json(self):
+                return {
+                    "candidates": [{
+                        "content": {
+                            "parts": [
+                                {"text": "internal thought trace", "thought": True},
+                                {"text": '{"subject": "quick q", "body": "Hi there,"}'},
+                            ]
+                        }
+                    }]
+                }
+        class _FakeGemClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def post(self, url, json=None, **kw):
+                captured_payloads.append((url, json))
+                return _FakeGemResp()
+
+        with patch.object(llm, "gemini_key", "test-gem-key"), \
+             patch("core.llm_client.httpx.AsyncClient", _FakeGemClient):
+            gem_out = asyncio.run(llm._call_gemini("Write JSON", "System", json_mode=True))
+        self.assertEqual(gem_out, '{"subject": "quick q", "body": "Hi there,"}')
+        self.assertEqual(captured_payloads[0][1]["generationConfig"]["responseMimeType"], "application/json")
+
 
 if __name__ == "__main__":
     unittest.main()

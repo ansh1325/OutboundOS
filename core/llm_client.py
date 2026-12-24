@@ -183,7 +183,7 @@ class LLMClient:
             try:
                 if name == "groq":
                     return await caller(prompt, system_prompt, json_mode=json_mode, priority=eff_priority)
-                if name in ("glm", "openrouter", "openai", "cerebras", "nvidia"):
+                if name in ("glm", "openrouter", "openai", "cerebras", "nvidia", "gemini"):
                     return await caller(prompt, system_prompt, json_mode=json_mode)
                 return await caller(prompt, system_prompt)
             except Exception as e:
@@ -360,12 +360,14 @@ class LLMClient:
                 return resp.json()["choices"][0]["message"]["content"]
             raise Exception(f"OpenRouter API error {resp.status_code}: {resp.text}")
 
-    async def _call_gemini(self, prompt: str, system_prompt: str) -> str:
-        payload = {
+    async def _call_gemini(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
+        payload: Dict[str, Any] = {
             "contents": [
                 {"role": "user", "parts": [{"text": f"{system_prompt}\n\n{prompt}" if system_prompt else prompt}]}
             ]
         }
+        if json_mode:
+            payload["generationConfig"] = {"responseMimeType": "application/json", "temperature": 0.4}
         last_err = None
         async with httpx.AsyncClient(timeout=30.0) as client:
             for model_id in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
@@ -373,7 +375,13 @@ class LLMClient:
                 resp = await client.post(url, json=payload)
                 if resp.status_code == 200:
                     data = resp.json()
-                    return data["candidates"][0]["content"]["parts"][0]["text"]
+                    parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+                    if not parts:
+                        raise Exception(f"Gemini empty response parts ({model_id})")
+                    return next(
+                        (p["text"] for p in reversed(parts) if not p.get("thought") and p.get("text")),
+                        parts[0].get("text", ""),
+                    )
                 last_err = f"Gemini API error {resp.status_code} ({model_id}): {resp.text[:180]}"
                 if resp.status_code not in (404, 429):
                     break
