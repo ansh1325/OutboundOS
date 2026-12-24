@@ -1687,6 +1687,7 @@ async def fetch_site_details(
                 website_domain=site_host,
                 allow_career_roles=allow_career_roles,
                 allow_global_tlds=allow_global_tlds,
+                is_restoration=require_water_icp,
             ):
                 continue
             if el not in clean_emails:

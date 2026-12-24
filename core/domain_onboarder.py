@@ -20,9 +20,13 @@ PROVIDER_SMTP_DEFAULTS: Dict[str, Tuple[str, int]] = {
 
 ENV_KEY_MAP: Dict[str, str] = {
     "groq": "GROQ_API_KEY",
-    "glm": "ZHIPU_API_KEY",
-    "openrouter": "OPENROUTER_API_KEY",
     "gemini": "GEMINI_API_KEY",
+    "cerebras": "CEREBRAS_API_KEY",
+    "nvidia": "NVIDIA_API_KEY",
+    "sambanova": "SAMBANOVA_API_KEY",
+    "mistral": "MISTRAL_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "glm": "ZHIPU_API_KEY",
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
 }
@@ -213,9 +217,13 @@ def get_llm_config_status() -> Dict[str, Any]:
         "cal_link": settings.CALCOM_LINK,
         "providers": {
             "groq": {"configured": bool(settings.GROQ_API_KEY), "masked": _mask_key(settings.GROQ_API_KEY), "model": settings.GROQ_MODEL},
-            "glm": {"configured": bool(settings.ZHIPU_API_KEY), "masked": _mask_key(settings.ZHIPU_API_KEY), "model": settings.GLM_MODEL},
+            "gemini": {"configured": bool(settings.GEMINI_API_KEY), "masked": _mask_key(settings.GEMINI_API_KEY), "model": "gemini-2.5-flash"},
+            "cerebras": {"configured": bool(getattr(settings, "CEREBRAS_API_KEY", "")), "masked": _mask_key(getattr(settings, "CEREBRAS_API_KEY", "")), "model": getattr(settings, "CEREBRAS_MODEL", "gpt-oss-120b")},
+            "nvidia": {"configured": bool(getattr(settings, "NVIDIA_API_KEY", "")), "masked": _mask_key(getattr(settings, "NVIDIA_API_KEY", "")), "model": getattr(settings, "NVIDIA_MODEL", "meta/llama-3.3-70b-instruct")},
+            "sambanova": {"configured": bool(getattr(settings, "SAMBANOVA_API_KEY", "")), "masked": _mask_key(getattr(settings, "SAMBANOVA_API_KEY", "")), "model": getattr(settings, "SAMBANOVA_MODEL", "Meta-Llama-3.3-70B-Instruct")},
+            "mistral": {"configured": bool(getattr(settings, "MISTRAL_API_KEY", "")), "masked": _mask_key(getattr(settings, "MISTRAL_API_KEY", "")), "model": getattr(settings, "MISTRAL_MODEL", "mistral-small-latest")},
             "openrouter": {"configured": bool(settings.OPENROUTER_API_KEY), "masked": _mask_key(settings.OPENROUTER_API_KEY), "model": settings.OPENROUTER_MODEL},
-            "gemini": {"configured": bool(settings.GEMINI_API_KEY), "masked": _mask_key(settings.GEMINI_API_KEY), "model": "gemini-1.5-flash"},
+            "glm": {"configured": bool(settings.ZHIPU_API_KEY), "masked": _mask_key(settings.ZHIPU_API_KEY), "model": settings.GLM_MODEL},
             "openai": {"configured": bool(settings.OPENAI_API_KEY), "masked": _mask_key(settings.OPENAI_API_KEY), "model": settings.OPENAI_MODEL},
             "anthropic": {"configured": bool(settings.ANTHROPIC_API_KEY), "masked": _mask_key(settings.ANTHROPIC_API_KEY), "model": settings.ANTHROPIC_MODEL},
             "ollama": {"configured": True, "masked": settings.OLLAMA_BASE_URL, "model": settings.OLLAMA_MODEL},
@@ -278,6 +286,10 @@ def save_llm_config(provider: str, api_key: str = "", cal_link: Optional[str] = 
     llm.zhipu_key = settings.ZHIPU_API_KEY
     llm.openrouter_key = settings.OPENROUTER_API_KEY
     llm.gemini_key = settings.GEMINI_API_KEY
+    llm.cerebras_key = getattr(settings, "CEREBRAS_API_KEY", "")
+    llm.nvidia_key = getattr(settings, "NVIDIA_API_KEY", "")
+    llm.sambanova_key = getattr(settings, "SAMBANOVA_API_KEY", "")
+    llm.mistral_key = getattr(settings, "MISTRAL_API_KEY", "")
     llm.openai_key = settings.OPENAI_API_KEY
     llm.anthropic_key = settings.ANTHROPIC_API_KEY
 

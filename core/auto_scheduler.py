@@ -615,18 +615,19 @@ class AutoScheduler:
                     if len(camp_ids) > 1 and not prof["allowed_account_ids"] and not prof["account_tag"]:
                         pool_daily = max(20, pool_daily // len(camp_ids))
                         pool_rem = pool_rem // len(camp_ids)
-                    camp_threshold = max(20, max(pool_daily, pool_rem) * 2)
+                    camp_threshold = max(20, min(max(pool_daily, pool_rem) * 2, pool_daily + max(40, pool_daily // 4)))
                     current_buf = lead_replenisher.get_uncontacted_lead_count(cid)
-                    if current_buf < max(30, pool_daily):
+                    if current_buf < min(30, max(15, pool_daily // 2)):
                         any_critical = True
                     if current_buf < camp_threshold:
                         any_low = True
                     camp_plans.append((cid, camp_threshold, current_buf))
 
                 is_daily_due = self._hours_since_state("last_replenish_run", min_hours=20.0)
-                min_gap_hrs = 0.05 if any_critical else 0.25
-                should_replenish = is_daily_due or (
-                    any_low and self._hours_since_state("last_replenish_run", min_hours=min_gap_hrs)
+                min_buf_ratio = min((cb / max(1, ct)) for _, ct, cb in camp_plans) if camp_plans else 0.0
+                min_gap_hrs = 0.05 if any_critical else (4.0 if min_buf_ratio >= 0.7 else 0.5)
+                should_replenish = is_daily_due or any_critical or (
+                    any_low and min_buf_ratio < 0.75 and self._hours_since_state("last_replenish_run", min_hours=min_gap_hrs)
                 )
                 if not should_replenish:
                     return 0

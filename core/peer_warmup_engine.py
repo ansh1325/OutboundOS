@@ -56,7 +56,7 @@ class PeerWarmupEngine:
     MAX_WARMUP_PER_DAY = 6
 
     def get_warmup_eligible_accounts(self) -> List[Dict[str, Any]]:
-        """Finds all cooldown warmup_only accounts plus active accounts with warmup enabled (1=new 28d ramp, 2=old 10d ramp)."""
+        """Finds warmup_only recovery accounts plus active accounts still inside their ramp (stops once graduated)."""
         conn = get_connection()
         try:
             cursor = conn.cursor()
@@ -64,7 +64,24 @@ class PeerWarmupEngine:
             SELECT * FROM email_accounts 
             WHERE status = 'warmup_only' OR (status = 'active' AND is_warmup_enabled IN (1, 2))
             """)
-            return [dict(r) for r in cursor.fetchall()]
+            rows = [dict(r) for r in cursor.fetchall()]
+            eligible: List[Dict[str, Any]] = []
+            graduated_ids: List[int] = []
+            for acc in rows:
+                if acc.get("status") == "active" and account_pool.is_warmup_graduated(acc):
+                    if (acc.get("health_status") or "healthy") == "healthy":
+                        graduated_ids.append(int(acc["id"]))
+                    continue
+                eligible.append(acc)
+            if graduated_ids:
+                placeholders = ",".join("?" * len(graduated_ids))
+                cursor.execute(
+                    f"UPDATE email_accounts SET is_warmup_enabled = 0 WHERE id IN ({placeholders}) AND status = 'active'",
+                    graduated_ids,
+                )
+                conn.commit()
+                account_pool.invalidate_cache()
+            return eligible
         finally:
             conn.close()
 
@@ -192,6 +209,11 @@ class PeerWarmupEngine:
 
         warmup_today = account_pool.get_account_warmup_sent_today(account_id)
         is_pure_warmup = (acc.get("status") == "warmup_only") or (acc.get("effective_limit", 0) == 0)
+        if not is_pure_warmup:
+            cold_today = account_pool.get_account_sent_today(account_id)
+            eff_lim = int(acc.get("effective_limit") or 30)
+            if (cold_today + warmup_today) >= eff_lim or (account_pool.is_warmup_graduated(acc) and cold_today >= 25):
+                return False
         max_daily = 6 if is_pure_warmup else self.MAX_WARMUP_PER_DAY
         return warmup_today < max_daily
 
@@ -246,15 +268,33 @@ class PeerWarmupEngine:
             partners = [a for a in all_active if a["id"] != sender["id"]]
             if not partners:
                 continue
-            standard_ready = [
+            warming_peers = [
+                a for a in partners
+                if (a.get("status") == "warmup_only" or not account_pool.is_warmup_graduated(a))
+                and self.can_send_warmup_reply(a["id"], sender_email=sender["email"])
+            ]
+            standard_ready = warming_peers or [
                 a for a in partners
                 if self.can_send_warmup_reply(a["id"])
             ]
-            priority_ready = standard_ready or [
-                a for a in partners
-                if self.can_send_warmup_reply(a["id"], sender_email=sender["email"])
-            ]
-            receiver = random.choice(priority_ready or partners)
+            if not standard_ready and not warming_peers:
+                # Prefer idle/lowest-load peer instead of flooding an inbox at its 30/day cold limit
+                under_cap = [
+                    a for a in partners
+                    if (account_pool.get_account_sent_today(a["id"]) + account_pool.get_account_warmup_sent_today(a["id"])) < max(30, account_pool.calculate_effective_limit(a))
+                ]
+                standard_ready = under_cap or [
+                    a for a in partners
+                    if self.can_send_warmup_reply(a["id"], sender_email=sender["email"])
+                ]
+            pool_cands = standard_ready or partners
+            pool_cands.sort(
+                key=lambda a: (
+                    0 if a.get("status") == "warmup_only" else 1,
+                    account_pool.get_account_sent_today(a["id"]) + account_pool.get_account_warmup_sent_today(a["id"]),
+                )
+            )
+            receiver = pool_cands[0]
 
             topic = random.choice(WARMUP_TOPICS)
             rx_name = (receiver.get("display_name") or "there").split()[0]

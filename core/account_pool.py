@@ -249,6 +249,19 @@ class AccountPoolManager:
         except Exception:
             return False
 
+    def is_warmup_graduated(self, account: Dict[str, Any]) -> bool:
+        """Returns True when a healthy active account has finished its warmup ramp (0d, >14d mode 2, or >28d mode 1)."""
+        if (account.get("status") or "active") != "active":
+            return False
+        mode = account.get("is_warmup_enabled", 1)
+        if mode == 0:
+            return True
+        acc_id = account.get("id")
+        if not acc_id:
+            return False
+        days_active = self.get_account_active_days(int(acc_id))
+        return (mode == 2 and days_active > 14) or (mode == 1 and days_active > 28)
+
     def get_warmup_stage_label(self, account: Dict[str, Any], days_active: Optional[int] = None) -> str:
         """Human-readable warmup stage label for UI and API responses."""
         if self.is_in_soak_period(account, soak_hours=12.0):

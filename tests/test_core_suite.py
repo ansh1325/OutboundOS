@@ -4319,6 +4319,56 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(rep_row["message_id"], "<tg-rep-1>")
         auto_scheduler.stop()
 
+    def test_regression_warmup_graduation_copy_commas_and_llm_providers(self):
+        """Verify Day >28 accounts stop initiating warmup & cap cold+warmup, comma greetings don't duplicate, and new free LLM providers register cleanly."""
+        from datetime import datetime, timedelta, timezone
+        from core.account_pool import account_pool
+        from core.clean_copywriter import _strip_leading_greeting, sanitize_body
+        from core.domain_onboarder import get_llm_config_status
+        from core.peer_warmup_engine import peer_warmup_engine
+
+        conn = get_connection()
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        conn.execute(
+            "INSERT INTO email_accounts (email, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, health_status, created_at) "
+            "VALUES ('graduated@testdom.io', 'graduated@testdom.io', 'pw', 30, 1, 'active', 'healthy', datetime('now', '-40 days'))"
+        )
+        grad_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute("INSERT INTO leads (company_name, email, status) VALUES ('Grad Lead', 'gl@testdom.io', 'contacted')")
+        gl_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        for d in range(32):
+            ts = (now_utc - timedelta(days=d + 1)).strftime("%Y-%m-%d 12:00:00")
+            conn.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', 0, ?)",
+                (gl_id, grad_id, ts),
+            )
+        # Put 30 cold sends today so combined cold+warmup cap must block additional warmup replies
+        for i in range(30):
+            conn.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, is_warmup, sent_at) VALUES (?, ?, 'email', ?, 'b', 1, 'sent', 0, CURRENT_TIMESTAMP)",
+                (gl_id, grad_id, f"Subj {i}"),
+            )
+        conn.commit()
+        conn.close()
+        account_pool.invalidate_cache()
+
+        grad_acc = account_pool.get_account_by_id(grad_id)
+        self.assertTrue(account_pool.is_warmup_graduated(grad_acc))
+        elig_ids = {a["id"] for a in peer_warmup_engine.get_warmup_eligible_accounts()}
+        self.assertNotIn(grad_id, elig_ids)
+        self.assertFalse(peer_warmup_engine.can_send_warmup_reply(grad_id))
+
+        # Verify comma greeting fix & duplicate echo removal
+        stripped = _strip_leading_greeting("Hey ARP Plumbing, Drains, Sewer team,\n\nWe help local crews.")
+        self.assertEqual(stripped, "We help local crews.")
+        cleaned = sanitize_body("Hey ARP Plumbing, Drains, Sewer team,\n\nDrains, Sewer team,\n\nQuick question here.\n\n- Ansh", sender_name="Ansh")
+        self.assertNotIn("Drains, Sewer team,\n\nDrains, Sewer team,", cleaned)
+
+        # Verify multi-provider LLM status lists Cerebras, NVIDIA, SambaNova, Mistral cleanly
+        llm_st = get_llm_config_status()
+        for p in ("groq", "gemini", "cerebras", "nvidia", "sambanova", "mistral", "openrouter"):
+            self.assertIn(p, llm_st["providers"])
+
 
 if __name__ == "__main__":
     unittest.main()

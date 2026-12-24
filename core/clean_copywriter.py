@@ -97,7 +97,13 @@ def _extract_concrete_site_fact(
             ]
             return variants[(len(co_disp) + len(city or "")) % len(variants)]
         if services and (intake_gap == "form_only_intake" or "form-only" in low):
-            return f"Noticed your {' and '.join(services[:2])} site routes after-hours requests through a contact form with no instant photo or address text step."
+            form_variants = [
+                f"Saw {company_name or 'your team'} handles {' and '.join(services[:2])} through a contact form - curious what happens when urgent callers hit voicemail after hours?",
+                f"Checked {company_name or 'your'} {' and '.join(services[:2])} contact page - when two emergency callers ring while your crew is out, does voicemail ask for their photos and address?",
+                f"Noticed {company_name or 'your shop'} takes {' and '.join(services[:2])} inquiries on a web form - do off-hours callers leave clear address and damage details on voicemail?",
+                f"Quick question looking at your {' and '.join(services[:2])} site - how are missed after-hours calls handled before a caller tries another shop?",
+            ]
+            return form_variants[(len(company_name or "") + len(city or "")) % len(form_variants)]
         if services:
             return f"Saw on your site that {company_name or 'your crew'} handles {' and '.join(services[:2])}{f' in {city}' if city else ''}."
         if (intel.get("claims_247") is not False) and ("24/7" in low or "after hours" in low or "after-hours" in low or "emergency" in low):
@@ -347,6 +353,22 @@ def sanitize_subject(raw_subject: str, company_name: str) -> str:
     return clean
 
 
+def _strip_leading_greeting(text: str) -> str:
+    """Strips an entire leading greeting (including comma company names) safely."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    first_line, _sep, rest = raw.partition("\n")
+    if re.match(r"^(?:Hi|Hey|Hello|Dear)\b[^\n]*,\s*$", first_line.strip(), re.IGNORECASE):
+        return rest.strip()
+    m_inline = re.match(
+        r"^(?:Hi|Hey|Hello|Dear)\b[^\n]{1,70}?(?:(?:team|there|folks)\s*,|,)\s*(.*)",
+        raw,
+        re.IGNORECASE | re.DOTALL,
+    )
+    return m_inline.group(1).strip() if m_inline else raw
+
+
 def sanitize_body(body: str, max_words: int = 120, append_signature: bool = True, sender_name: str = "Ansh") -> str:
     """Strips URLs, markdown links, banned cliches, normalizes dashes/paragraphs, and preserves clean sender signature."""
     max_words = min(max_words, 130)
@@ -390,6 +412,18 @@ def sanitize_body(body: str, max_words: int = 120, append_signature: bool = True
     text = re.sub(r'[ \t]+', ' ', text)
     text = re.sub(r' *\n *', '\n', text)
     text = re.sub(r'\n{3,}', '\n\n', text).strip()
+    lines_clean = text.splitlines()
+    if len(lines_clean) >= 3 and re.match(r"^(?:Hi|Hey|Hello|Dear)\b", lines_clean[0].strip(), re.IGNORECASE):
+        i_echo = 1
+        while i_echo < len(lines_clean) and not lines_clean[i_echo].strip():
+            i_echo += 1
+        if (
+            i_echo < len(lines_clean)
+            and re.match(r"^[A-Za-z0-9&',.\-\s]{1,45}\bteam,$", lines_clean[i_echo].strip(), re.IGNORECASE)
+            and lines_clean[i_echo].strip().lower() in lines_clean[0].lower()
+        ):
+            lines_clean.pop(i_echo)
+            text = re.sub(r'\n{3,}', '\n\n', "\n".join(lines_clean)).strip()
 
     # Preserve paragraph breaks if trimming to word cap (never flatten newlines via split/join!)
     limit_w = (max_words - 4) if append_signature else max_words
@@ -669,12 +703,11 @@ Return a valid JSON object with keys:
         if not raw_content or len(raw_content.split()) < 5:
             raw_content = fallbacks[s]
 
-        # In Touch 1, normalize salutation so it never drops the name or uses malformed greetings
+        # In Touch 1, normalize salutation completely (including comma company names like "ARP Plumbing, Drains, Sewer")
         if s == 1 and raw_content:
-            match = re.match(r'^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s*(.*)', raw_content, re.IGNORECASE | re.DOTALL)
-            if match:
-                remainder = match.group(2).strip()
-                raw_content = f"{salutation}\n\n{remainder}"
+            stripped = _strip_leading_greeting(raw_content)
+            if stripped != raw_content.strip():
+                raw_content = f"{salutation}\n\n{stripped}"
             elif not raw_content.startswith(salutation):
                 raw_content = f"{salutation}\n\n{raw_content}"
 
@@ -880,12 +913,11 @@ HIGH-REPLY RULES (CRITICAL):
             if subj in ("overflow calls", "missed calls", "quick question") or "flood" in subj:
                 subj = default_subj_hint
             raw_body = (res.get("body") or "").strip()
-            g_match = re.match(r'^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s*(.*)', raw_body, re.IGNORECASE | re.DOTALL)
-            if g_match:
-                rem = g_match.group(2).strip()
-                if rem and rem[0].islower():
-                    rem = rem[0].upper() + rem[1:]
-                raw_body = f"{greeting}\n\n{rem}"
+            stripped = _strip_leading_greeting(raw_body)
+            if stripped != raw_body:
+                if stripped and stripped[0].islower():
+                    stripped = stripped[0].upper() + stripped[1:]
+                raw_body = f"{greeting}\n\n{stripped}"
             elif raw_body and not raw_body.startswith(greeting):
                 if raw_body[0].islower():
                     raw_body = raw_body[0].upper() + raw_body[1:]
@@ -985,7 +1017,7 @@ HIGH-REPLY RULES (CRITICAL):
         fallbacks = [
             (
                 f"{co_short} after hours",
-                f"{greeting}\n\n{peer_open}{{When an urgent call drops to voicemail while techs are already out|Whenever incoming calls spill to voicemail during busy jobs}}, callers rarely leave clear photos or a usable street address.\n\nWe set up a {{lightweight missed-call text backup|simple automatic SMS reply}} behind {co_label}'s existing phone line so homeowners send their address plus 1-2 damage photos straight to your {{on-call cell|dispatch phone}}.\n\n{{Want me to text a quick test preview to your phone|Open to trying a quick sample preview on your phone}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{peer_open}{{When an urgent call drops to voicemail while techs are already out|If an after-hours call hits voicemail during a busy night}}, how do you get the caller's address and damage photos before morning?\n\nWe set up a lightweight text preview behind {co_label}'s current line so unanswered callers reply with both straight to your {{on-call cell|dispatch phone}}.\n\n{{Want me to text a quick test preview to your phone|Open to trying a quick sample preview on your phone}}?\n\n- {sender_name}"
             ),
             (
                 f"quick q - {city_short}",
@@ -1116,12 +1148,11 @@ async def generate_touch1_batch(
             raw_s = sanitize_subject(str(cand.get("subject") or ""), c_raw)
             accepted = None
             if raw_b and "{" not in raw_b and "}" not in raw_b:
-                g_match = re.match(r"^(Hi|Hey|Hello|Dear)\s+[^,\n]+,\s*(.*)", raw_b, re.IGNORECASE | re.DOTALL)
-                if g_match:
-                    rem = g_match.group(2).strip()
-                    if rem and rem[0].islower():
-                        rem = rem[0].upper() + rem[1:]
-                    raw_b = f"{greet}\n\n{rem}"
+                stripped_b = _strip_leading_greeting(raw_b)
+                if stripped_b != raw_b:
+                    if stripped_b and stripped_b[0].islower():
+                        stripped_b = stripped_b[0].upper() + stripped_b[1:]
+                    raw_b = f"{greet}\n\n{stripped_b}"
                 elif not raw_b.startswith(greet):
                     raw_b = f"{greet}\n\n{raw_b}"
                 clean_b = sanitize_body(raw_b, max_words=120, sender_name=sender_name)

@@ -52,14 +52,18 @@ class LLMClient:
         self.groq_key = settings.GROQ_API_KEY
         self.groq_model = settings.GROQ_MODEL
         self.openrouter_key = settings.OPENROUTER_API_KEY
-        self.openrouter_model = settings.OPENROUTER_MODEL
+        self.openrouter_model = settings.OPENROUTER_MODEL or "openrouter/free"
         self.gemini_key = settings.GEMINI_API_KEY
         self.openai_key = settings.OPENAI_API_KEY
         self.openai_model = settings.OPENAI_MODEL
-        self.cerebras_key = (os.getenv("CEREBRAS_API_KEY") or "").strip()
-        self.cerebras_model = (os.getenv("CEREBRAS_MODEL") or "gpt-oss-120b").strip()
-        self.nvidia_key = (os.getenv("NVIDIA_API_KEY") or "").strip()
-        self.nvidia_model = (os.getenv("NVIDIA_MODEL") or "meta/llama-3.3-70b-instruct").strip()
+        self.cerebras_key = (getattr(settings, "CEREBRAS_API_KEY", "") or os.getenv("CEREBRAS_API_KEY") or "").strip()
+        self.cerebras_model = (getattr(settings, "CEREBRAS_MODEL", "") or os.getenv("CEREBRAS_MODEL") or "gpt-oss-120b").strip()
+        self.nvidia_key = (getattr(settings, "NVIDIA_API_KEY", "") or os.getenv("NVIDIA_API_KEY") or "").strip()
+        self.nvidia_model = (getattr(settings, "NVIDIA_MODEL", "") or os.getenv("NVIDIA_MODEL") or "meta/llama-3.3-70b-instruct").strip()
+        self.sambanova_key = (getattr(settings, "SAMBANOVA_API_KEY", "") or os.getenv("SAMBANOVA_API_KEY") or "").strip()
+        self.sambanova_model = (getattr(settings, "SAMBANOVA_MODEL", "") or os.getenv("SAMBANOVA_MODEL") or "Meta-Llama-3.3-70B-Instruct").strip()
+        self.mistral_key = (getattr(settings, "MISTRAL_API_KEY", "") or os.getenv("MISTRAL_API_KEY") or "").strip()
+        self.mistral_model = (getattr(settings, "MISTRAL_MODEL", "") or os.getenv("MISTRAL_MODEL") or "mistral-small-latest").strip()
         self.anthropic_key = settings.ANTHROPIC_API_KEY
         self.anthropic_model = settings.ANTHROPIC_MODEL
         self.ollama_url = settings.OLLAMA_BASE_URL
@@ -93,7 +97,7 @@ class LLMClient:
         """Returns True when at least one non-exhausted cloud/capable LLM provider is ready."""
         if any(
             (getattr(self, attr, "") or "").strip()
-            for attr in ("zhipu_key", "cerebras_key", "gemini_key", "nvidia_key", "openrouter_key", "openai_key", "anthropic_key")
+            for attr in ("zhipu_key", "cerebras_key", "gemini_key", "sambanova_key", "nvidia_key", "mistral_key", "openrouter_key", "openai_key", "anthropic_key")
         ):
             return True
         keys = self._get_groq_keys()
@@ -101,11 +105,11 @@ class LLMClient:
             return False
         now_m = time.monotonic()
         is_low = (priority or "standard").strip().lower() in ("low", "bulk")
-        models = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b") if is_low else (
+        models = ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b") if is_low else (
             self.groq_model,
             "openai/gpt-oss-120b",
-            "qwen/qwen3.8-27b",
             "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b",
         )
         for ki in range(len(keys)):
             for m in models:
@@ -165,12 +169,14 @@ class LLMClient:
             "groq": ("groq", self.groq_key or (os.getenv("GROQ_API_KEYS") or "").strip(), self._call_groq),
             "cerebras": ("cerebras", self.cerebras_key, self._call_cerebras),
             "gemini": ("gemini", self.gemini_key, self._call_gemini),
+            "sambanova": ("sambanova", self.sambanova_key, self._call_sambanova),
             "nvidia": ("nvidia", self.nvidia_key, self._call_nvidia),
+            "mistral": ("mistral", self.mistral_key, self._call_mistral),
             "openrouter": ("openrouter", self.openrouter_key, self._call_openrouter),
             "openai": ("openai", self.openai_key, self._call_openai),
             "anthropic": ("anthropic", self.anthropic_key, self._call_anthropic),
         }
-        default_chain = ("glm", "groq", "cerebras", "gemini", "nvidia", "openrouter", "openai", "anthropic")
+        default_chain = ("glm", "groq", "cerebras", "gemini", "sambanova", "nvidia", "mistral", "openrouter", "openai", "anthropic")
         if prov in preferred_map:
             providers_ordered.append(preferred_map[prov])
         for name in default_chain:
@@ -183,7 +189,7 @@ class LLMClient:
             try:
                 if name == "groq":
                     return await caller(prompt, system_prompt, json_mode=json_mode, priority=eff_priority)
-                if name in ("glm", "openrouter", "openai", "cerebras", "nvidia", "gemini"):
+                if name in ("glm", "openrouter", "openai", "cerebras", "nvidia", "sambanova", "mistral", "gemini"):
                     return await caller(prompt, system_prompt, json_mode=json_mode)
                 return await caller(prompt, system_prompt)
             except Exception as e:
@@ -245,9 +251,9 @@ class LLMClient:
 
         is_low = priority in ("low", "bulk")
         ordered_candidates = (
-            ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", self.groq_model)
+            ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b", self.groq_model)
             if is_low
-            else (self.groq_model, "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+            else (self.groq_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
         )
         candidate_models = []
         for m in ordered_candidates:
@@ -284,6 +290,7 @@ class LLMClient:
                         slot_floor = 20 if (is_low and model_name == "openai/gpt-oss-120b") else (12 if is_low else 0)
                         if slot_floor and rem_now is not None and rem_now <= slot_floor:
                             continue
+                        max_out = 900 if "qwen" in model_name else (2048 if json_mode else 1000)
                         headers = {"Authorization": f"Bearer {gkey}"}
                         payload = {
                             "model": model_name,
@@ -292,7 +299,7 @@ class LLMClient:
                                 {"role": "user", "content": prompt}
                             ],
                             "temperature": 0.4,
-                            "max_tokens": 2048 if json_mode else 1000,
+                            "max_tokens": max_out,
                         }
                         if json_mode:
                             payload["response_format"] = {"type": "json_object"}
@@ -345,32 +352,46 @@ class LLMClient:
             "HTTP-Referer": "http://localhost:8000",
             "X-Title": "Autonomous GTM Agent"
         }
-        payload = {
-            "model": self.openrouter_model,
-            "messages": [
-                {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
-                {"role": "user", "content": prompt}
-            ]
-        }
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
+        models_try = []
+        for m in (self.openrouter_model, "openrouter/free"):
+            if m and m not in models_try:
+                models_try.append(m)
+        last_err = None
         async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code == 200:
-                return resp.json()["choices"][0]["message"]["content"]
-            raise Exception(f"OpenRouter API error {resp.status_code}: {resp.text}")
+            for model_id in models_try:
+                payload = {
+                    "model": model_id,
+                    "messages": [
+                        {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
+                        {"role": "user", "content": prompt}
+                    ]
+                }
+                if json_mode and model_id != "openrouter/free":
+                    payload["response_format"] = {"type": "json_object"}
+                resp = await client.post(url, headers=headers, json=payload)
+                if resp.status_code == 200:
+                    return resp.json()["choices"][0]["message"]["content"]
+                last_err = f"OpenRouter API error {resp.status_code} ({model_id}): {resp.text[:180]}"
+        raise Exception(last_err or "OpenRouter API failed")
 
     async def _call_gemini(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
-        payload: Dict[str, Any] = {
-            "contents": [
-                {"role": "user", "parts": [{"text": f"{system_prompt}\n\n{prompt}" if system_prompt else prompt}]}
-            ]
-        }
-        if json_mode:
-            payload["generationConfig"] = {"responseMimeType": "application/json", "temperature": 0.4}
         last_err = None
         async with httpx.AsyncClient(timeout=30.0) as client:
-            for model_id in ("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+            for model_id in (
+                "gemini-2.5-flash",
+                "gemini-3-flash-preview",
+                "gemini-3.1-flash-lite-preview",
+                "gemini-flash-latest",
+                "gemini-flash-lite-latest",
+                "gemma-4-31b-it",
+            ):
+                payload: Dict[str, Any] = {
+                    "contents": [
+                        {"role": "user", "parts": [{"text": f"{system_prompt}\n\n{prompt}" if system_prompt else prompt}]}
+                    ]
+                }
+                if json_mode and not model_id.startswith("gemma"):
+                    payload["generationConfig"] = {"responseMimeType": "application/json", "temperature": 0.4}
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={self.gemini_key}"
                 resp = await client.post(url, json=payload)
                 if resp.status_code == 200:
@@ -383,7 +404,7 @@ class LLMClient:
                         parts[0].get("text", ""),
                     )
                 last_err = f"Gemini API error {resp.status_code} ({model_id}): {resp.text[:180]}"
-                if resp.status_code not in (404, 429):
+                if resp.status_code not in (404, 429, 500, 503):
                     break
         raise Exception(last_err or "Gemini API failed")
 
@@ -424,6 +445,44 @@ class LLMClient:
             if resp.status_code == 200:
                 return resp.json()["choices"][0]["message"]["content"]
             raise Exception(f"NVIDIA NIM API error {resp.status_code}: {resp.text[:180]}")
+
+    async def _call_sambanova(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
+        url = "https://api.sambanova.ai/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {self.sambanova_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": self.sambanova_model,
+            "messages": [
+                {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.4,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code == 200:
+                return resp.json()["choices"][0]["message"]["content"]
+            raise Exception(f"SambaNova API error {resp.status_code}: {resp.text[:180]}")
+
+    async def _call_mistral(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
+        url = "https://api.mistral.ai/v1/chat/completions"
+        headers = {"Authorization": f"Bearer {self.mistral_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": self.mistral_model,
+            "messages": [
+                {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.4,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            if resp.status_code == 200:
+                return resp.json()["choices"][0]["message"]["content"]
+            raise Exception(f"Mistral API error {resp.status_code}: {resp.text[:180]}")
 
     async def _call_openai(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
         url = "https://api.openai.com/v1/chat/completions"
