@@ -77,7 +77,7 @@ class LLMClient:
     def get_quota_status(self) -> Dict[str, Any]:
         now_m = time.monotonic()
         keys = self._get_groq_keys()
-        models = ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+        models = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
         avail = 0
         for ki in range(len(keys)):
             for m in models:
@@ -88,6 +88,38 @@ class LLMClient:
             "active_groq_slots": avail,
             "remaining_requests": dict(_GROQ_REMAINING_REQ),
         }
+
+    def has_available_slot(self, priority: str = "standard") -> bool:
+        """Returns True when at least one non-exhausted cloud/capable LLM provider is ready."""
+        if any(
+            (getattr(self, attr, "") or "").strip()
+            for attr in ("zhipu_key", "cerebras_key", "gemini_key", "nvidia_key", "openrouter_key", "openai_key", "anthropic_key")
+        ):
+            return True
+        keys = self._get_groq_keys()
+        if not keys:
+            return False
+        now_m = time.monotonic()
+        is_low = (priority or "standard").strip().lower() in ("low", "bulk")
+        models = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b") if is_low else (
+            self.groq_model,
+            "openai/gpt-oss-120b",
+            "qwen/qwen3.8-27b",
+            "openai/gpt-oss-20b",
+        )
+        for ki in range(len(keys)):
+            for m in models:
+                if not m:
+                    continue
+                slot_k = f"{ki}:{m}"
+                if _GROQ_TPD_EXHAUSTED_UNTIL.get(slot_k, 0.0) > now_m:
+                    continue
+                rem_k = _GROQ_REMAINING_REQ.get(slot_k)
+                floor = 20 if (is_low and m == "openai/gpt-oss-120b") else (12 if is_low else 0)
+                if rem_k is not None and rem_k <= floor:
+                    continue
+                return True
+        return False
 
     async def generate_json(self, prompt: str, system_prompt: str = "", priority: str = "") -> Dict[str, Any]:
         """Generates a structured JSON response from the chosen LLM provider."""
@@ -211,21 +243,19 @@ class LLMClient:
         if not keys:
             raise Exception("No GROQ_API_KEY configured")
 
+        is_low = priority in ("low", "bulk")
+        ordered_candidates = (
+            ("qwen/qwen3.8-27b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", self.groq_model)
+            if is_low
+            else (self.groq_model, "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b", "llama-3.3-70b-versatile", "llama-3.1-8b-instant")
+        )
         candidate_models = []
-        for m in (
-            self.groq_model,
-            "openai/gpt-oss-120b",
-            "qwen/qwen3.8-27b",
-            "openai/gpt-oss-20b",
-            "llama-3.3-70b-versatile",
-            "llama-3.1-8b-instant",
-        ):
+        for m in ordered_candidates:
             if m and m not in candidate_models:
                 candidate_models.append(m)
 
         last_err = None
         now_mono = time.monotonic()
-        reserve_floor = 12 if priority in ("low", "bulk") else 0
         slots: List[tuple] = []
         for ki, gkey in enumerate(keys):
             for model_name in candidate_models:
@@ -233,6 +263,7 @@ class LLMClient:
                 if _GROQ_TPD_EXHAUSTED_UNTIL.get(slot_k, 0.0) > now_mono:
                     continue
                 rem_known = _GROQ_REMAINING_REQ.get(slot_k)
+                reserve_floor = 20 if (is_low and model_name == "openai/gpt-oss-120b") else (12 if is_low else 0)
                 if reserve_floor and rem_known is not None and rem_known <= reserve_floor:
                     continue
                 slots.append((ki, gkey, model_name, slot_k))
@@ -250,7 +281,8 @@ class LLMClient:
                         if _GROQ_TPD_EXHAUSTED_UNTIL.get(slot_k, 0.0) > time.monotonic():
                             continue
                         rem_now = _GROQ_REMAINING_REQ.get(slot_k)
-                        if reserve_floor and rem_now is not None and rem_now <= reserve_floor:
+                        slot_floor = 20 if (is_low and model_name == "openai/gpt-oss-120b") else (12 if is_low else 0)
+                        if slot_floor and rem_now is not None and rem_now <= slot_floor:
                             continue
                         headers = {"Authorization": f"Bearer {gkey}"}
                         payload = {

@@ -44,7 +44,7 @@ _COMMON_US_FIRST_NAMES = {
     "tanner", "taylor", "ted", "terry", "thomas", "tim", "timothy", "todd", "tom", "tommy", "tony", "travis", "trent", "trevor", "troy", "tyler",
     "victor", "vincent", "vince",
     "wade", "wallace", "walter", "warren", "wayne", "wes", "wesley", "will", "william", "willie", "wyatt", "zach", "zachary", "zack",
-    "amanda", "amy", "angela", "anna", "ashley", "barbara", "beth", "brenda", "brittany", "carol", "caroline", "catherine", "cheryl", "christina", "christine", "claire", "cynthia", "dana", "danielle", "debbie", "deborah", "diana", "diane", "donna", "elizabeth", "emily", "erica", "erin", "hannah", "heather", "helen", "holly", "jackie", "jamie", "janet", "jennifer", "jenny", "jessica", "jill", "joan", "julie", "karen", "kate", "katherine", "kathleen", "kathy", "katie", "kelly", "kim", "kimberly", "kristen", "kristin", "laura", "lauren", "leslie", "linda", "lisa", "lori", "maria", "marie", "martha", "mary", "megan", "melanie", "melissa", "michelle", "molly", "monica", "nancy", "natalie", "nicole", "pam", "pamela", "patricia", "paula", "rachel", "rebecca", "renee", "robin", "samantha", "sandra", "sara", "sarah", "sharon", "stacey", "stephanie", "susan", "tammy", "teresa", "tiffany", "tracy", "valerie", "vanessa", "wendy",
+    "alexandria", "amanda", "amber", "amy", "angela", "anna", "ashley", "barbara", "beth", "brenda", "brittany", "brooke", "carol", "caroline", "catherine", "cheryl", "christina", "christine", "claire", "cristina", "cynthia", "dana", "danielle", "debbie", "deborah", "diana", "diane", "donna", "elizabeth", "emily", "erica", "erin", "hannah", "heather", "helen", "holly", "jackie", "jadin", "jamie", "janet", "jennifer", "jenny", "jessica", "jill", "joan", "julie", "karen", "kate", "katherine", "kathleen", "kathy", "katie", "kelsey", "kelly", "kim", "kimberly", "kristen", "kristin", "laura", "lauren", "leslie", "linda", "lisa", "lori", "maria", "marie", "martha", "marvin", "mary", "megan", "melanie", "melissa", "michelle", "molly", "monica", "nancy", "natalie", "nicole", "pam", "pamela", "patricia", "paula", "rachel", "rebecca", "renee", "robin", "rusty", "samantha", "sandra", "sara", "sarah", "sharon", "stacey", "stephanie", "susan", "tammy", "teresa", "tiffany", "tracy", "tricia", "valerie", "vanessa", "wendy", "kael", "erick",
 }
 
 
@@ -804,8 +804,12 @@ def is_clean_lead_email(
     if any(el.endswith(ext) for ext in ('.png', '.jpg', '.jpeg', '.svg', '.webp', '.gif', '.css', '.js', '.pdf', '.avif', '.woff', '.woff2', '.ttf', '.eot', '.ico', '.json', '.xml', '.php', '.html', '.mjs', '.ts', '.map')):
         return False
     local_part = el.split("@", 1)[0]
-    if re.match(r"^\d{3,}[-._]?(?:info|contact|office|admin|sales|support|service|emergency|quotes|hello)\b", local_part) or re.match(
-        r"^\d{3}[-.]?\d{3}[-.]?\d{4}[a-z]", local_part
+    if re.match(r"^(?:nfo|nfos|conact|contac|contat|ofice|suport|serivce|servce|admn|malto|hllo|mial|admis)$", local_part):
+        return False
+    if (
+        re.match(r"^\d{3,}[-._]?(?:info|contact|office|admin|sales|support|service|emergency|quotes|hello)\b", local_part)
+        or re.match(r"^\d{6,}[-._a-z]", local_part)
+        or re.match(r".*\d{3}[-.\s]?\d{3}[-.\s]?\d{4}[a-z]", local_part)
     ):
         return False
     if "remdiation" in local_part or "plubming" in local_part:
@@ -1507,7 +1511,7 @@ async def _extract_site_intelligence_with_llm(
     if len(snippet) < 80:
         return {}
     try:
-        from core.llm_client import llm
+        from core.llm_client import llm, llm_priority
         cands = ", ".join((candidate_emails or [])[:10]) or "None"
         if campaign_mode == "job_search":
             fit_rule = (
@@ -1538,7 +1542,8 @@ async def _extract_site_intelligence_with_llm(
             "5. pitch_angle: one concise 1-sentence factual observation strictly from PAGE TEXT (NEVER invent dates, customer counts, or unverified claims).\n"
             'Return ONLY JSON: {"icp_fit_score": 80, "best_email": "", "company_name": "", "owner_name": "", "owner_title": "", "pitch_angle": ""}'
         )
-        res = await llm.generate_json(prompt, sys_msg)
+        with llm_priority("low"):
+            res = await llm.generate_json(prompt, sys_msg)
         if isinstance(res, dict):
             best_em = str(res.get("best_email") or "").strip().lower()
             if best_em and candidate_emails and best_em not in candidate_emails:
@@ -1631,8 +1636,9 @@ async def fetch_site_details(
             if _safe_first_name(cand_dm):
                 dm = cand_dm
 
+        from core.clean_copywriter import _safe_first_name
         jld = _extract_json_ld_details(html_src)
-        if not dm and jld.get("founder"):
+        if not dm and jld.get("founder") and _safe_first_name(jld["founder"]):
             dm = jld["founder"]
         if not dm and chosen:
             em_dm = infer_owner_from_email(chosen, company_name=jld.get("company_name") or details.get("company_name") or "", plain_text=plain_text)
@@ -1917,7 +1923,7 @@ async def evaluate_buyer_yes_no(
     """
     if allow_career_roles or not (site_text or site_signal):
         return True, "deterministic_pass"
-    from core.llm_client import llm
+    from core.llm_client import llm, llm_priority
     has_llm_key = any(
         getattr(llm, k, "")
         for k in ("groq_key", "gemini_key", "openrouter_key", "zhipu_key", "openai_key", "anthropic_key", "api_key")
@@ -1935,7 +1941,8 @@ async def evaluate_buyer_yes_no(
         'Reply JSON only: {"buyer_fit": "YES" or "NO", "reason": "<under 12 words>"}'
     )
     try:
-        res = await asyncio.wait_for(llm.generate_json(prompt), timeout=2.5)
+        with llm_priority("low"):
+            res = await asyncio.wait_for(llm.generate_json(prompt), timeout=2.5)
         if isinstance(res, dict) and res:
             verdict = str(res.get("buyer_fit") or "").strip().upper()
             if verdict in ("NO", "FALSE", "0", "REJECT"):

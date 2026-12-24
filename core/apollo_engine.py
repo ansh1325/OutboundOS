@@ -395,7 +395,7 @@ class ApolloEngine:
                                     jld = _extract_json_ld_details(html_src)
                                     if jld.get("company_name") and not rec["company_name"]:
                                         rec["company_name"] = jld["company_name"]
-                                    if jld.get("founder") and not rec["decision_maker"]:
+                                    if jld.get("founder") and not rec["decision_maker"] and _safe_first_name(jld["founder"]):
                                         rec["decision_maker"] = jld["founder"]
                                     if not rec["decision_maker"]:
                                         m_dm = OWNER_TITLE_REGEX.search(body_txt or "")

@@ -56,6 +56,10 @@ HALLUCINATION_PHRASES = (
     "verified website detail",
     "i understand you've got",
     "i understand you have 24/7",
+    "where catching the first call matters",
+    "zero commitment to preview this",
+    "andgeneralcontracting",
+    "andgas",
 )
 
 JARGON_PHRASES = (
@@ -174,6 +178,12 @@ def _find_bad_greeting(first_line: str) -> Optional[str]:
     if CORRUPT_SINGLE_SALUTATION_RE.match(low):
         return "corrupt_first_name"
     salutation = low.split(",", 1)[0] if "," in low else low[:50]
+    m_single = re.match(r"^(?:hi|hey|hello|dear)\s+([a-z]+)$", salutation.strip(), re.IGNORECASE)
+    if m_single:
+        from core.clean_copywriter import BAD_NAME_TOKENS
+        tok_low = m_single.group(1).lower()
+        if tok_low != "there" and tok_low in BAD_NAME_TOKENS:
+            return f"corrupt_first_name:{tok_low}"
     if re.search(r"(?:https?://|\bwww\.)|[a-z0-9-]+\.(?:com|net|org|io|co|biz|us|info)\b", salutation):
         return "raw_domain_greeting"
     m_team = re.match(r"^(?:hi|hey|hello)\s+(.+?)\s+team$", (first_line or "").strip().split(",", 1)[0].strip(), re.IGNORECASE)
@@ -208,7 +218,7 @@ class SalesQAGate:
     - Word count ceiling (Touch 1-5 <= 100 words max)
     """
 
-    def grade_email(self, subject: str, body: str, step: int = 1) -> Dict[str, Any]:
+    def grade_email(self, subject: str, body: str, step: int = 1, company_intel: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         subj = (subject or "").strip()
         txt = (body or "").strip()
         low_all = f"{subj}\n{txt}".lower()
@@ -238,6 +248,10 @@ class SalesQAGate:
             if h in low_all:
                 issues.append(f"hallucination:{h}")
                 score -= 50
+        if isinstance(company_intel, dict) and company_intel.get("claims_247") is False:
+            if any(p in low_all for p in ("advertise 24/7", "highlight 24/7", "highlights 24/7", "24/7 emergency")):
+                issues.append("hallucination:unverified_247_claim")
+                score -= 55
         if FAKE_EVENT_REGEX.search(txt):
             issues.append("hallucination:fake_event_or_broken_copy")
             score -= 55
@@ -325,6 +339,9 @@ class SalesQAGate:
         txt = re.sub(r"https?://\S+", "", txt).strip()
         txt = txt.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")
         txt = re.sub(r"!{2,}", ".", txt)
+        # Fix smashed scraped company strings if leaked into body
+        txt = re.sub(r"\bAndgeneralcontracting\b", "& General Contracting", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\bAndgas\b", "& Gas", txt, flags=re.IGNORECASE)
         # Strip leaked placeholder persona signature ("Aaron")
         txt = re.sub(r"(?i)\n*(?:-\s*)?aaron\s*$", "", txt).strip()
         # Repair broken 'I help › water keep...' only on restoration campaigns; remove broken artifact otherwise
@@ -361,6 +378,7 @@ class SalesQAGate:
         mode: str = "missed_call_restoration",
         offer: str = "",
         icp: str = "",
+        company_intel: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, str, Dict[str, Any]]:
         """Grades copy and runs deterministic cleanup + optional LLM tighten if QA fails."""
         eff_sender = (sender_name or "Ansh").strip() or "Ansh"
@@ -368,7 +386,7 @@ class SalesQAGate:
         subj, txt = self.sanitize_deterministic(
             subject, body, company_name=company_name, sender_name=eff_sender, mode=eff_mode
         )
-        report = self.grade_email(subj, txt, step=step)
+        report = self.grade_email(subj, txt, step=step, company_intel=company_intel)
         if report["passed"]:
             return subj, txt, report
 
@@ -415,7 +433,7 @@ class SalesQAGate:
                     sender_name=eff_sender,
                     mode=eff_mode,
                 )
-                new_report = self.grade_email(new_subj, new_txt, step=step)
+                new_report = self.grade_email(new_subj, new_txt, step=step, company_intel=company_intel)
                 if new_report["score"] >= report["score"]:
                     return new_subj, new_txt, new_report
         except Exception:

@@ -3826,6 +3826,82 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         cycle_blocked = asyncio.run(auto_scheduler.trigger_cycle_now("manual"))
         self.assertEqual(cycle_blocked["status"], "paused_for_60d_checkpoint")
 
+    def test_anti_cringe_name_typo_bounce_and_quota_guards(self):
+        """Verify License/Experienced tokens blocked, typo/phone emails rejected while 247plumbing@ kept, cross-lead bounced email blocked, unverified 24/7 blocked, and zero canned catchline."""
+        from core.clean_copywriter import _normalize_company_label, _safe_first_name, generate_dynamic_touch1, generate_touch1_batch
+        from core.lead_replenisher import infer_owner_from_email, is_clean_lead_email
+        from core.llm_client import llm
+        from core.sales_qa_gate import sales_qa_gate
+        from core.sequence_manager import sequence_manager
+        from database import save_campaign, save_lead
+
+        # 1. Cringe name tokens & multi-person names handled safely
+        self.assertEqual(_safe_first_name("License"), "")
+        self.assertEqual(_safe_first_name("Licenses"), "")
+        self.assertEqual(_safe_first_name("Experienced Team"), "")
+        self.assertEqual(_safe_first_name("Jose Sosa, Abriel Deedrick-Sosa"), "Jose")
+        self.assertEqual(infer_owner_from_email("alexandria@joedebelak.com", "Joe Debelak"), "Alexandria")
+        self.assertEqual(infer_owner_from_email("jadin@aquatechduluth.com", "Aquatech Duluth"), "Jadin")
+        self.assertEqual(_normalize_company_label("Nhs Plumbing Andgas"), "Nhs Plumbing & Gas")
+        self.assertEqual(_normalize_company_label("Jandn Plumbing Andgeneralcontracting"), "Jandn Plumbing & General Contracting")
+
+        # 2. Broken scraped typos blocked without false-blocking real digit brands like 247plumbing@
+        self.assertFalse(is_clean_lead_email("nfo@burkhardtheating.com", website_domain="burkhardtheating.com"))
+        self.assertFalse(is_clean_lead_email("469-466-2424info@icsrecon.com", website_domain="icsrecon.com"))
+        self.assertFalse(is_clean_lead_email("4694662424info@icsrecon.com", website_domain="icsrecon.com"))
+        self.assertTrue(is_clean_lead_email("247plumbing@gmail.com"))
+
+        # 3. QA Gate catches Hi License, Hi Experienced, stale boilerplate & unverified 24/7 claim
+        qa_lic = sales_qa_gate.grade_email("quick q", "Hi License,\n\nWe help crews catch calls.\n\n- Ansh", step=1)
+        self.assertFalse(qa_lic["passed"])
+        qa_247 = sales_qa_gate.grade_email(
+            "quick q",
+            "Hi Erick,\n\nNoticed you advertise 24/7 emergency dispatch.\n\n- Ansh",
+            step=1,
+            company_intel={"claims_247": False},
+        )
+        self.assertFalse(qa_247["passed"])
+        self.assertIn("hallucination:unverified_247_claim", qa_247["issues"])
+
+        # 4. Deterministic fallback & exhausted-batch fallback never use stale catchphrase or burn extra LLM calls
+        t1 = asyncio.run(generate_dynamic_touch1(
+            company_name="Aquatech Duluth",
+            city="Duluth, MN",
+            decision_maker="License",
+            offer="Missed-call SMS & photo intake",
+            icp="Independent plumbers",
+            company_intel={"services": ["sewer & drain clearing"], "ownership_note": "family-owned", "claims_247": False},
+            skip_llm=True,
+        ))
+        self.assertTrue(t1["body"].startswith("Hey Aquatech Duluth team,"), t1["body"])
+        self.assertNotIn("license", t1["body"].lower())
+        self.assertNotIn("where catching the first call matters", t1["body"].lower())
+        self.assertNotIn("24/7", t1["body"].lower())
+
+        with patch("core.clean_copywriter.llm.generate_json", return_value={}) as mock_llm:
+            out_batch = asyncio.run(generate_touch1_batch([
+                {"company_name": "Nhs Plumbing Andgas", "city": "Charleston, SC", "decision_maker": "Nick"},
+                {"company_name": "Daynight Plumbing", "city": "Austin, TX", "decision_maker": "License"},
+            ]))
+        self.assertEqual(mock_llm.call_count, 1)
+        self.assertEqual(len(out_batch), 2)
+        self.assertNotIn("Andgas", out_batch[0]["body"])
+        self.assertNotIn("Hi License", out_batch[1]["body"])
+
+        # 5. Cross-lead bounced email helper blocks duplicate bounced address on another lead row
+        cid = save_campaign("Water Rescue QA", "Missed-call backup", "Plumbers", "Austin, TX", '{"campaign_mode":"missed_call_restoration"}')
+        l1 = save_lead(cid, {"company_name": "Mueller One", "email": "deadmueller@gmail.com"})
+        conn = get_connection()
+        cur = conn.cursor()
+        cur.execute("INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status) VALUES (?, 'email', 'q', 'b', 1, 'bounced')", (l1,))
+        cur.execute("INSERT INTO leads (campaign_id, company_name, email, status) VALUES (?, 'Mueller Two', 'deadmueller@gmail.com', 'ready_for_outreach')", (cid,))
+        l2 = cur.lastrowid
+        conn.commit()
+        bounced_set = sequence_manager._get_bounced_emails(cur)
+        conn.close()
+        self.assertIn("deadmueller@gmail.com", bounced_set)
+        self.assertTrue(l2 > l1)
+
 
 if __name__ == "__main__":
     unittest.main()

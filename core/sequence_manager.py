@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from database import get_connection
@@ -111,6 +112,30 @@ class SequenceManager:
         return cls._compute_adaptive_cooldown_seconds(remaining_capacity, active_accounts)
 
     @staticmethod
+    def _parse_company_intel(raw_intel: Any) -> Optional[Dict[str, Any]]:
+        if isinstance(raw_intel, dict):
+            return raw_intel
+        if isinstance(raw_intel, str) and raw_intel.strip():
+            try:
+                parsed = json.loads(raw_intel)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+        return None
+
+    @staticmethod
+    def _get_bounced_emails(cursor) -> set:
+        """Returns exact lowercase email addresses confirmed bounced on any outreach row."""
+        cursor.execute("""
+            SELECT DISTINCT LOWER(TRIM(l.email)) AS em
+            FROM outreach o
+            JOIN leads l ON o.lead_id = l.id
+            WHERE o.status = 'bounced' AND l.email LIKE '%@%'
+        """)
+        return {str(r["em"]).strip().lower() for r in cursor.fetchall() if r["em"]}
+
+    @staticmethod
     def _get_dead_domains(cursor) -> set:
         """
         Returns custom domains confirmed dead (NXDOMAIN / Null MX / domain_dead_mx / preflight dead DNS)
@@ -208,7 +233,7 @@ class SequenceManager:
             # Only get leads that have been contacted and HAVE NOT replied or unsubscribed
             cursor.execute("""
             SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id, l.campaign_id,
-                   l.decision_maker, COALESCE(l.site_signal, '') as site_signal, COALESCE(l.lead_score, 0) as lead_score,
+                   l.decision_maker, COALESCE(l.site_signal, '') as site_signal, COALESCE(l.company_intel, '') as company_intel, COALESCE(l.lead_score, 0) as lead_score,
                    c.icp_description, c.offer_description, c.name as campaign_name, c.strategy_json,
                    o.id as outreach_id, o.sequence_step, o.subject, o.body, o.sent_at, o.message_id
             FROM leads l
@@ -223,6 +248,7 @@ class SequenceManager:
             active_leads = [dict(r) for r in cursor.fetchall()]
 
             bounced_domains = self._get_dead_domains(cursor)
+            bounced_emails = self._get_bounced_emails(cursor)
         finally:
             conn.close()
 
@@ -291,7 +317,7 @@ class SequenceManager:
             )
             em_low_pre = (latest.get("email") or "").strip().lower()
             em_dom_pre = em_low_pre.split("@", 1)[1] if "@" in em_low_pre else ""
-            if (em_dom_pre in bounced_domains) or (
+            if (em_low_pre in bounced_emails) or (em_dom_pre in bounced_domains) or (
                 not is_clean_lead_email(
                     em_low_pre,
                     allow_career_roles=prof_pre["allow_career_roles"],
@@ -582,6 +608,7 @@ class SequenceManager:
                             draft["subject"] = f"Re: {safe_co} engineering note"
                         else:
                             draft["subject"] = f"Re: quick question for {safe_co}"
+                    lead_intel_cad = self._parse_company_intel(latest.get("company_intel"))
                     qa_subj, qa_body, qa_report = await sales_qa_gate.ensure_send_ready(
                         draft["subject"],
                         draft["body"],
@@ -591,6 +618,7 @@ class SequenceManager:
                         mode=prof_cad["mode"],
                         offer=prof_cad["offer"],
                         icp=prof_cad["icp"],
+                        company_intel=lead_intel_cad,
                     )
                     if not qa_report.get("passed"):
                         print(f"[SalesQAGate] 🛑 Blocked & clearing Touch {next_step} draft for {latest['company_name']}: {qa_report.get('issues')}")
@@ -606,6 +634,7 @@ class SequenceManager:
                                 mode=prof_cad["mode"],
                                 offer=prof_cad["offer"],
                                 icp=prof_cad["icp"],
+                                company_intel=lead_intel_cad,
                             )
                             if r_report.get("passed"):
                                 draft = regen_draft
@@ -660,7 +689,7 @@ class SequenceManager:
                    COALESCE(l.website, '') as website,
                    COALESCE(l.email_confidence, 0) as email_confidence,
                    COALESCE(l.email_verification_status, '') as email_verification_status,
-                   COALESCE(l.site_signal, '') as site_signal, COALESCE(l.lead_score, 0) as lead_score,
+                   COALESCE(l.site_signal, '') as site_signal, COALESCE(l.company_intel, '') as company_intel, COALESCE(l.lead_score, 0) as lead_score,
                    c.icp_description, c.offer_description, c.name as campaign_name, c.strategy_json,
                    o.id as outreach_id, o.subject, o.body, COALESCE(o.action_taken, '') as action_taken
             FROM leads l
@@ -680,6 +709,7 @@ class SequenceManager:
             pending_new_leads = [dict(r) for r in cursor.fetchall()]
 
             bounced_domains = self._get_dead_domains(cursor)
+            bounced_emails = self._get_bounced_emails(cursor)
         finally:
             conn.close()
 
@@ -696,7 +726,7 @@ class SequenceManager:
         def _passes_touch1_presend_shield(lead_rec: Dict[str, Any], prof_rec: Dict[str, Any]) -> bool:
             em_v = (lead_rec.get("email") or "").strip().lower()
             dom_v = em_v.split("@", 1)[1] if "@" in em_v else ""
-            if dom_v in bounced_domains:
+            if em_v in bounced_emails or dom_v in bounced_domains:
                 return False
             if not is_clean_lead_email(
                 em_v,
@@ -911,6 +941,7 @@ class SequenceManager:
                     continue
 
             # Regenerate fresh wording when rerouted from a spam-blocked inbox or rescued to a new mailbox
+            lead_intel_new = self._parse_company_intel(lead.get("company_intel"))
             if not (lead.get("body") or "").strip() or lead.get("action_taken") in ("REROUTE_AFTER_BLOCK", "RESCUED_ALT_EMAIL"):
                 try:
                     from core.clean_copywriter import generate_dynamic_touch1
@@ -924,6 +955,7 @@ class SequenceManager:
                         pitch_angle=lead.get("site_signal") or None,
                         campaign_mode=prof_new["mode"],
                         strategy_json=lead.get("strategy_json"),
+                        company_intel=lead_intel_new,
                     )
                     if fresh and fresh.get("body"):
                         lead["subject"] = fresh.get("subject") or lead["subject"]
@@ -945,6 +977,7 @@ class SequenceManager:
                 mode=prof_new["mode"],
                 offer=prof_new["offer"],
                 icp=prof_new["icp"],
+                company_intel=lead_intel_new,
             )
             if not qa_report.get("passed"):
                 print(f"[SalesQAGate] 🛑 Blocked Touch 1 for {lead['company_name']}: {qa_report.get('issues')}")
@@ -962,6 +995,7 @@ class SequenceManager:
                             pitch_angle=lead.get("site_signal") or None,
                             campaign_mode=prof_new["mode"],
                             strategy_json=lead.get("strategy_json"),
+                            company_intel=lead_intel_new,
                         )
                         if regen and regen.get("body"):
                             r_subj, r_body, r_rep = await sales_qa_gate.ensure_send_ready(
@@ -973,6 +1007,7 @@ class SequenceManager:
                                 mode=prof_new["mode"],
                                 offer=prof_new["offer"],
                                 icp=prof_new["icp"],
+                                company_intel=lead_intel_new,
                             )
                             if r_rep.get("passed"):
                                 _exec_new_write([(
