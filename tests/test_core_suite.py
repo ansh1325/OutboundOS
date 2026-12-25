@@ -4457,8 +4457,14 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertIsNotNone(draft_t5)
 
         # 5. Counseling/therapy off-niche shields, mixed-case trade normalization, & subject stopword guard
-        from core.clean_copywriter import sanitize_subject
+        from core.clean_copywriter import sanitize_subject, _safe_first_name
         from core.lead_replenisher import _normalize_trade_company_name
+        self.assertEqual(_safe_first_name("Hands"), "")
+        self.assertEqual(_safe_first_name("Council"), "")
+        self.assertEqual(_safe_first_name("Treasury"), "")
+        self.assertEqual(_safe_first_name("Subscribe"), "")
+        self.assertEqual(_safe_first_name("Meet"), "")
+        self.assertEqual(_safe_first_name("Meet Matt"), "Matt")
         self.assertFalse(_is_relevant_trade_site("Restoration Counseling Amarillo Texas therapy appointments", "restorationcounselor.com", "Restoration Counseling"))
         self.assertFalse(_is_relevant_trade_site("Muscle Restoration Therapy sports massage clinic", "musclerestoration.com", "Muscle Restoration Therapy"))
         self.assertEqual(_normalize_trade_company_name("DRYPLUS RESTORATION water, mold"), "Dryplus Restoration")

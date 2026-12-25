@@ -177,6 +177,10 @@ BAD_NAME_TOKENS = {
     "experts", "specialists", "group", "industries", "enterprises", "management", "engineering",
     "mechanical", "environmental", "heating", "cooling", "sewer", "septic", "roofing",
     "cleaning", "waterproofing",
+    "hands", "hand", "council", "treasury", "leasing", "accounting", "billing", "claims",
+    "operations", "finance", "department", "division", "emergency", "dispatching", "trust",
+    "partner", "partners", "brothers", "bros", "sons", "son", "crew", "crews",
+    "meet", "subscribe", "founded", "one", "two", "three", "four", "five", "six", "guido",
 }
 
 
@@ -206,6 +210,8 @@ def _safe_first_name(decision_maker: Optional[str], company_name: str = "") -> s
         cand = tokens[1]
         if cand.isalpha() and 2 <= len(cand) <= 16 and cand.lower() not in BAD_NAME_TOKENS:
             return f"Dr. {cand.capitalize()}"
+    if tokens[0].lower() == "meet" and len(tokens) >= 2:
+        tokens = tokens[1:]
     first = tokens[0]
     if not first.isalpha() or not (2 <= len(first) <= 13):
         return ""
