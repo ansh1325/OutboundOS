@@ -11,12 +11,12 @@ def get_connection():
         os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(settings.DATABASE_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
-    # High-Performance Pragma Configurations for Enterprise Scale
+    # Set busy timeout BEFORE WAL & cache pragmas so initial pragma checks never fail immediately on brief locks
+    conn.execute("PRAGMA busy_timeout = 30000")     # 30-second retry queue to eliminate 'database locked' errors
     conn.execute("PRAGMA journal_mode = WAL")       # Write-Ahead Logging allows concurrent readers & writers
     conn.execute("PRAGMA synchronous = NORMAL")     # High write throughput with full crash safety
     conn.execute("PRAGMA cache_size = -64000")      # 64MB RAM in-memory cache for ultra-fast queries
     conn.execute("PRAGMA foreign_keys = ON")        # Maintain relational integrity
-    conn.execute("PRAGMA busy_timeout = 30000")     # 30-second retry queue to eliminate 'database locked' errors
     return conn
 
 def init_db():

@@ -24,7 +24,23 @@ _GROQ_TPD_EXHAUSTED_UNTIL: Dict[str, float] = {}
 _GROQ_REMAINING_REQ: Dict[str, int] = {}
 _OLLAMA_UNAVAILABLE_UNTIL: float = 0.0
 _GROQ_LOOP_LOCKS: Dict[int, Any] = {}
+_RETIRED_GROQ_MODELS = {
+    "llama-3.1-8b-instant",
+    "llama-3.3-70b-versatile",
+    "llama3-70b-8192",
+    "llama3-8b-8192",
+    "mixtral-8x7b-32768",
+    "gemma2-9b-it",
+}
 _SMALL_LOCAL_MODEL_RE = re.compile(r"(?:^|[:\-_])(?:0?\.\d+|[1-6](?:\.\d+)?)b(?:\b|$)|(?:tiny|nano|mini)\b", re.IGNORECASE)
+
+
+def _require_content(raw_content: Any, provider_label: str) -> str:
+    """Normalizes completion text, strips <think> tags, and raises on empty/null payloads so failover triggers cleanly."""
+    cleaned = re.sub(r"<think>.*?</think>", "", str(raw_content or ""), flags=re.S).strip()
+    if not cleaned:
+        raise Exception(f"{provider_label} returned empty content")
+    return cleaned
 
 
 def is_capable_local_model(model_name: str) -> bool:
@@ -106,7 +122,7 @@ class LLMClient:
         now_m = time.monotonic()
         is_low = (priority or "standard").strip().lower() in ("low", "bulk")
         models = ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b") if is_low else (
-            self.groq_model,
+            None if (self.groq_model in _RETIRED_GROQ_MODELS) else self.groq_model,
             "openai/gpt-oss-120b",
             "openai/gpt-oss-20b",
             "qwen/qwen3.8-27b",
@@ -128,11 +144,14 @@ class LLMClient:
     async def generate_json(self, prompt: str, system_prompt: str = "", priority: str = "") -> Dict[str, Any]:
         """Generates a structured JSON response from the chosen LLM provider."""
         eff_priority = priority or _LLM_PRIORITY_CTX.get()
-        text_resp = await self.generate_text(
-            prompt=f"{prompt}\n\nIMPORTANT: Return ONLY a valid JSON object. Do not include markdown code block syntax if possible, just raw JSON.",
-            system_prompt=system_prompt,
-            json_mode=True,
-            priority=eff_priority,
+        text_resp = (
+            await self.generate_text(
+                prompt=f"{prompt}\n\nIMPORTANT: Return ONLY a valid JSON object. Do not include markdown code block syntax if possible, just raw JSON.",
+                system_prompt=system_prompt,
+                json_mode=True,
+                priority=eff_priority,
+            )
+            or ""
         )
         try:
             clean_text = text_resp.strip()
@@ -239,7 +258,7 @@ class LLMClient:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
                 data = resp.json()
-                return data["choices"][0]["message"]["content"]
+                return _require_content((data.get("choices") or [{}])[0].get("message", {}).get("content"), "Zhipu GLM")
             raise Exception(f"GLM API Error {resp.status_code}: {resp.text}")
 
     async def _call_groq(self, prompt: str, system_prompt: str, json_mode: bool = False, priority: str = "standard") -> str:
@@ -251,10 +270,11 @@ class LLMClient:
             raise Exception("No GROQ_API_KEY configured")
 
         is_low = priority in ("low", "bulk")
+        pref_groq = None if (self.groq_model in _RETIRED_GROQ_MODELS) else self.groq_model
         ordered_candidates = (
-            ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b", self.groq_model)
+            ("openai/gpt-oss-20b", "qwen/qwen3.8-27b", "openai/gpt-oss-120b", pref_groq)
             if is_low
-            else (self.groq_model, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
+            else (pref_groq, "openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b")
         )
         candidate_models = []
         for m in ordered_candidates:
@@ -312,7 +332,12 @@ class LLMClient:
                         if rem_hdr is not None and str(rem_hdr).isdigit():
                             _GROQ_REMAINING_REQ[slot_k] = int(rem_hdr)
                         if resp.status_code == 200:
-                            return resp.json()["choices"][0]["message"]["content"]
+                            raw_msg = ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content")
+                            try:
+                                return _require_content(raw_msg, f"Groq ({model_name})")
+                            except Exception as empty_err:
+                                last_err = str(empty_err)
+                                continue
                         last_err = f"Groq API error {resp.status_code} ({model_name}): {resp.text[:220]}"
                         if resp.status_code == 429:
                             body_low = resp.text.lower()
@@ -371,13 +396,18 @@ class LLMClient:
                     payload["response_format"] = {"type": "json_object"}
                 resp = await client.post(url, headers=headers, json=payload)
                 if resp.status_code == 200:
-                    return resp.json()["choices"][0]["message"]["content"]
+                    raw_msg = ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content")
+                    try:
+                        return _require_content(raw_msg, f"OpenRouter ({model_id})")
+                    except Exception as empty_err:
+                        last_err = str(empty_err)
+                        continue
                 last_err = f"OpenRouter API error {resp.status_code} ({model_id}): {resp.text[:180]}"
         raise Exception(last_err or "OpenRouter API failed")
 
     async def _call_gemini(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
         last_err = None
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0)) as client:
             for model_id in (
                 "gemini-2.5-flash",
                 "gemini-3-flash-preview",
@@ -398,12 +428,11 @@ class LLMClient:
                 if resp.status_code == 200:
                     data = resp.json()
                     parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
-                    if not parts:
-                        raise Exception(f"Gemini empty response parts ({model_id})")
-                    return next(
-                        (p["text"] for p in reversed(parts) if not p.get("thought") and p.get("text")),
-                        parts[0].get("text", ""),
-                    )
+                    non_thought = [p.get("text") for p in reversed(parts) if not p.get("thought") and (p.get("text") or "").strip()]
+                    if non_thought:
+                        return _require_content(non_thought[0], f"Gemini ({model_id})")
+                    last_err = f"Gemini empty non-thought response ({model_id})"
+                    continue
                 last_err = f"Gemini API error {resp.status_code} ({model_id}): {resp.text[:180]}"
                 if resp.status_code not in (404, 429, 500, 503):
                     break
@@ -425,7 +454,7 @@ class LLMClient:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
-                return resp.json()["choices"][0]["message"]["content"]
+                return _require_content(((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content"), "Cerebras")
             raise Exception(f"Cerebras API error {resp.status_code}: {resp.text[:180]}")
 
     async def _call_nvidia(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
@@ -504,7 +533,7 @@ class LLMClient:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
-                return resp.json()["choices"][0]["message"]["content"]
+                return _require_content(((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content"), "SambaNova")
             raise Exception(f"SambaNova API error {resp.status_code}: {resp.text[:180]}")
 
     async def _call_mistral(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
@@ -523,7 +552,7 @@ class LLMClient:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
-                return resp.json()["choices"][0]["message"]["content"]
+                return _require_content(((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content"), "Mistral")
             raise Exception(f"Mistral API error {resp.status_code}: {resp.text[:180]}")
 
     async def _call_openai(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
@@ -542,7 +571,7 @@ class LLMClient:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
-                return resp.json()["choices"][0]["message"]["content"]
+                return _require_content(((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content"), "OpenAI")
             raise Exception(f"OpenAI API error {resp.status_code}: {resp.text}")
 
     async def _call_anthropic(self, prompt: str, system_prompt: str) -> str:
@@ -561,7 +590,7 @@ class LLMClient:
         async with httpx.AsyncClient(timeout=30.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code == 200:
-                return resp.json()["content"][0]["text"]
+                return _require_content((resp.json().get("content") or [{}])[0].get("text"), "Anthropic")
             raise Exception(f"Anthropic API error {resp.status_code}: {resp.text}")
 
     async def _call_ollama(self, prompt: str, system_prompt: str, model_override: Optional[str] = None, json_mode: bool = False) -> str:
@@ -579,7 +608,7 @@ class LLMClient:
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(url, json=payload)
             if resp.status_code == 200:
-                return resp.json()["message"]["content"]
+                return _require_content((resp.json().get("message") or {}).get("content"), "Ollama")
             raise Exception(f"Ollama error {resp.status_code}")
 
     async def _call_heuristic_mock(self, prompt: str, system_prompt: str) -> str:

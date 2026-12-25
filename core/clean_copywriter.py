@@ -343,7 +343,10 @@ def sanitize_subject(raw_subject: str, company_name: str) -> str:
     # If empty or 1 short word, build a crisp 2-3 word internal subject without alarmist spam triggers
     if len(clean) < 5 or len(clean.split()) < 2:
         co_words = [w for w in re.sub(r'[,.;:!&]+', ' ', company_name.lower()).split() if w not in ("llc", "inc", "corp", "co", "ltd")]
-        co_tag = " ".join(co_words[:2]) if co_words else "calls"
+        co_pick = co_words[:3] if (len(co_words) >= 3 and co_words[1] in ("in", "of", "and", "&") and len(" ".join(co_words[:3])) <= 18) else co_words[:2]
+        while len(co_pick) > 1 and co_pick[-1] in ("in", "of", "and", "&", "for"):
+            co_pick.pop()
+        co_tag = " ".join(co_pick) if co_pick else "calls"
         if len(co_tag) > 20 and co_words:
             co_tag = co_words[0]
         clean = f"{co_tag} after hours".strip()

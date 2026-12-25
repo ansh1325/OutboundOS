@@ -4405,6 +4405,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
                 self.status_code = status_code
                 self._payload = payload
                 self.text = str(payload)
+                self.headers = {}
 
             def json(self):
                 return self._payload
@@ -4454,6 +4455,66 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             m_cur.fetchone.return_value = (1, "Re: dallas dispatch", "ok", 5, "drafted")
             draft_t5 = asyncio.run(sequence_manager.generate_just_in_time_followup(lead_stub, 5, None, None, skip_llm=True))
         self.assertIsNotNone(draft_t5)
+
+        # 5. Counseling/therapy off-niche shields, mixed-case trade normalization, & subject stopword guard
+        from core.clean_copywriter import sanitize_subject
+        from core.lead_replenisher import _normalize_trade_company_name
+        self.assertFalse(_is_relevant_trade_site("Restoration Counseling Amarillo Texas therapy appointments", "restorationcounselor.com", "Restoration Counseling"))
+        self.assertFalse(_is_relevant_trade_site("Muscle Restoration Therapy sports massage clinic", "musclerestoration.com", "Muscle Restoration Therapy"))
+        self.assertEqual(_normalize_trade_company_name("DRYPLUS RESTORATION water, mold"), "Dryplus Restoration")
+        self.assertEqual(_normalize_trade_company_name("SHELTON CONTRACTING plumbing, Sewer"), "Shelton Contracting")
+        self.assertEqual(_normalize_trade_company_name("Simply Plumbing Andgas"), "Simply Plumbing & Gas")
+        self.assertEqual(sanitize_subject("", "All In One Cleaning Restoration"), "all in one after hours")
+
+        # 6. Gemini thought-only protection & Groq retired-model skip
+        class _MixedThoughtClient:
+            def __init__(self, *a, **kw):
+                self._calls = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, url, headers=None, json=None):
+                self._calls.append((url, json))
+                if "generativelanguage.googleapis.com" in url:
+                    if "gemini-2.5-flash" in url:
+                        return _FakeResp(200, {"candidates": [{"content": {"parts": [{"thought": True, "text": "internal trace"}]}}]})
+                    return _FakeResp(200, {"candidates": [{"content": {"parts": [{"text": '{"ok": "clean"}'}] }}]})
+                return _FakeResp(200, {"choices": [{"message": {"content": "groq clean"}}]})
+
+        c2 = LLMClient()
+        c2.gemini_key = "gkey-test"
+        with patch("httpx.AsyncClient", _MixedThoughtClient):
+            gem_out = asyncio.run(c2._call_gemini("Return JSON", "Sys", json_mode=True))
+        self.assertEqual(gem_out, '{"ok": "clean"}')
+
+        c3 = LLMClient()
+        c3.groq_key = "grq-test"
+        c3.groq_model = "llama-3.1-8b-instant"
+        groq_urls_models = []
+
+        class _GroqSkipClient:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, url, headers=None, json=None):
+                groq_urls_models.append((json or {}).get("model"))
+                return _FakeResp(200, {"choices": [{"message": {"content": "ok"}}]})
+
+        with patch("httpx.AsyncClient", _GroqSkipClient):
+            grq_out = asyncio.run(c3._call_groq("Hi", "Sys"))
+        self.assertEqual(grq_out, "ok")
+        self.assertTrue(groq_urls_models)
+        self.assertNotIn("llama-3.1-8b-instant", groq_urls_models)
 
 
 if __name__ == "__main__":

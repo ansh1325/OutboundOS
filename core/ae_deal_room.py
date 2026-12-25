@@ -138,7 +138,9 @@ class AEDealRoom:
             })
             pricing_rec = "7-day free trial on your phone, then $97/mo only if you keep it (month-to-month, zero contract)."
             budget_tier = "Growth ($1k+ LTV / $97/mo)"
-            demo_cue_url = f"http://127.0.0.1:8000/demo?{urlencode({'company': company, 'city': location})}"
+            from config import settings
+            pub_base = (getattr(settings, "PUBLIC_BASE_URL", "") or "http://127.0.0.1:8000").strip().rstrip("/")
+            demo_cue_url = f"{pub_base}/demo?{urlencode({'company': company, 'city': location})}"
 
         conn = get_connection()
         cursor = conn.cursor()

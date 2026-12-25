@@ -95,6 +95,11 @@ async def hunt_buying_signal_leads(
             if not host or any(ex in host for ex in EXCLUDED_HOSTS) or host.endswith((".gov.in", ".nic.in", ".co.in", ".in")):
                 continue
             if is_restoration and any(
+                c_off in f"{title} {host} {snippet}".lower()
+                for c_off in ("counseling", "counselor", "psychotherap", "therapist", "massage therapy", "physical therapy", "muscle restoration", "mental health")
+            ):
+                continue
+            if is_restoration and any(
                 off in f"{title} {host} {snippet}".lower()
                 for off in ("carpet clean", "surplus clean", "furniture restoration", "water softener", "water filtration", "reverse osmosis", "backflow test", "janitorial", "maid service", "water outage", "outage report", "claims management", "restoration billing", "xactimate billing")
             ) and "water damage" not in f"{title} {snippet}".lower():

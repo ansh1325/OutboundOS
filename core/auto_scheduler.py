@@ -837,7 +837,7 @@ class AutoScheduler:
                         from config import settings
                         c_m = get_connection()
                         try:
-                            c_m.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                            c_m.execute("PRAGMA wal_checkpoint(PASSIVE)")
                             c_m.execute("DELETE FROM system_state WHERE key LIKE 'chat_session:%' AND updated_at <= datetime('now', '-14 days')")
                             c_m.commit()
                         finally:

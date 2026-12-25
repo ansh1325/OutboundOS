@@ -1010,8 +1010,12 @@ def _is_relevant_trade_site(site_text: str, domain: str = "", title: str = "") -
         "backflow testing", "backflow prevention", "pool cleaning", "pool service", "portable toilet", "grease trap",
         "waste water treatment", "wastewater treatment", "sanitary sewer treatment", "public works",
         "emergency tarps", "crime scene cleanup", "hoarding cleanup", "environmental",
+        "counseling", "counselor", "psychotherap", "therapist", "massage therapy", "physical therapy",
+        "muscle restoration", "mental health", "addiction recovery", "ministry",
     )
     td_low = f"{title} {domain}".lower()
+    if any(t in td_low for t in ("counseling", "counselor", "psychotherap", "therapist", "massage", "muscle restoration", "physical therapy", "mental health")):
+        return False
     if any(bad_td in td_low for bad_td in ("carpet", "rug", "furniture", "surplus", "softener", "filtration", "backflow", "cleanwater", "dpure", "janitorial", "tarps", "floormedics", "bioone", "davenport", "wastewater")) and "water damage" not in blob:
         return False
     if any(nt in blob for nt in non_trade):
@@ -1173,26 +1177,38 @@ def _normalize_trade_company_name(name: str) -> str:
     clean = re.sub(r"\s*\((?:Main|24/7)\)\s*$", "", clean, flags=re.IGNORECASE).strip()
     clean = re.sub(r",?\s*\b(?:LLC|L\.L\.C\.|Inc\.?|Corp\.?|Co\.?|Ltd\.?)\s*\.?$", "", clean, flags=re.IGNORECASE).strip(" ,.-/")
     clean = re.sub(r"\s+\b(?:Com|Net|Org)\b\s*$", "", clean, flags=re.IGNORECASE).strip(" ,.-/")
+    clean = re.sub(r"\bAndgeneralcontracting\b", "& General Contracting", clean, flags=re.IGNORECASE)
+    clean = re.sub(r"\bAndgas\b", "& Gas", clean, flags=re.IGNORECASE)
+    clean = re.sub(r"\bAndheating\b", "& Heating", clean, flags=re.IGNORECASE)
+    clean = re.sub(r"\bAndcooling\b", "& Cooling", clean, flags=re.IGNORECASE)
+    clean = re.sub(r"\bAndmechanical\b", "& Mechanical", clean, flags=re.IGNORECASE)
+    clean = re.sub(r"\bAnddrain\b", "& Drain", clean, flags=re.IGNORECASE)
+    # Strip trailing lowercase comma-separated service lists appended after a brand name (e.g. 'DRYPLUS RESTORATION water, mold')
+    clean = re.sub(r"\s+(?:water|mold|fire|sewer|plumbing|drain|heating|cooling)(?:\s*,\s*[a-zA-Z]+)+$", "", clean, flags=re.IGNORECASE).strip(" ,.-/")
     if not clean:
         return ""
     if " " not in clean and len(clean) >= 11:
         seg = _segment_concatenated_slug(clean)
         if seg:
             clean = seg
-    # Fix ALL CAPS strings like 'B AND P GILLETTE' -> 'B & P Gillette' while keeping short acronyms ('AAA', 'USA', 'TMG', 'NKE')
-    letters = [c for c in clean if c.isalpha()]
-    if len(letters) >= 6 and all(c.isupper() for c in letters):
-        acronyms = {"AAA", "USA", "HVAC", "PHC", "TMG", "NKE", "ACT", "NW", "SI", "SW", "TX", "FL", "GA", "NC", "VA", "CT", "PA"}
-        words = []
-        for idx_w, w in enumerate(clean.split()):
-            wu = w.upper().strip(".,")
-            if wu == "AND" and idx_w > 0:
-                words.append("&")
-            elif wu in acronyms or (len(wu) <= 3 and "." in w):
+    # Fix ALL CAPS strings or ALL CAPS multi-letter words (keeping genuine short acronyms)
+    acronyms = {"AAA", "USA", "HVAC", "PHC", "TMG", "NKE", "ACT", "NW", "SI", "SW", "TX", "FL", "GA", "NC", "VA", "CT", "PA", "MS", "ME", "WA", "MD", "CAT", "WMC", "CNR"}
+    words = []
+    for idx_w, w in enumerate(clean.split()):
+        letters_w = [c for c in w if c.isalpha()]
+        wu = w.upper().strip(".,")
+        if len(letters_w) >= 4 and all(c.isupper() for c in letters_w):
+            if wu in acronyms:
                 words.append(w.upper())
+            elif wu == "AND" and idx_w > 0:
+                words.append("&")
             else:
                 words.append(w.capitalize())
-        clean = " ".join(words)
+        elif len(letters_w) >= 2 and all(c.isupper() for c in letters_w) and wu == "AND" and idx_w > 0:
+            words.append("&")
+        else:
+            words.append(w)
+    clean = " ".join(words)
     clean = re.sub(r"\s{2,}", " ", clean).strip(" ,.-/")
     return clean
 
