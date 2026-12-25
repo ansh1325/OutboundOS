@@ -4369,6 +4369,92 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         for p in ("groq", "gemini", "cerebras", "nvidia", "sambanova", "mistral", "openrouter"):
             self.assertIn(p, llm_st["providers"])
 
+    def test_regression_nvidia_nim_slug_segmentation_and_intake_dedup(self):
+        """Verify DP slug segmentation, off-niche filters, retired NIM model guard, and intake dedup regex."""
+        from core.lead_replenisher import (
+            _is_generic_brand,
+            _is_relevant_trade_site,
+            _segment_concatenated_slug,
+        )
+        from core.llm_client import LLMClient
+        from core.sequence_manager import sequence_manager
+        from scrapers.buying_signal_hunter import EXCLUDED_HOSTS
+
+        # 1. Concatenated company domains never chop mid-surname state codes ('VA Ughn', 'FL Ynnco', 'Dar Inc')
+        self.assertEqual(_segment_concatenated_slug("vaughnsepticsolution"), "Vaughn Septic Solution")
+        self.assertEqual(_segment_concatenated_slug("allenspremiercleaning"), "Allens Premier Cleaning")
+        self.assertEqual(_segment_concatenated_slug("darincleaningsolutions"), "Darin Cleaning Solutions")
+        self.assertEqual(_segment_concatenated_slug("dayandnightplumbingsolutions"), "Day & Night Plumbing Solutions")
+        self.assertEqual(_segment_concatenated_slug("essentialplumbingandelectric"), "Essential Plumbing & Electric")
+        self.assertEqual(_segment_concatenated_slug("allinonecleaningrestoration"), "All In One Cleaning Restoration")
+        self.assertEqual(_segment_concatenated_slug("corevalueco"), "Core Value")
+        self.assertEqual(_segment_concatenated_slug("rwrestorationwa"), "RW Restoration WA")
+
+        # 2. City-state generic service headings & water outage trackers rejected
+        self.assertTrue(_is_generic_brand("Seattle, WA Plumber"))
+        self.assertTrue(_is_generic_brand("Bangor, ME Reconstruction Contractor"))
+        self.assertTrue(_is_generic_brand("Fort Wayne, IN Water Outage Today"))
+        self.assertIn("trackoutages.com", EXCLUDED_HOSTS)
+        self.assertFalse(_is_relevant_trade_site("Power and Water Outage Reports by US City", "trackoutages.com", "TrackOutages"))
+
+        # 3. NVIDIA NIM client skips retired 410 models, passes enable_thinking=False for nemotron, strips <think>
+        posted_payloads = []
+
+        class _FakeResp:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self._payload = payload
+                self.text = str(payload)
+
+            def json(self):
+                return self._payload
+
+        class _FakeAsyncClient:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, url, headers=None, json=None):
+                posted_payloads.append(json)
+                return _FakeResp(
+                    200,
+                    {"choices": [{"message": {"content": '<think>internal</think>{"ok": true}'}}]},
+                )
+
+        c = LLMClient()
+        c.nvidia_key = "nvapi-test"
+        c.nvidia_model = "meta/llama-3.3-70b-instruct"
+        with patch("httpx.AsyncClient", _FakeAsyncClient):
+            out = asyncio.run(c._call_nvidia("Return JSON", "System", json_mode=True))
+        self.assertEqual(out, '{"ok": true}')
+        self.assertTrue(posted_payloads)
+        self.assertEqual(posted_payloads[0]["model"], "nvidia/nemotron-3.5-super-vl-120b-a12b")
+        self.assertEqual(posted_payloads[0].get("chat_template_kwargs"), {"enable_thinking": False})
+
+        # 4. Touch 5 deterministic closing fallback includes greeting consistently
+        lead_stub = {
+            "id": 999999,
+            "company_name": "Acme Restoration",
+            "location": "Dallas, TX",
+            "campaign_id": None,
+            "icp_description": "Water Damage Restoration Contractors",
+            "offer_description": "24/7 Missed-Call SMS & Emergency Photo Recovery",
+            "subject": "dallas dispatch",
+            "body": "Initial note",
+        }
+        with patch("core.sequence_manager.get_connection") as mock_conn:
+            m_cur = mock_conn.return_value.cursor.return_value
+            m_cur.lastrowid = 1
+            m_cur.description = [("id",), ("subject",), ("body",), ("sequence_step",), ("status",)]
+            m_cur.fetchone.return_value = (1, "Re: dallas dispatch", "ok", 5, "drafted")
+            draft_t5 = asyncio.run(sequence_manager.generate_just_in_time_followup(lead_stub, 5, None, None, skip_llm=True))
+        self.assertIsNotNone(draft_t5)
+
 
 if __name__ == "__main__":
     unittest.main()

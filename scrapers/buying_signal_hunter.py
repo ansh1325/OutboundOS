@@ -17,6 +17,7 @@ EXCLUDED_HOSTS = {
     "honeywell.com", "bosch.com", "kohler.com", "homedepot.com", "lowes.com",
     "walmart.com", "amazon.com", "costco.com", "target.com", "wayfair.com",
     "zipappointments.com", "calendly.com", "zendesk.com", "freshdesk.com",
+    "trackoutages.com",
     "hubspot.com", "salesforce.com", "servicetitan.com", "housecallpro.com", "jobber.com",
     "sec.gov", "wikipedia.org", "bloomberg.com", "reuters.com", "forbes.com",
     "crunchbase.com", "g2.com", "capterra.com",
@@ -95,7 +96,7 @@ async def hunt_buying_signal_leads(
                 continue
             if is_restoration and any(
                 off in f"{title} {host} {snippet}".lower()
-                for off in ("carpet clean", "surplus clean", "furniture restoration", "water softener", "water filtration", "reverse osmosis", "backflow test", "janitorial", "maid service")
+                for off in ("carpet clean", "surplus clean", "furniture restoration", "water softener", "water filtration", "reverse osmosis", "backflow test", "janitorial", "maid service", "water outage", "outage report", "claims management", "restoration billing", "xactimate billing")
             ) and "water damage" not in f"{title} {snippet}".lower():
                 continue
             if host in seen_hosts:

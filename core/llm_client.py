@@ -59,7 +59,7 @@ class LLMClient:
         self.cerebras_key = (getattr(settings, "CEREBRAS_API_KEY", "") or os.getenv("CEREBRAS_API_KEY") or "").strip()
         self.cerebras_model = (getattr(settings, "CEREBRAS_MODEL", "") or os.getenv("CEREBRAS_MODEL") or "gpt-oss-120b").strip()
         self.nvidia_key = (getattr(settings, "NVIDIA_API_KEY", "") or os.getenv("NVIDIA_API_KEY") or "").strip()
-        self.nvidia_model = (getattr(settings, "NVIDIA_MODEL", "") or os.getenv("NVIDIA_MODEL") or "meta/llama-3.3-70b-instruct").strip()
+        self.nvidia_model = (getattr(settings, "NVIDIA_MODEL", "") or os.getenv("NVIDIA_MODEL") or "nvidia/nemotron-3.5-super-vl-120b-a12b").strip()
         self.sambanova_key = (getattr(settings, "SAMBANOVA_API_KEY", "") or os.getenv("SAMBANOVA_API_KEY") or "").strip()
         self.sambanova_model = (getattr(settings, "SAMBANOVA_MODEL", "") or os.getenv("SAMBANOVA_MODEL") or "Meta-Llama-3.3-70B-Instruct").strip()
         self.mistral_key = (getattr(settings, "MISTRAL_API_KEY", "") or os.getenv("MISTRAL_API_KEY") or "").strip()
@@ -176,7 +176,7 @@ class LLMClient:
             "openai": ("openai", self.openai_key, self._call_openai),
             "anthropic": ("anthropic", self.anthropic_key, self._call_anthropic),
         }
-        default_chain = ("glm", "groq", "cerebras", "gemini", "sambanova", "nvidia", "mistral", "openrouter", "openai", "anthropic")
+        default_chain = ("glm", "groq", "cerebras", "gemini", "nvidia", "sambanova", "mistral", "openrouter", "openai", "anthropic")
         if prov in preferred_map:
             providers_ordered.append(preferred_map[prov])
         for name in default_chain:
@@ -193,7 +193,8 @@ class LLMClient:
                     return await caller(prompt, system_prompt, json_mode=json_mode)
                 return await caller(prompt, system_prompt)
             except Exception as e:
-                print(f"[LLM] {name} call failed: {e}, falling back...")
+                err_desc = str(e).strip() or type(e).__name__
+                print(f"[LLM] {name} call failed: {err_desc}, falling back...")
 
         # Local Ollama: ONLY allow >=7B capable models (never let 1B/3B models write emails or JSON)
         global _OLLAMA_UNAVAILABLE_UNTIL
@@ -429,22 +430,63 @@ class LLMClient:
 
     async def _call_nvidia(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
         url = "https://integrate.api.nvidia.com/v1/chat/completions"
-        headers = {"Authorization": f"Bearer {self.nvidia_key}", "Content-Type": "application/json"}
-        payload = {
-            "model": self.nvidia_model,
-            "messages": [
-                {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
-                {"role": "user", "content": prompt},
-            ],
-            "temperature": 0.4,
+        headers = {
+            "Authorization": f"Bearer {self.nvidia_key}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
         }
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code == 200:
-                return resp.json()["choices"][0]["message"]["content"]
-            raise Exception(f"NVIDIA NIM API error {resp.status_code}: {resp.text[:180]}")
+        retired = {
+            "meta/llama-3.3-70b-instruct",
+            "meta/llama-3.1-8b-instruct",
+            "qwen/qwen3.5-122b-a10b",
+        }
+        verified_models = [
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "qwen/qwen4-35b-a3b",
+            "poolside/laguna-xs-2.1",
+        ]
+        cand_models: List[str] = []
+        if self.nvidia_model and self.nvidia_model not in retired:
+            cand_models.append(self.nvidia_model)
+        for m in verified_models:
+            if m not in cand_models:
+                cand_models.append(m)
+
+        last_err = "no live NVIDIA NIM model responded"
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for model in cand_models:
+                payload: Dict[str, Any] = {
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt or "You are an expert autonomous B2B GTM Agent."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "temperature": 0.4,
+                    "max_tokens": 1200,
+                }
+                if model.startswith(("nvidia/", "qwen/")):
+                    payload["chat_template_kwargs"] = {"enable_thinking": False}
+                if json_mode:
+                    payload["response_format"] = {"type": "json_object"}
+                try:
+                    resp = await client.post(url, headers=headers, json=payload)
+                    if resp.status_code in (400, 422) and ("chat_template_kwargs" in payload or "response_format" in payload):
+                        fallback_payload = {k: v for k, v in payload.items() if k != "chat_template_kwargs"}
+                        if "response_format" in (resp.text or "").lower():
+                            fallback_payload.pop("response_format", None)
+                        resp = await client.post(url, headers=headers, json=fallback_payload)
+                    if resp.status_code == 200:
+                        msg = ((resp.json().get("choices") or [{}])[0].get("message") or {})
+                        content = re.sub(r"<think>.*?</think>", "", str(msg.get("content") or ""), flags=re.S).strip()
+                        if content:
+                            return content
+                        last_err = f"{model} returned empty content"
+                        continue
+                    last_err = f"{resp.status_code} ({model}): {resp.text[:140]}"
+                except Exception as exc:
+                    last_err = f"{model}: {exc}"
+        raise Exception(f"NVIDIA NIM API error: {last_err}")
 
     async def _call_sambanova(self, prompt: str, system_prompt: str, json_mode: bool = False) -> str:
         url = "https://api.sambanova.ai/v1/chat/completions"

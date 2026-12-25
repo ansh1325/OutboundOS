@@ -952,13 +952,19 @@ def _is_generic_brand(name: str) -> bool:
         return True
     if low in ("about us", "home", "contact", "contact us", "services", "iicrc", "same", "storm damage", "orlando office", "my blog", "blog", "news", "article", "articles", "guide", "guides", "wiki", "just another wordpress site", "home page", "welcome", "support hub", "help center", "help desk", "customer support", "customer portal", "service center", "press release", "newsroom", "zipappointments", "firstpost"):
         return True
+    if re.match(r"^[a-z .'-]+,\s*[a-z]{2}(?:\s+.*)?$", low) and any(
+        svc in low for svc in ("plumber", "plumbing", "contractor", "restoration", "mitigation", "water damage", "water outage", "mold removal", "reconstruction")
+    ):
+        return True
     if re.match(r"^[a-z .'-]+,\s*[a-z]{2}$", low):
         return True
     if " " not in low and len(low) >= 14 and any(k in low for k in ("water", "flood", "mold", "restoration", "damage", "cleanup", "frenchdrain")):
         return True
-    if re.search(r"\b(?:restoration|plumbing|water damage|water mitigation|waterproofing|mold remediation|mold removal|mold inspection|sewage backup|drainage and waterproofing|concrete contractor)\b", low) and (
-        " in " in low or " & " in low or " and " in low or re.search(r"\s+[a-z]{2}$", low) or "fort myers" in low or "south bend" in low or "grand prairie" in low
+    if re.search(r"\b(?:restoration|plumbing|plumber|water damage|water mitigation|waterproofing|mold remediation|mold removal|mold inspection|sewage backup|drainage and waterproofing|concrete contractor|reconstruction contractor)\b", low) and (
+        " in " in low or " & " in low or " and " in low or " of " in low or re.search(r"\s+[a-z]{2}$", low) or "fort myers" in low or "south bend" in low or "grand prairie" in low
     ):
+        return True
+    if "water outage" in low or "outage today" in low or "outage report" in low or "services that" in low or "that save" in low:
         return True
     if low in ("request an", "get a", "learn more", "schedule now", "on site in under 1 hr"):
         return True
@@ -985,6 +991,8 @@ def _is_relevant_trade_site(site_text: str, domain: str = "", title: str = "") -
         "support hub", "help center", "click the widget", "live customer support", "warranty registration",
         "zipappointments", "appointment setting", "b2b appointment", "saas platform", "software platform",
         "appointment software", "booking software", "scheduling software", "consumer electronics",
+        "water outage", "outage report", "outage reports", "trackoutages",
+        "claims management & billing", "restoration claims management", "xactimate billing",
         "press release", "newsroom",
     )
     if any(ag in blob for ag in aggregator_signals):
@@ -1013,27 +1021,34 @@ def _is_relevant_trade_site(site_text: str, domain: str = "", title: str = "") -
     return any(kw in blob for kw in WATER_TRADE_KEYWORDS)
 
 
-_SLUG_SPLIT_WORDS = sorted(
-    (
-        "restoration", "remediation", "mitigation", "waterproofing", "remarkable", "charlestons",
-        "plumbing", "heating", "cooling", "conditioning", "cleaners", "cleaning", "cleanup",
-        "emergency", "basement", "crawlspace", "drainage", "absolute", "prestige", "Assure".lower(),
-        "express", "specialties", "specialty", "busters", "plumber", "plumbers", "restore",
-        "restores", "septics", "septic", "sewer", "drains", "drain", "rooter", "boilers", "boiler",
-        "service", "services", "damage", "water", "flood", "mold", "fire", "rapid", "first",
-        "direct", "elite", "premier", "priority", "quality", "company", "group", "team", "pros",
-        "relief", "brents", "walter", "calderon", "highrock", "serve", "north", "south", "east",
-        "west", "usa", "hvac", "phc", "llc", "inc", "and", "the", "for", "of", "call", "pro",
-        "a1", "247", "365", "va", "fl", "tx", "ct", "nc", "sc", "pa", "nj", "ga", "oh", "ny",
-        "az", "co", "md", "ca", "ok", "ar", "la", "wy",
-    ),
-    key=len,
-    reverse=True,
-)
+_SLUG_KNOWN_WORDS = {
+    "restoration", "remediation", "mitigation", "waterproofing", "remarkable", "charlestons",
+    "construction", "contracting", "contractors", "engineering", "environment", "environmental",
+    "plumbing", "heating", "cooling", "conditioning", "mechanical", "electric", "electrical",
+    "cleaners", "cleaning", "cleanup", "emergency", "basement", "crawlspace", "drainage",
+    "absolute", "prestige", "assure", "express", "specialties", "specialty", "builders",
+    "building", "build", "busters", "plumber", "plumbers", "restore", "restores", "recovery",
+    "solutions", "solution", "property", "services", "service", "septic", "septics", "sewer",
+    "drains", "drain", "rooter", "boilers", "boiler", "damage", "water", "flood", "mold",
+    "fire", "smoke", "storm", "rapid", "first", "direct", "elite", "premier", "priority",
+    "quality", "precision", "national", "american", "complete", "total", "classic", "modern",
+    "company", "group", "team", "pros", "crew", "care", "relief", "brents", "walter",
+    "calderon", "highrock", "chicago", "seattle", "boston", "denver", "dallas", "atlanta",
+    "phoenix", "austin", "miami", "tampa", "serve", "north", "south", "east", "west",
+    "core", "value", "prime", "tech", "essential", "night", "day", "all", "one", "in",
+    "usa", "hvac", "phc", "llc", "inc", "and", "the", "for", "of", "call", "pro", "a1",
+    "247", "365", "dry", "air", "eco", "home", "homes", "house", "roof", "leak", "pipe",
+    "flow", "well", "pump",
+}
+_SLUG_STATE_TOKENS = {
+    "va", "fl", "tx", "ct", "nc", "sc", "pa", "nj", "ga", "oh", "ny",
+    "az", "co", "md", "ca", "ok", "ar", "la", "wy", "ms", "wa", "me", "nw",
+}
+_SLUG_SHORT_BOUNDARY_ONLY = _SLUG_STATE_TOKENS | {"inc", "llc", "co", "and", "for", "of", "the", "in", "pro", "a1", "all", "one", "day", "way", "air", "dry", "eco", "top", "new", "usa"}
 
 
 def _segment_concatenated_slug(text: str) -> str:
-    """Segments unspaced lowercase trade names/domains cleanly into human Title Case + acronyms."""
+    """Segments unspaced lowercase trade names/domains cleanly via boundary-safe DP word segmentation."""
     raw = (text or "").strip()
     if not raw or " " in raw or len(raw) < 9:
         return raw
@@ -1047,53 +1062,102 @@ def _segment_concatenated_slug(text: str) -> str:
     s = re.sub(r"[^a-z0-9]", "", raw.lower())
     if not s:
         return raw
-    tokens: List[str] = []
-    pos = 0
-    unknown_buf = ""
-    n = len(s)
-    while pos < n:
-        matched = ""
-        for w in _SLUG_SPLIT_WORDS:
-            if s.startswith(w, pos):
-                # Avoid splitting a 2-letter state inside a longer name unless at start/end
-                if len(w) <= 2 and pos != 0 and pos + len(w) != n:
-                    continue
-                # Never split 'and' out of an unknown word or at start/end (e.g. 'wdrgarland' -> 'Wdrgarl &')
-                if w == "and" and (
-                    bool(unknown_buf)
-                    or pos == 0
-                    or pos + 3 >= n
-                    or not any(s.startswith(nxt, pos + 3) for nxt in _SLUG_SPLIT_WORDS if len(nxt) >= 3)
-                ):
-                    continue
-                matched = w
-                break
-        if matched:
-            if unknown_buf:
-                tokens.append(unknown_buf)
-                unknown_buf = ""
-            tokens.append(matched)
-            pos += len(matched)
-        else:
-            unknown_buf += s[pos]
-            pos += 1
-    if unknown_buf:
-        tokens.append(unknown_buf)
 
-    # Trim trailing corporate tokens ('llc', 'inc')
-    while len(tokens) > 1 and tokens[-1] in ("llc", "inc"):
+    n = len(s)
+    # DP over (i, prev_was_known): find minimum penalty segmentation without splitting short tokens out of unknown words
+    all_vocab = _SLUG_KNOWN_WORDS | _SLUG_STATE_TOKENS
+    neg_inf = -10**9
+    memo: Dict[tuple, tuple] = {}
+
+    def _solve(pos: int, prev_known: bool):
+        if pos == n:
+            return (0, [])
+        key = (pos, prev_known)
+        if key in memo:
+            return memo[key]
+        best = (neg_inf, [])
+
+        # Option 1: match a dictionary token starting at pos
+        for end in range(pos + 2, n + 1):
+            w = s[pos:end]
+            if w not in all_vocab:
+                continue
+            if w in _SLUG_SHORT_BOUNDARY_ONLY or len(w) <= 3:
+                # Short (<=3 char) tokens must NEVER carve off part of an unknown word/surname ('all'+'ens')
+                if pos > 0 and not prev_known and w not in ("llc", "inc"):
+                    continue
+                if end < n:
+                    min_after = 4 if (w in _SLUG_STATE_TOKENS and pos == 0) else 2
+                    has_next_known = any(
+                        s[end:e2] in all_vocab
+                        and len(s[end:e2]) >= min_after
+                        and (len(s[end:e2]) >= 4 or s[end:e2] in ("in", "co", "llc", "inc", "and", "one"))
+                        for e2 in range(end + min_after, n + 1)
+                    )
+                    if not has_next_known:
+                        continue
+                if w == "and":
+                    has_next_known = any(s[end:e2] in _SLUG_KNOWN_WORDS and len(s[end:e2]) >= 3 for e2 in range(end + 3, n + 1))
+                    if pos == 0 or (not prev_known) or (not has_next_known):
+                        continue
+                if w == "in":
+                    has_next_known = any(s[end:e2] in _SLUG_KNOWN_WORDS and len(s[end:e2]) >= 3 for e2 in range(end + 3, n + 1))
+                    if pos == 0 or (not prev_known) or (not has_next_known):
+                        continue
+            sub_score, sub_toks = _solve(end, True)
+            if sub_score <= neg_inf // 2:
+                continue
+            w_score = (len(w) * len(w)) if w not in _SLUG_STATE_TOKENS else 5
+            if w in ("inc", "llc", "co") and end < n and not any(s[end:e2] in _SLUG_KNOWN_WORDS for e2 in range(end + 3, n + 1)):
+                w_score -= 10
+            cand = (w_score + sub_score, [w] + sub_toks)
+            if cand[0] > best[0]:
+                best = cand
+
+        # Option 2: emit an unknown chunk [pos:end] ONLY when followed by a known boundary (or end of string)
+        for end in range(pos + 2, n + 1):
+            chunk = s[pos:end]
+            if chunk in all_vocab:
+                continue
+            if len(chunk) == 2 and pos != 0:
+                continue
+            min_next_len = 7 if len(chunk) == 2 else 4
+            if end < n:
+                has_next = any(
+                    (s[end:e2] in _SLUG_KNOWN_WORDS and len(s[end:e2]) >= min_next_len)
+                    for e2 in range(end + min_next_len, n + 1)
+                )
+                if not has_next:
+                    continue
+            sub_score, sub_toks = _solve(end, False)
+            if sub_score <= neg_inf // 2:
+                continue
+            unk_pen = -(len(chunk) + (14 if len(chunk) == 2 else 6))
+            cand = (unk_pen + sub_score, [chunk] + sub_toks)
+            if cand[0] > best[0]:
+                best = cand
+
+        memo[key] = best
+        return best
+
+    _best_score, tokens = _solve(0, True)
+    if not tokens:
+        return raw.title()
+
+    # Trim trailing corporate tokens ('llc', 'inc', and redundant trailing 'co' when 2+ words already exist)
+    while len(tokens) > 1 and (tokens[-1] in ("llc", "inc") or (tokens[-1] == "co" and len(tokens) >= 3)):
         tokens.pop()
     if len(tokens) <= 1:
         return raw.title()
 
-    acronyms = {"usa", "hvac", "phc", "va", "fl", "tx", "ct", "nc", "sc", "pa", "nj", "ga", "oh", "ny", "az", "co", "md", "ca", "ok", "ar", "la", "wy", "a1"}
+    acronyms = {"usa", "hvac", "phc", "a1"} | {st for st in _SLUG_STATE_TOKENS if len(st) == 2 and st != "co"}
     out_t = []
-    for t in tokens:
-        if t == "and" and out_t:
+    for idx_t, t in enumerate(tokens):
+        if t == "and" and out_t and idx_t < len(tokens) - 1:
             out_t.append("&")
         elif t == "247":
             out_t.append("24/7")
-        elif t in acronyms:
+        elif t in acronyms or (len(t) == 2 and idx_t == 0 and t not in ("co", "all", "day", "dry", "air", "eco")):
             out_t.append(t.upper())
         else:
             out_t.append(t.capitalize())
@@ -1108,6 +1172,7 @@ def _normalize_trade_company_name(name: str) -> str:
     clean = re.sub(r"\s*/\s*(?:ESP|Main|ENG|EN)\b", "", clean, flags=re.IGNORECASE).strip()
     clean = re.sub(r"\s*\((?:Main|24/7)\)\s*$", "", clean, flags=re.IGNORECASE).strip()
     clean = re.sub(r",?\s*\b(?:LLC|L\.L\.C\.|Inc\.?|Corp\.?|Co\.?|Ltd\.?)\s*\.?$", "", clean, flags=re.IGNORECASE).strip(" ,.-/")
+    clean = re.sub(r"\s+\b(?:Com|Net|Org)\b\s*$", "", clean, flags=re.IGNORECASE).strip(" ,.-/")
     if not clean:
         return ""
     if " " not in clean and len(clean) >= 11:

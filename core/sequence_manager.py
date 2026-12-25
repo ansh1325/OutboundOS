@@ -1200,7 +1200,7 @@ HUMAN VOICE & UTILITY RULES:
                 elif step in (3, 4):
                     body = sanitize_body(f"{greeting}\n\nShould {offer_bit} stay on the radar for {safe_company}, or are you covered cleanly right now?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
                 else:
-                    body = sanitize_body(f"Won't keep crowding your inbox at {safe_company} - if this comes back up later, feel free to reply anytime.\n\nThanks,\n{sender_name}", max_words=80, sender_name=sender_name)
+                    body = sanitize_body(f"{greeting}\n\nWon't keep crowding your inbox at {safe_company} - if this comes back up later, feel free to reply anytime.\n\nThanks,\n{sender_name}", max_words=80, sender_name=sender_name)
             elif step == 2:
                 v2_pool = [
                     f"{greeting}\n\n{{Instead of guessing what a caller needs from a missed voicemail|When a storm or night leak comes in while techs are busy}}, a {{30-second|quick}} automatic text grabs their street address and damage photo upfront before they hang up.\n\n{{Worth sending over a 1-minute clip showing how it lands on your cell|Want to see the 1-minute example}}?\n\n- {sender_name}",
@@ -1222,7 +1222,7 @@ HUMAN VOICE & UTILITY RULES:
                 body = sanitize_body(v4_pool[int(lead.get("id") or 0) % len(v4_pool)], max_words=80, sender_name=sender_name)
             else:
                 body = sanitize_body(
-                    f"{{Won't keep crowding your inbox|Leaving this here}} for {safe_company} - {{if catching after-hours calls ever moves up your list|if overflow call coverage becomes helpful later}}, {{just reply anytime|feel free to reach back out}}.\n\nThanks,\n{sender_name}",
+                    f"{greeting}\n\n{{Won't keep crowding your inbox|Leaving this here}} for {safe_company} - {{if catching after-hours calls ever moves up your list|if overflow call coverage becomes helpful later}}, {{just reply anytime|feel free to reach back out}}.\n\nThanks,\n{sender_name}",
                     max_words=80,
                     sender_name=sender_name,
                 )

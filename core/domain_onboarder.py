@@ -219,7 +219,7 @@ def get_llm_config_status() -> Dict[str, Any]:
             "groq": {"configured": bool(settings.GROQ_API_KEY), "masked": _mask_key(settings.GROQ_API_KEY), "model": settings.GROQ_MODEL},
             "gemini": {"configured": bool(settings.GEMINI_API_KEY), "masked": _mask_key(settings.GEMINI_API_KEY), "model": "gemini-2.5-flash"},
             "cerebras": {"configured": bool(getattr(settings, "CEREBRAS_API_KEY", "")), "masked": _mask_key(getattr(settings, "CEREBRAS_API_KEY", "")), "model": getattr(settings, "CEREBRAS_MODEL", "gpt-oss-120b")},
-            "nvidia": {"configured": bool(getattr(settings, "NVIDIA_API_KEY", "")), "masked": _mask_key(getattr(settings, "NVIDIA_API_KEY", "")), "model": getattr(settings, "NVIDIA_MODEL", "meta/llama-3.3-70b-instruct")},
+            "nvidia": {"configured": bool(getattr(settings, "NVIDIA_API_KEY", "")), "masked": _mask_key(getattr(settings, "NVIDIA_API_KEY", "")), "model": getattr(settings, "NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b")},
             "sambanova": {"configured": bool(getattr(settings, "SAMBANOVA_API_KEY", "")), "masked": _mask_key(getattr(settings, "SAMBANOVA_API_KEY", "")), "model": getattr(settings, "SAMBANOVA_MODEL", "Meta-Llama-3.3-70B-Instruct")},
             "mistral": {"configured": bool(getattr(settings, "MISTRAL_API_KEY", "")), "masked": _mask_key(getattr(settings, "MISTRAL_API_KEY", "")), "model": getattr(settings, "MISTRAL_MODEL", "mistral-small-latest")},
             "openrouter": {"configured": bool(settings.OPENROUTER_API_KEY), "masked": _mask_key(settings.OPENROUTER_API_KEY), "model": settings.OPENROUTER_MODEL},
