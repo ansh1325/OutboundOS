@@ -5,7 +5,9 @@ import os
 import re
 import smtplib
 import uuid
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
+from zoneinfo import ZoneInfo
 import httpx
 
 _LOCAL_CAPTURE_SINK: contextvars.ContextVar[Optional[List[Dict[str, Any]]]] = contextvars.ContextVar(
@@ -173,6 +175,7 @@ class TelegramDotAgent:
         if not self.token:
             return False
         commands = [
+            {"command": "startwork", "description": "Start daily work & finish 30+/day across every account"},
             {"command": "menu", "description": "Open Personal Dot quick-action buttons"},
             {"command": "status", "description": "Live sends, quota, buffer & replies"},
             {"command": "catchup", "description": "Clear wait timers & finish today's 30/acc quota"},
@@ -203,12 +206,16 @@ class TelegramDotAgent:
         return {
             "inline_keyboard": [
                 [
+                    {"text": "▶ Start Work", "callback_data": "dot:start_work"},
                     {"text": "📊 Live Status", "callback_data": "dot:status"},
-                    {"text": "🔑 Accounts (30+/d)", "callback_data": "dot:accounts"},
                 ],
                 [
+                    {"text": "🔑 Accounts (30+/d)", "callback_data": "dot:accounts"},
                     {"text": "🔎 Find 25 Leads", "callback_data": "dot:find25"},
+                ],
+                [
                     {"text": "🚀 Run Send Wave", "callback_data": "dot:wave"},
+                    {"text": "🔄 Poll Inbox", "callback_data": "dot:poll_inbox"},
                 ],
                 [
                     {"text": "💬 Recent Replies", "callback_data": "dot:replies"},
@@ -216,7 +223,6 @@ class TelegramDotAgent:
                 ],
                 [
                     {"text": pause_label, "callback_data": "dot:toggle_pause"},
-                    {"text": "🔄 Poll Inbox", "callback_data": "dot:poll_inbox"},
                 ],
             ]
         }
@@ -227,6 +233,7 @@ class TelegramDotAgent:
             "🤖 Personal Dot — Always-On OutboundOS Agent\n"
             "Text me any goal in plain English or tap a button below.\n\n"
             "Quick Commands:\n"
+            "• /startwork — Start full daily outreach & complete 30+/day on every account (~150–180m)\n"
             "• /status — Live sends, quota, buffer & replies\n"
             "• /catchup — Clear hold timers & catch up to 30/inbox today\n"
             "• /accounts — All 21 inboxes (30–32/d, throttled, auth issues)\n"
@@ -843,6 +850,10 @@ class TelegramDotAgent:
             await self.send_message(chat_id, "🚀 Outreach wave started in background — I'll report back as soon as it finishes.")
             self._track_task(self._run_wave_task(chat_id, "telegram_dot"))
             return
+        if data == "dot:start_work":
+            await self.answer_callback(cb_id, "Starting daily work across all accounts!")
+            await self._start_work_now(chat_id, "telegram_start_work")
+            return
         if data == "dot:catchup":
             await self.answer_callback(cb_id, "Catch-up started")
             await self._start_catchup_wave(chat_id, "telegram_dot_catchup")
@@ -1209,6 +1220,8 @@ class TelegramDotAgent:
             cnt = int(m_num.group(1)) if m_num else 25
             hint = re.sub(r"^\d{1,3}\s*", "", arg).strip()
             await self._queue_find_leads_from_text(chat_id, target_count=cnt, hint=hint)
+        elif low in ("/startwork", "/start_work", "start work", "start working", "start today work", "start todays work"):
+            await self._start_work_now(chat_id, "telegram_start_work")
         elif low == "/wave":
             if _LOCAL_CAPTURE_SINK.get() is not None:
                 from core.auto_scheduler import auto_scheduler
@@ -1358,6 +1371,71 @@ class TelegramDotAgent:
                 print(f"[TelegramDot] Poll retry ({backoff}s): {exc!r}")
                 await asyncio.sleep(backoff)
                 backoff = min(30, backoff + 5)
+
+    async def _start_work_now(self, chat_id: str, trigger_source: str = "telegram_start_work") -> None:
+        """Unlocks immediate full-day burst and dispatches parallel waves across ALL active accounts until 30+/day completes (~150-180m max)."""
+        from zoneinfo import ZoneInfo
+        from core.auto_scheduler import auto_scheduler
+        from core.account_pool import account_pool
+
+        cp = auto_scheduler.get_client_checkpoint_state()
+        if cp.get("status") == "shutdown_no":
+            await self.send_message(chat_id, "🛑 Operations were shut down by the 60-day checkpoint. Reply Yes to /resume first if you want to restart.")
+            return
+
+        was_paused = get_kill_switch_status()
+        if was_paused:
+            set_kill_switch(False)
+
+        today_pt = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
+        set_system_state("daily_immediate_burst_pt", today_pt)
+        auto_scheduler._held_retry_until = None
+        if not auto_scheduler._is_active and _LOCAL_CAPTURE_SINK.get() is None:
+            auto_scheduler.start()
+
+        account_pool.check_and_resume_cooldown_accounts()
+        account_pool.invalidate_cache()
+        st = auto_scheduler.get_status()
+        pool = account_pool.get_pool_summary(use_cache=False)
+        active_accs = int(st.get("active_accounts") or 0)
+        rem_cap = int(st.get("remaining_daily_capacity") or 0)
+        total_cap = int(st.get("daily_quota_total") or 0)
+        sent_today = int(st.get("sent_today") or 0)
+        auth_req = [a for a in (pool.get("accounts") or []) if a.get("status") == "auth_required"]
+        pause_note = "🟢 Kill Switch cleared automatically.\n" if was_paused else ""
+        auth_note = f"\n⚠️ {len(auth_req)} inbox(es) need App Passwords (/accounts to inspect)." if auth_req else ""
+
+        if active_accs == 0:
+            await self.send_message(
+                chat_id,
+                f"{pause_note}⚠️ No active inboxes are ready right now (all are warming up or need auth). Tap /accounts to check details.",
+                reply_markup=self.main_menu_keyboard(),
+            )
+            return
+
+        if rem_cap <= 0:
+            await self.send_message(
+                chat_id,
+                f"✅ All active accounts already finished today's quota ({sent_today}/{total_cap})!\n"
+                f"• Next reset: 12:05 AM US Pacific (1:35 PM IST standard / 12:35 PM IST DST)\n"
+                f"• Inbox reply polling stays active automatically.",
+                reply_markup=self.main_menu_keyboard(),
+            )
+            return
+
+        msg = (
+            f"▶ Start Work Activated!\n"
+            f"{pause_note}"
+            f"• Progress today: {sent_today}/{total_cap} ({rem_cap} remaining across {active_accs} active account(s))\n"
+            f"• Buffer ready: {st.get('ready_leads_buffer', 0)} drafted leads\n"
+            f"• Pacing: Parallel across all {active_accs} inbox(es) (~4.5–5 min gap per inbox, completes within ~150–180 min max)\n"
+            f"• Auto-alert: I'll notify you as soon as 100% daily quota completes.{auth_note}"
+        )
+        await self.send_message(chat_id, msg, reply_markup=self.main_menu_keyboard())
+        if _LOCAL_CAPTURE_SINK.get() is None:
+            self._track_task(self._run_wave_task(chat_id, trigger_source))
+        else:
+            self._track_task(auto_scheduler.trigger_cycle_now(trigger_source=trigger_source))
 
     async def _start_catchup_wave(self, chat_id: str, trigger_source: str = "telegram_dot_catchup") -> None:
         """Clears hold timers and launches catch-up waves so active inboxes finish 30+/day cleanly."""

@@ -120,12 +120,12 @@ class GTMOrchestrator:
                     score_breakdown=audit_result["score_breakdown"]
                 )
 
-                # 4. Generate 5-Touch High-Converting Sequence (Strict <70 words on Touch 1, <35 words follow-ups)
-                await notify("copywriting", f"Drafting 5-touch high-converting follow-up sequence for {company_name}...")
-                primary_pain = audit_result.get("identified_pain_points", ["friction in mobile client intake"])[0]
+                # 4. Generate 4-Touch High-Converting Sequence (3 touches for job_search)
                 strat_json_str = json.dumps(strategy) if isinstance(strategy, dict) else "{}"
                 from core.campaign_profile import resolve_campaign_profile
                 camp_prof = resolve_campaign_profile(campaign_id=campaign_id, icp=icp, offer=offer, location=location, strategy_json=strategy)
+                await notify("copywriting", f"Drafting {camp_prof['max_cold_touches']}-touch high-converting sequence for {company_name}...")
+                primary_pain = audit_result.get("identified_pain_points", ["friction in mobile client intake"])[0]
                 seq = await generate_safe_sequence(
                     company_name=company_name,
                     website=website,
@@ -136,8 +136,8 @@ class GTMOrchestrator:
                     strategy_json=strat_json_str,
                 )
 
-                # Save all 5 spaced sequence steps (Touch 1 to Touch 5: Days 1, 3, 7, 11, 15)
-                for s in range(1, 6):
+                # Save spaced sequence steps (Touch 1 to Touch 4: Days 1, 3, 7, 11; 3 for job_search)
+                for s in range(1, camp_prof["max_cold_touches"] + 1):
                     body_text = seq.get(f"step_{s}") or seq.get(f"day_{s}", "")
                     step_subj = seq["subject"] if s == 1 else f"Re: {seq['subject']}"
                     save_outreach(lead_id, channel="email", subject=step_subj, body=body_text, step=s)

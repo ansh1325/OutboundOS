@@ -13,20 +13,18 @@ from core.timezone_helper import (
 
 class SequenceManager:
     """
-    Manages the Gold-Standard 5-Touch Cadence (15-Day Strategic Spacing):
+    Manages the 4-Touch Outreach Cadence (11-Day Strategic Spacing):
     - Touch 1 (Day 1): The Conversational Hook
-    - Touch 2 (Day 3 / wait 2 days): Specific Leak Detail
-    - Touch 3 (Day 7 / wait 4 days): Local Peer Social Proof
-    - Touch 4 (Day 11 / wait 4 days): Micro-Asset / Screenshot Offer
-    - Touch 5 (Day 15 / wait 4 days): Final Clean Polite Breakup
+    - Touch 2 (Day 3 / wait 2 days): Specific Leak / Example Follow-Up
+    - Touch 3 (Day 7 / wait 4 days): Low-Lift Setup & Peer Proof
+    - Touch 4 (Day 11 / wait 4 days): Final Clean Polite Closing Note
     - If ANY reply arrives, the sequence is immediately cancelled for that lead!
     """
 
     CADENCE_INTERVALS = {
         2: 2,  # Wait 2 days after Touch 1
         3: 4,  # Wait 4 days after Touch 2
-        4: 4,  # Wait 4 days after Touch 3
-        5: 4   # Wait 4 days after Touch 4
+        4: 4,  # Wait 4 days after Touch 3 (Final Touch 4 closing note)
     }
 
     _BAD_SUBJ_TOKENS = (
@@ -359,7 +357,7 @@ class SequenceManager:
 
         cad_wave = []
         cad_wave_accs: set = set()
-        max_wave = min(20, max(1, active_cnt)) if active_cnt >= 2 else 1
+        max_wave = max(1, active_cnt)
 
         async def _flush_cad_wave(has_more: bool = True):
             nonlocal sent_followups
@@ -383,8 +381,9 @@ class SequenceManager:
                 )
                 return item, res_s
 
+            stagger_step = min(0.12, 4.5 / max(1, len(cad_wave))) if len(cad_wave) > 1 else 0.0
             results = await asyncio.gather(
-                *[_send_cad_item(it, 0.12 * i if max_wave > 1 else 0.0) for i, it in enumerate(cad_wave)],
+                *[_send_cad_item(it, stagger_step * i) for i, it in enumerate(cad_wave)],
                 return_exceptions=True,
             )
             any_sent = False
@@ -422,7 +421,7 @@ class SequenceManager:
             if any_sent and has_more:
                 await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
 
-        for lead_id, latest, timing, prof_cad in scored_interleaved:
+        for lead_idx_c, (lead_id, latest, timing, prof_cad) in enumerate(scored_interleaved):
             em_low = (latest.get("email") or "").strip().lower()
             em_dom = em_low.split("@", 1)[1] if "@" in em_low else ""
             if (em_dom in bounced_domains) or (
@@ -466,7 +465,7 @@ class SequenceManager:
             days_passed = (now_utc.date() - last_sent.date()).days
             hours_elapsed = (now_utc - last_sent).total_seconds() / 3600.0
 
-            # Archive once this campaign's touch limit completed cleanly (3 for job_search, 5 for B2B)
+            # Archive once this campaign's touch limit completed cleanly (3 for job_search, 4 for B2B)
             if last_step >= prof_cad["max_cold_touches"]:
                 print(f"[Cadence] {prof_cad['max_cold_touches']}-touch sequence completed for {latest['company_name']}. Archiving lead.")
                 _exec_write([
@@ -650,7 +649,7 @@ class SequenceManager:
                     cad_wave.append((lead_id, latest, draft, assigned_acc_id, use_pref_acc, excluded_acc_ids, in_reply_to_id, prof_cad, allow_shared_c))
                     cad_wave_accs.add(use_pref_acc)
                     if len(cad_wave) >= max_wave:
-                        await _flush_cad_wave(has_more=True)
+                        await _flush_cad_wave(has_more=(lead_idx_c < len(scored_interleaved) - 1))
 
         await _flush_cad_wave(has_more=False)
         return {"followups_sent": sent_followups, "held_outside_hours": held_outside_hours, "held_cooldown": held_cooldown}
@@ -784,7 +783,7 @@ class SequenceManager:
         exhausted_pools: set = set()
         held_pools: set = set()
         waited_pools: set = set()
-        max_wave = min(20, max(1, active_cnt)) if active_cnt >= 2 else 1
+        max_wave = max(1, active_cnt)
 
         async def _flush_t1_wave(has_more: bool = True):
             nonlocal new_leads_sent
@@ -807,8 +806,9 @@ class SequenceManager:
                 )
                 return item, res_s
 
+            stagger_step = min(0.12, 4.5 / max(1, len(t1_wave))) if len(t1_wave) > 1 else 0.0
             results = await asyncio.gather(
-                *[_send_t1_item(it, 0.12 * i if max_wave > 1 else 0.0) for i, it in enumerate(t1_wave)],
+                *[_send_t1_item(it, stagger_step * i) for i, it in enumerate(t1_wave)],
                 return_exceptions=True,
             )
             any_sent = False
@@ -843,7 +843,7 @@ class SequenceManager:
             if any_sent and has_more:
                 await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
 
-        for lead, timing, prof_new in scored_new_leads:
+        for lead_idx_n, (lead, timing, prof_new) in enumerate(scored_new_leads):
             # Final pre-send verification & buyer shield right before Touch 1 dispatch
             if not _passes_touch1_presend_shield(lead, prof_new):
                 _exec_new_write([
@@ -899,7 +899,7 @@ class SequenceManager:
                 prefer_custom_domain=prefer_custom_t1,
             )
             if not account and t1_wave:
-                await _flush_t1_wave(has_more=True)
+                await _flush_t1_wave(has_more=(lead_idx_n < len(scored_new_leads) - 1))
                 account = account_pool.get_next_available_account(
                     min_cooldown_seconds=eff_cooldown,
                     exclude_account_ids=excluded_accs,
@@ -1030,7 +1030,7 @@ class SequenceManager:
             t1_wave.append((lead, account, excluded_accs, prof_new, allow_shared))
             t1_wave_accs.add(account["id"])
             if len(t1_wave) >= max_wave:
-                await _flush_t1_wave(has_more=True)
+                await _flush_t1_wave(has_more=(lead_idx_n < len(scored_new_leads) - 1))
 
         await _flush_t1_wave(has_more=False)
 
@@ -1101,8 +1101,7 @@ class SequenceManager:
             step_goals = {
                 2: f"Touch 2 (Day 3): Concise 30-50 word human follow-up with ZERO call push - mention {sender_name} recorded a quick 1-minute workflow video for a local restoration business showing what arrives on your dispatch phone when an unanswered call triggers a homeowner address + damage photo text, and ask if they'd like the clip.",
                 3: f"Touch 3 (Day 7): Practical 30-50 word value note (do NOT repeat Touch 1's voicemail question!) - explain clearly that the backup sits quietly behind {safe_company}'s existing phone number with zero new apps for techs and sets up in under a day, then ask if they'd be open to running a quick test right to their phone.",
-                4: f"Touch 4 (Day 11): Ultra-short 22-35 word low-pressure note reminding them it's zero commitment to preview for {safe_company}, asking if they want two quick bullets on how it connects behind their line or if they're covered right now.",
-                5: f"Touch 5 (Day 15): Brief 18-28 word polite human closing note (NEVER write 'closing this file') letting {safe_company} know {sender_name} won't keep crowding their inbox and they can reply anytime if missed after-hours calls come up later."
+                4: f"Touch 4 (Day 11 — Final Note): Brief 20-32 word polite closing note (NEVER write 'closing this file') letting {safe_company} know {sender_name} won't keep crowding their inbox and they can reply anytime if missed after-hours calls come up later."
             }
         elif is_job:
             step_goals = {
@@ -1114,8 +1113,7 @@ class SequenceManager:
             step_goals = {
                 2: f"Touch 2: Concise 28-50 word B2B follow-up to {safe_company} on {offer_clean} - zero call push, offer one concrete example/detail relevant to {profile['icp']} and ask if helpful to share.",
                 3: f"Touch 3: Practical 25-45 word note explaining low-lift implementation of {offer_clean} for {safe_company}, asking if it's worth exploring or already covered cleanly.",
-                4: f"Touch 4: Brief 20-35 word low-pressure check asking if {offer_clean} stays on their radar or if priorities lie elsewhere this quarter.",
-                5: f"Touch 5: Brief 18-28 word polite closing note letting {safe_company} know {sender_name} won't crowd their inbox further."
+                4: f"Touch 4 (Final Note): Brief 18-30 word polite closing note letting {safe_company} know {sender_name} won't keep crowding their inbox and leaving the door open."
             }
         goal = step_goals.get(step, list(step_goals.values())[-1])
 
@@ -1197,7 +1195,7 @@ HUMAN VOICE & UTILITY RULES:
                 offer_bit = (profile["offer"] or "our previous note").strip()[:120]
                 if step == 2:
                     body = sanitize_body(f"{greeting}\n\nQuick follow-up regarding {offer_bit} - happy to share a short breakdown showing how teams like {safe_company} put it in place with minimal lift.\n\nWant me to send that over?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
-                elif step in (3, 4):
+                elif step == 3:
                     body = sanitize_body(f"{greeting}\n\nShould {offer_bit} stay on the radar for {safe_company}, or are you covered cleanly right now?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
                 else:
                     body = sanitize_body(f"{greeting}\n\nWon't keep crowding your inbox at {safe_company} - if this comes back up later, feel free to reply anytime.\n\nThanks,\n{sender_name}", max_words=80, sender_name=sender_name)
@@ -1214,12 +1212,6 @@ HUMAN VOICE & UTILITY RULES:
                     f"{greeting}\n\nOne quick note on setup for {safe_company}: your crew does not need another login or app, and callers still dial the exact same company number.\n\n{{Worth testing a sample text on your phone, or already covered cleanly|Open to trying a quick sample, or all set live 24/7}}?\n\n- {sender_name}",
                 ]
                 body = sanitize_body(v3_pool[int(lead.get("id") or 0) % len(v3_pool)], max_words=80, sender_name=sender_name)
-            elif step == 4:
-                v4_pool = [
-                    f"{greeting}\n\nShould I keep missed-call photo backup on my radar for {safe_company}, or {{is every after-hours call already answered live|are incoming calls already covered 24/7}}?\n\n- {sender_name}",
-                    f"{greeting}\n\nQuick check for {safe_company} - {{worth sending two lines on how it works behind your phones|still open to seeing that quick phone sample}}, or {{all set for now|covered live already}}?\n\n- {sender_name}",
-                ]
-                body = sanitize_body(v4_pool[int(lead.get("id") or 0) % len(v4_pool)], max_words=80, sender_name=sender_name)
             else:
                 body = sanitize_body(
                     f"{greeting}\n\n{{Won't keep crowding your inbox|Leaving this here}} for {safe_company} - {{if catching after-hours calls ever moves up your list|if overflow call coverage becomes helpful later}}, {{just reply anytime|feel free to reach back out}}.\n\nThanks,\n{sender_name}",

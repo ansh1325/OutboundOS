@@ -527,7 +527,7 @@ async def generate_safe_sequence(
     strategy_json: Any = None,
 ) -> Dict[str, Any]:
     """
-    Generates a tailored 5-touch plain-text email sequence (`missed_call_restoration`, `general_b2b`, or `job_search`).
+    Generates a tailored 4-touch plain-text email sequence (`missed_call_restoration`, `general_b2b`, or `job_search` max 3).
     """
     from core.campaign_profile import resolve_campaign_profile
     profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", strategy_json=strategy_json)
@@ -549,7 +549,7 @@ async def generate_safe_sequence(
             else f"Focus strictly on this exact B2B offer: {profile['offer']} for ICP: {profile['icp']}. NEVER mention missed calls, homeowners, damage photos, or restoration workflows unless the offer explicitly says so."
         )
         prompt = f"""
-Write a crisp, high-reply 5-touch plain-text email sequence for:
+Write a crisp, high-reply 4-touch plain-text email sequence for:
 - Target Company: {company_name} (Domain: {clean_domain})
 - Target Audience / ICP: {profile['icp']}
 - Salutation to start Touch 1 with: "{salutation}"
@@ -560,9 +560,9 @@ Write a crisp, high-reply 5-touch plain-text email sequence for:
 RULES:
 - {mode_rules}
 - Touch 1: 45 to 85 words, 0 external links, casual 1-question ending, signed "- {sender_name}".
-- Touches 2-5: threaded 25 to 60 words each, zero hype or pushy cliches ("just bumping this", "synergy", "guaranteed"), signed "- {sender_name}".
+- Touches 2-4: threaded 25 to 60 words each (Touch 4 is a polite closing note), zero hype or pushy cliches ("just bumping this", "synergy", "guaranteed"), signed "- {sender_name}".
 - Subject: 2-5 lowercase words, no punctuation.
-Return ONLY valid JSON with keys: "subject", "step_1", "step_2", "step_3", "step_4", "step_5".
+Return ONLY valid JSON with keys: "subject", "step_1", "step_2", "step_3", "step_4".
 """
         result = await llm.generate_json(prompt, f"You write natural, concise, personalized {profile['mode']} emails signed by {sender_name}.")
         if not isinstance(result, dict):
@@ -575,19 +575,18 @@ Return ONLY valid JSON with keys: "subject", "step_1", "step_2", "step_3", "step
                 1: f"{salutation}\n\nI've been following what {company_name} is building and wanted to reach out directly. {offer_short}.\n\nAre you open to a quick look at my work or an internship/engineering chat?\n\n- {sender_name}",
                 2: f"{salutation}\n\nWanted to follow up briefly in case this got buried - happy to send over a short GitHub/project link showing relevant systems I've built.\n\nWorth sending that over?\n\n- {sender_name}",
                 3: f"{salutation}\n\nRespect how busy the team is at {company_name}, so I won't crowd your inbox further. Feel free to reply anytime if there's an opening or project I can contribute to.\n\n- {sender_name}",
-                4: f"{salutation}\n\nJust a quick closing note from {sender_name} - wishing {company_name} a great quarter ahead.\n\n- {sender_name}",
-                5: f"Closing the loop here - feel free to reach back out anytime if hiring opens up at {company_name}.\n\n- {sender_name}",
+                4: f"{salutation}\n\nWon't keep crowding your inbox at {company_name} - feel free to reply anytime if hiring opens up.\n\n- {sender_name}",
             }
         else:
             fallbacks = {
                 1: f"{salutation}\n\nI noticed {company_name} fits what we work on with {profile['icp']}. {offer_short}.\n\nOpen to seeing a brief example of how we handle this, or is this already covered cleanly right now?\n\n- {sender_name}",
                 2: f"{salutation}\n\nQuick follow-up - happy to share a concise breakdown showing how teams like {company_name} put this in place with minimal lift from your staff.\n\nWant me to send that over?\n\n- {sender_name}",
                 3: f"{salutation}\n\nShould we keep exploring how {offer_short.lower()} could help {company_name}, or is this not a priority this quarter?\n\n- {sender_name}",
-                4: f"{salutation}\n\nHappy to share two quick bullet points over email with zero commitment or call push if helpful.\n\n- {sender_name}",
-                5: f"Won't keep crowding your inbox at {company_name} - feel free to reply anytime if this moves up your list later.\n\n- {sender_name}",
+                4: f"{salutation}\n\nWon't keep crowding your inbox at {company_name} - feel free to reply anytime if this moves up your list later.\n\n- {sender_name}",
             }
         steps = {"subject": subject}
-        for s in range(1, 6):
+        max_s = profile["max_cold_touches"]
+        for s in range(1, max_s + 1):
             key = f"step_{s}"
             raw_content = str(result.get(key) or result.get(f"day_{s}") or "").strip()
             if not raw_content or len(raw_content.split()) < 8 or "water damage" in raw_content.lower() or "homeowner" in raw_content.lower():
@@ -631,7 +630,7 @@ Return ONLY valid JSON with keys: "subject", "step_1", "step_2", "step_3", "step
     prompt = f"""
 You are the world's elite B2B cold outreach copywriter (25%+ reply rate, 0% spam score).
 
-Write an ideal 5-touch plain-text email sequence tailored specifically for the {ind_key.upper()} industry:
+Write an ideal 4-touch plain-text email sequence tailored specifically for the {ind_key.upper()} industry:
 - Target Company: {company_name} (Domain: {clean_domain})
 - Target Industry: {ind_key.title()} (Audience: {client_noun})
 - Salutation: "{salutation}"
@@ -652,8 +651,7 @@ WORD COUNT & OUTCOME COPY RULES:
    - Touch 1 (Day 1): 65 to 95 words max (strict ceiling 100 words). Clear outcome + simple explanation of how it runs behind their current number + easy low-friction question or live sample text offer. Zero links.
    - Touch 2 (Day 3): 45 to 80 words max (up to 100 words). Explain what the homeowner experiences and the revenue outcome.
    - Touch 3 (Day 7): 45 to 80 words max (up to 100 words). Local peer benchmark: {peer_benchmark_text}.
-   - Touch 4 (Day 11): 45 to 80 words max (up to 100 words). Offer to send a live test text to their phone so they can judge it firsthand. Do NOT ask for a meeting/call or promise video.
-   - Touch 5 (Day 15): 25 to 55 words max. Clean, respectful breakup.
+   - Touch 4 (Day 11): 25 to 55 words max. Clean, respectful closing note leaving the door open.
 4. STRICT PROHIBITIONS (NEVER WRITE THESE):
    - ZERO lecturing the prospect about their business (NEVER say 'studies show', 'most mobile traffic bounces').
    - ZERO fake agency case study brags (NEVER say 'we helped a similar practice' or 'in week one we rescued').
@@ -661,18 +659,17 @@ WORD COUNT & OUTCOME COPY RULES:
    - ZERO corporate cliches (no 'synergy', 'game-changer', 'guaranteed').
    - ZERO links or attachments in Touch 1.
    - ZERO personal sign-offs in template placeholders - sign naturally with casual "- Ansh" or "Thanks,\nAnsh" like a real person (never "Warm regards" or "Growth Partner").
-5. Touches 2 to 5 are threaded follow-ups (Re: {{subject}}). Never write "just bumping this" or "did you see my email".
+5. Touches 2 to 4 are threaded follow-ups (Re: {{subject}}). Never write "just bumping this" or "did you see my email".
 
 TOUCH REQUIREMENTS:
 - "subject": 20 to 38 characters max, strictly lowercase, no punctuation (e.g. "mobile intake on {company_name.lower()[:15]}").
 - "step_1": (Day 1 — 60 to 95 words) Modest observation + calm everyday explanation of the customer outcome + zero-pressure question with an easy out.
 - "step_2": (Day 3 — 45 to 80 words) Quiet note explaining why missed callers rarely leave voicemails and how an immediate text from their existing line protects the job.
 - "step_3": (Day 7 — 45 to 80 words) Conversational note matching peer reality without bragging ({peer_benchmark_text}).
-- "step_4": (Day 11 — 45 to 80 words) Gentle check-in offering to explain in two lines over email or send a quick example, no pressure or call push.
-- "step_5": (Day 15 — 25 to 55 words) Warm, respectful closing note leaving the door open.
+- "step_4": (Day 11 — 25 to 55 words) Warm, respectful closing note leaving the door open.
 
 Return a valid JSON object with keys:
-"subject", "step_1", "step_2", "step_3", "step_4", "step_5"
+"subject", "step_1", "step_2", "step_3", "step_4"
 """
 
     system_prompt = f"You write genuine, persuasive 65-95 word plain-English emails for {ind_key} owners focused on real business outcomes (saved jobs & revenue), with zero technical jargon."
@@ -698,12 +695,11 @@ Return a valid JSON object with keys:
         1: touch1_body,
         2: f"{salutation}\n\nQuick follow-up — instead of emergency callers hanging up on voicemail or dialing another company, our missed-call text service automatically gathers their address and damage photo straight to your dispatch cell.\n\nWorth sending over a quick preview for {company_name}?",
         3: f"{salutation}\n\nWe set this up completely done-for-you around your existing business phone line—no number changes for callers and nothing extra for your crew in the field.\n\nOpen to exploring an overflow net for busy nights, or already covered cleanly?",
-        4: f"{salutation}\n\nHappy to put together a quick example with {company_name}'s details so you can see the homeowner text firsthand before jumping on any call. Fair to send that over?",
-        5: f"Closing the loop here for {company_name}. If capturing missed after-hours calls ever becomes a priority, feel free to reply anytime."
+        4: f"{salutation}\n\nWon't keep crowding your inbox for {company_name}. If capturing missed after-hours calls ever becomes a priority, feel free to reply anytime.",
     }
 
     steps = {"subject": subject}
-    for s in range(1, 6):
+    for s in range(1, profile["max_cold_touches"] + 1):
         key = f"step_{s}"
         alt_key = f"day_{s}"
         raw_content = result.get(key) or result.get(alt_key) or ""

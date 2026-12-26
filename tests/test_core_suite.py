@@ -967,7 +967,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
 
         self.assertEqual(p_rest["mode"], "missed_call_restoration")
         self.assertTrue(p_rest["allow_sundays"])
-        self.assertEqual(p_rest["max_cold_touches"], 5)
+        self.assertEqual(p_rest["max_cold_touches"], 4)
 
         self.assertEqual(p_b2b["mode"], "general_b2b")
         self.assertFalse(p_b2b["allow_sundays"])
@@ -4437,7 +4437,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(posted_payloads[0]["model"], "nvidia/nemotron-3.5-super-vl-120b-a12b")
         self.assertEqual(posted_payloads[0].get("chat_template_kwargs"), {"enable_thinking": False})
 
-        # 4. Touch 5 deterministic closing fallback includes greeting consistently
+        # 4. Touch 4 deterministic closing fallback includes greeting consistently
         lead_stub = {
             "id": 999999,
             "company_name": "Acme Restoration",
@@ -4452,9 +4452,9 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             m_cur = mock_conn.return_value.cursor.return_value
             m_cur.lastrowid = 1
             m_cur.description = [("id",), ("subject",), ("body",), ("sequence_step",), ("status",)]
-            m_cur.fetchone.return_value = (1, "Re: dallas dispatch", "ok", 5, "drafted")
-            draft_t5 = asyncio.run(sequence_manager.generate_just_in_time_followup(lead_stub, 5, None, None, skip_llm=True))
-        self.assertIsNotNone(draft_t5)
+            m_cur.fetchone.return_value = (1, "Re: dallas dispatch", "ok", 4, "drafted")
+            draft_t4 = asyncio.run(sequence_manager.generate_just_in_time_followup(lead_stub, 4, None, None, skip_llm=True))
+        self.assertIsNotNone(draft_t4)
 
         # 5. Counseling/therapy off-niche shields, mixed-case trade normalization, & subject stopword guard
         from core.clean_copywriter import sanitize_subject, _safe_first_name
@@ -4521,6 +4521,82 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(grq_out, "ok")
         self.assertTrue(groq_urls_models)
         self.assertNotIn("llama-3.1-8b-instant", groq_urls_models)
+
+    def test_start_work_telegram_button_4touch_cap_and_parallel_fleet_scaling(self):
+        """Verify Start Work button/command activates burst, Touch 4 archives leads without Step 5, and >20 accounts run in one wave."""
+        from zoneinfo import ZoneInfo
+        from core.account_pool import account_pool
+        from core.sequence_manager import SequenceManager, sequence_manager
+        from core.telegram_dot import telegram_dot
+        from database import add_email_account, get_connection, get_kill_switch_status, get_system_state, save_campaign, save_lead, set_kill_switch
+
+        # 1. Main menu has '▶ Start Work' ('dot:start_work') button
+        kb = telegram_dot.main_menu_keyboard()
+        buttons = [btn for row in kb["inline_keyboard"] for btn in row]
+        self.assertTrue(any(b.get("callback_data") == "dot:start_work" and "Start Work" in b.get("text", "") for b in buttons))
+
+        # 2. Seed 25 active accounts (> old max_wave=20 cap) + 25 ready Touch 1 leads so ALL 25 run in ONE parallel wave
+        set_kill_switch(True)  # Start Work should auto-clear pause and unlock today's immediate burst
+        cid = save_campaign("Scale Test", "24/7 Missed-Call SMS & Emergency Photo Recovery", "Water Damage Restoration", "Dallas, TX")
+        acc_ids = []
+        for idx in range(25):
+            aid = add_email_account(f"w{idx}@scale{idx}.io", f"w{idx}@scale{idx}.io", "pw", daily_limit=30, is_warmup=0)
+            acc_ids.append(aid)
+            lid = save_lead(cid, {"company_name": f"Restore Shop {idx}", "email": f"owner{idx}@restoreshop{idx}.com", "decision_maker": "Owner", "location": "Dallas, TX", "lead_score": 95})
+            conn_d = get_connection()
+            conn_d.execute("INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status) VALUES (?, 'email', 'after hours note', ?, 1, 'drafted')", (lid, f"Hey Restore Shop {idx} team,\n\nWhen crews are out on water calls in Dallas, urgent callers rarely wait on voicemail.\n\nOur backup texts unanswered callers right away for their address and a damage photo.\n\nOpen to a quick look, or all set 24/7?\n\n- Ansh"))
+            conn_d.commit()
+            conn_d.close()
+
+        # Also test Step 4 -> completed_no_reply archival (zero Step 5 sent)
+        l_done = save_lead(cid, {"company_name": "Four Touch Done Co", "email": "done@fourtouch.com", "location": "Dallas, TX"})
+        conn_a = get_connection()
+        conn_a.execute(f"UPDATE email_accounts SET created_at = datetime('now', '-30 days') WHERE id IN ({','.join(str(x) for x in acc_ids)})")
+        conn_a.execute("UPDATE leads SET status = 'contacted', assigned_account_id = ? WHERE id = ?", (acc_ids[0], l_done))
+        conn_a.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 't4', 'closing note', 4, 'sent', datetime('now', '-6 days'))", (l_done, acc_ids[0]))
+        conn_a.commit()
+        conn_a.close()
+        account_pool.invalidate_cache()
+
+        # Verify Start Work local callback clears kill switch & sets today's burst state
+        with patch("core.auto_scheduler.auto_scheduler.trigger_cycle_now", return_value={"status": "ok"}):
+            cb_out = asyncio.run(telegram_dot.run_local_callback("dot:start_work"))
+        self.assertFalse(get_kill_switch_status())
+        self.assertTrue(any("Start Work Activated" in m.get("text", "") for m in cb_out))
+        self.assertEqual(get_system_state("daily_immediate_burst_pt", ""), __import__("datetime").datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat())
+
+        # Plain-English "start work" triggers the exact same handler cleanly
+        with patch("core.auto_scheduler.auto_scheduler.trigger_cycle_now", return_value={"status": "ok"}):
+            txt_out = asyncio.run(telegram_dot.run_local_command("start work"))
+        self.assertTrue(any("Start Work Activated" in m.get("text", "") for m in txt_out))
+
+        # Verify all 25 accounts send in parallel in ONE cycle, and l_done (at Step 4) archives to completed_no_reply
+        flush_calls = []
+        orig_wait = None
+        async def _count_wait(*a, **kw):
+            flush_calls.append(a)
+            return None
+
+        async def _ok_send(to_email, **kw):
+            return {"success": True, "account_id": kw.get("preferred_account_id"), "message_id": f"<m_{to_email}>"}
+
+        async def _no_poll(*a, **k):
+            return {"new_replies_found": 0}
+
+        with patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_no_poll), \
+             patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_ok_send), \
+             patch("core.safe_mailer.safe_mailer.wait_human_delay", side_effect=_count_wait):
+            res_cycle = asyncio.run(sequence_manager.run_daily_outreach_cycle())
+
+        self.assertEqual(res_cycle["followups_sent"], 0)
+        self.assertEqual(res_cycle["new_leads_contacted"], 25)
+        self.assertEqual(len(flush_calls), 0)  # Single wave of all 25 accounts completed with zero extra mid-wave stalls
+
+        conn_v = get_connection()
+        st_done = conn_v.execute("SELECT status FROM leads WHERE id = ?", (l_done,)).fetchone()["status"]
+        conn_v.close()
+        self.assertEqual(st_done, "completed_no_reply")
+        self.assertEqual(SequenceManager.CADENCE_INTERVALS.get(5), None)
 
 
 if __name__ == "__main__":

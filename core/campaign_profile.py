@@ -218,7 +218,7 @@ def resolve_campaign_profile(
         "allow_sundays": allow_sundays,
         "allow_career_roles": allow_career_roles,
         "allow_global_tlds": allow_global_tlds,
-        "max_cold_touches": 3 if mode == "job_search" else 5,
+        "max_cold_touches": 3 if mode == "job_search" else 4,
         "allowed_account_ids": allowed_account_ids,
         "account_tag": account_tag,
         "allow_shared_pool": bool(strat.get("allow_shared_pool", False)),

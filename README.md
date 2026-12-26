@@ -3,7 +3,7 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![SQLite WAL](https://img.shields.io/badge/Storage-SQLite_WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/wal.html)
-[![Test Suite](https://img.shields.io/badge/Tests-53_Passing-2EA44F?style=flat-square)](#-testing--verification)
+[![Test Suite](https://img.shields.io/badge/Tests-54_Passing-2EA44F?style=flat-square)](#-testing--verification)
 [![Docker Ready](https://img.shields.io/badge/Docker-ARM64_%2F_x86__64-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
@@ -63,7 +63,7 @@ Before inspecting individual modules, four non-negotiable system guarantees gove
 | `/` | Mission Control dashboard: live fleet quota, active campaign switcher, pipeline telemetry, and recent send log |
 | `/chat` | Interactive Targeting Strategist UI, multi-provider LLM setup, and bulk inbox text/CSV onboarding |
 | `/dot` | Browser mirror of Personal Dot (`/status`, `/accounts`, `/catchup`, inline approvals, background goals, memory) |
-| `/followups` | 5-touch cadence monitor, inbound reply classifications, bounce/block recovery telemetry, and account health |
+| `/followups` | 4-touch cadence monitor, inbound reply classifications, bounce/block recovery telemetry, and account health |
 | `/crm` | Kanban/table deal pipeline, thread viewer, manual reply composer, `human_handoff` locks, and Hunter domain inspector |
 | `/activate/{slug}` | Branded client self-activation page wired to Stripe checkout links and post-payment onboarding |
 | `/audit/{slug}` | Dynamic per-lead HTML audit funnels served from `funnels` with visit tracking |
@@ -175,7 +175,7 @@ Every outbound message passes deterministic reputation gates:
 ### 5. Grounded 1-of-1 Copy, `SalesQAGate` & `SecondBrainOS`
 
 - **Grounded Personalization (`core/clean_copywriter.py`):** Produces natural `70–105` word Touch 1 emails grounded in verified site observations (`company_intel`), strips duplicated comma-split greetings (`_strip_leading_greeting()`), and avoids canned mail-merge clichés.
-- **Pre-Send QA (`core/sales_qa_gate.py`):** Grades every Touch 1 and JIT Touch 2–5 draft via deterministic checks (`FAKE_EVENT_REGEX`, `PLACEHOLDER_PATTERN`, spam phrases, raw URLs, uninvited cold pricing, broken salutations) with an optional 1-shot LLM tighten + deterministic fallback regeneration if QA rejects a draft.
+- **SalesQAGate & JIT Cadence (`core/sales_qa_gate.py`, `core/sequence_manager.py`):** Grades every Touch 1 and JIT Touch 2–4 draft via deterministic checks (`FAKE_EVENT_REGEX`, `PLACEHOLDER_PATTERN`, spam phrases, raw URLs, uninvited cold pricing, broken salutations) with an optional 1-shot LLM tighten + deterministic fallback regeneration if QA rejects a draft. Leads archive cleanly after 4 cold touches (`Day 1`, `Day 3`, `Day 7`, `Day 11`) without wasting a 5th touch.
 - **Outcome Learning (`core/feedback_loop.py`):** Measures human replies per angle (ignoring OOO/auto-acks), retires `0`-reply angles, and feeds winning patterns back into per-mode prompts.
 
 ### 6. 90s IMAP Poller, Multi-Turn Trial Closer & Human Handoff
@@ -215,7 +215,8 @@ Both Telegram (`TELEGRAM_BOT_TOKEN` + `ADMIN_TELEGRAM_CHAT_ID` / `TELEGRAM_CHAT_
 
 | Command / Button | Description |
 |---|---|
-| `/menu` | Interactive inline control keyboard (Status, Accounts, Find 25 Leads, Run Wave, Recent Replies, Goals, Pause/Resume, Poll) |
+| `▶ Start Work` / `/startwork` | Clears holds/kill-switch, unlocks immediate burst, and completes 30+/day on every account (~150–180m) |
+| `/menu` | Interactive inline control keyboard (`▶ Start Work`, Live Status, Accounts, Find 25 Leads, Wave, Replies, Goals, Pause/Resume, Poll) |
 | `/status` | Live daily send counts, fleet quota, active account breakdown, lead buffer, and unread/pending deals |
 | `/catchup` | Clears temporary cooldown holds to complete remaining daily capacity |
 | `/find <n> in <loc>` | Launches asynchronous discovery, crawl, verification, and drafting in background task |
@@ -288,7 +289,7 @@ Mounts `./data:/app/data` and `./logs:/app/logs` persistently on port `8000`.
 
 ## Testing & Verification
 
-Byte-compile check and full automated suite (**53 tests** covering SQLite migrations/WAL, `HealthGate` 24h/72h quarantines, `SalesQAGate`, delivery failure matrix, P2P warmup auto-graduation, multi-campaign pool isolation, Own-Apollo/Playwright rescue, DP slug segmentation, NVIDIA NIM failover, `IntentHunter`/`BuyingSignalHunter`, multi-turn trial closing, strict `human_handoff = 1` isolation, `HumanFollowupTracker`, `LookalikeEngine`, CRM stage workflows, and Personal Dot controls):
+Byte-compile check and full automated suite (**54 tests** covering SQLite migrations/WAL, `HealthGate` 24h/72h quarantines, `SalesQAGate`, delivery failure matrix, P2P warmup auto-graduation, multi-campaign pool isolation, Own-Apollo/Playwright rescue, DP slug segmentation, NVIDIA NIM failover, `IntentHunter`/`BuyingSignalHunter`, multi-turn trial closing, strict `human_handoff = 1` isolation, `HumanFollowupTracker`, `LookalikeEngine`, CRM stage workflows, and Personal Dot controls):
 
 ```powershell
 # Windows
@@ -348,7 +349,7 @@ Byte-compile check and full automated suite (**53 tests** covering SQLite migrat
 │   ├── revops_intel.py             # Executive funnel metrics & step attribution
 │   ├── safe_mailer.py              # Pre-flight MX, suppression, handoff & SMTP dispatcher
 │   ├── sales_qa_gate.py            # Deterministic + LLM pre-send copy quality gate
-│   ├── sequence_manager.py         # 5-touch cadence & adaptive <=150m wave dispatcher
+│   ├── sequence_manager.py         # 4-touch cadence & full-fleet parallel <=150-180m wave dispatcher
 │   ├── targeting_chat.py           # Conversational ICP onboarding agent
 │   ├── telegram_dot.py             # Bidirectional Telegram & /dot console control plane
 │   └── timezone_helper.py          # Regional & learned industry peak-window scheduler
@@ -368,7 +369,7 @@ Byte-compile check and full automated suite (**53 tests** covering SQLite migrat
 ├── static/screenshots/             # Workspace walkthrough GIF & UI screenshots
 ├── templates/                      # FastAPI Jinja/HTML views (dashboard, chat, dot, followups, crm)
 └── tests/
-    └── test_core_suite.py          # 53-test unit & integration suite
+    └── test_core_suite.py          # 54-test unit & integration suite
 ```
 
 ---
