@@ -1,7 +1,7 @@
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 from database import get_connection
 from core.safe_mailer import safe_mailer
 from core.account_pool import account_pool
@@ -279,23 +279,35 @@ class SequenceManager:
 
         # Evaluate timing across interleaved leads so prospects currently in Peak Reply Windows always send first
         from zoneinfo import ZoneInfo
+        from core.campaign_profile import resolve_campaign_profile
         now_pt_cad = datetime.now(ZoneInfo("America/Los_Angeles"))
         immediate_cad = self._is_immediate_full_day_burst()
         late_catchup_cad = immediate_cad or (now_pt_cad.hour >= 12) or (now_pt_cad.hour >= 10 and rem_cap_pre >= active_cnt * 12)
         scored_interleaved = []
         has_peak_fu_peers = False
+        _cad_prof_cache: Dict[Tuple[Any, str], Dict[str, Any]] = {}
         for idx_yield, (lead_id, latest) in enumerate(interleaved_leads):
             if idx_yield > 0 and idx_yield % 25 == 0:
                 await asyncio.sleep(0)
-            from core.campaign_profile import resolve_campaign_profile
-            prof_pre = resolve_campaign_profile(
-                campaign_id=latest.get("campaign_id"),
-                icp=latest.get("icp_description") or "",
-                offer=latest.get("offer_description") or "",
-                name=latest.get("campaign_name") or "",
-                location=latest.get("location") or "",
-                strategy_json=latest.get("strategy_json"),
-            )
+            _ck = (latest.get("campaign_id"), str(latest.get("strategy_json") or ""))
+            prof_pre = _cad_prof_cache.get(_ck)
+            if prof_pre is None:
+                prof_pre = resolve_campaign_profile(
+                    campaign={
+                        "id": latest.get("campaign_id"),
+                        "icp_description": latest.get("icp_description") or "",
+                        "offer_description": latest.get("offer_description") or "",
+                        "name": latest.get("campaign_name") or "",
+                        "target_location": latest.get("location") or "",
+                        "strategy_json": latest.get("strategy_json"),
+                    },
+                    icp=latest.get("icp_description") or "",
+                    offer=latest.get("offer_description") or "",
+                    name=latest.get("campaign_name") or "",
+                    location=latest.get("location") or "",
+                    strategy_json=latest.get("strategy_json"),
+                )
+                _cad_prof_cache[_ck] = prof_pre
             em_low_pre = (latest.get("email") or "").strip().lower()
             em_dom_pre = em_low_pre.split("@", 1)[1] if "@" in em_low_pre else ""
             if (em_low_pre in bounced_emails) or (em_dom_pre in bounced_domains) or (
@@ -401,10 +413,17 @@ class SequenceManager:
                     )
             cad_wave.clear()
             cad_wave_accs.clear()
+            wave_can_send_cache.clear()
+            wave_cooldown_cache.clear()
             if any_sent and has_more:
                 await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
 
+        wave_can_send_cache: Dict[Tuple[Any, ...], bool] = {}
+        wave_cooldown_cache: Dict[int, bool] = {}
+
         for lead_idx_c, (lead_id, latest, timing, prof_cad) in enumerate(scored_interleaved):
+            if lead_idx_c > 0 and lead_idx_c % 25 == 0:
+                await asyncio.sleep(0)
             em_low = (latest.get("email") or "").strip().lower()
             em_dom = em_low.split("@", 1)[1] if "@" in em_low else ""
             if (em_dom in bounced_domains) or (
@@ -419,20 +438,6 @@ class SequenceManager:
                     ("UPDATE leads SET status = ? WHERE id = ?", (new_status, lead_id)),
                     ("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,)),
                 ])
-                continue
-            assigned_acc_id = latest.get("assigned_account_id")
-            if prof_cad.get("allowed_account_ids") and assigned_acc_id not in prof_cad["allowed_account_ids"]:
-                assigned_acc_id = None
-            allow_shared_c = not bool(prof_cad["strategy"].get("strict_inbox_isolation"))
-            if not safe_mailer.can_send_today(
-                account_id=assigned_acc_id,
-                allowed_account_ids=prof_cad["allowed_account_ids"],
-                account_tag=prof_cad["account_tag"],
-                allow_shared_fallback=allow_shared_c,
-            ):
-                continue
-            if assigned_acc_id and account_pool.is_account_in_cooldown(assigned_acc_id, min_cooldown_seconds=eff_cooldown):
-                held_cooldown += 1
                 continue
 
             last_step = latest["sequence_step"]
@@ -474,6 +479,35 @@ class SequenceManager:
                     held_outside_hours += 1
                     print(f"[Cadence] Holding Touch {next_step} for {latest['company_name']}: {tz_desc}")
                     continue
+
+                assigned_acc_id = latest.get("assigned_account_id")
+                if prof_cad.get("allowed_account_ids") and assigned_acc_id not in prof_cad["allowed_account_ids"]:
+                    assigned_acc_id = None
+                allow_shared_c = not bool(prof_cad["strategy"].get("strict_inbox_isolation"))
+                cs_key = (
+                    assigned_acc_id,
+                    tuple(sorted(int(x) for x in (prof_cad["allowed_account_ids"] or []))),
+                    prof_cad["account_tag"] or "",
+                    allow_shared_c,
+                )
+                if cs_key not in wave_can_send_cache:
+                    wave_can_send_cache[cs_key] = safe_mailer.can_send_today(
+                        account_id=assigned_acc_id,
+                        allowed_account_ids=prof_cad["allowed_account_ids"],
+                        account_tag=prof_cad["account_tag"],
+                        allow_shared_fallback=allow_shared_c,
+                    )
+                if not wave_can_send_cache[cs_key]:
+                    continue
+                if assigned_acc_id:
+                    if assigned_acc_id not in wave_cooldown_cache:
+                        wave_cooldown_cache[assigned_acc_id] = account_pool.is_account_in_cooldown(
+                            assigned_acc_id,
+                            min_cooldown_seconds=eff_cooldown,
+                        )
+                    if wave_cooldown_cache[assigned_acc_id]:
+                        held_cooldown += 1
+                        continue
 
                 c_r = get_connection()
                 try:
@@ -752,21 +786,35 @@ class SequenceManager:
             return True
 
         from zoneinfo import ZoneInfo
+        from core.campaign_profile import resolve_campaign_profile
         now_pt_new = datetime.now(ZoneInfo("America/Los_Angeles"))
         immediate_new = self._is_immediate_full_day_burst()
         late_catchup_new = immediate_new or (now_pt_new.hour >= 12) or (now_pt_new.hour >= 10 and rem_cap_now >= active_cnt * 12)
         scored_new_leads = []
         has_peak_new_peers = False
-        for lead in pending_new_leads:
-            from core.campaign_profile import resolve_campaign_profile
-            prof_new = resolve_campaign_profile(
-                campaign_id=lead.get("campaign_id"),
-                icp=lead.get("icp_description") or "",
-                offer=lead.get("offer_description") or "",
-                name=lead.get("campaign_name") or "",
-                location=lead.get("location") or "",
-                strategy_json=lead.get("strategy_json"),
-            )
+        _t1_prof_cache: Dict[Tuple[Any, str], Dict[str, Any]] = {}
+        for idx_t1, lead in enumerate(pending_new_leads):
+            if idx_t1 > 0 and idx_t1 % 25 == 0:
+                await asyncio.sleep(0)
+            _tk = (lead.get("campaign_id"), str(lead.get("strategy_json") or ""))
+            prof_new = _t1_prof_cache.get(_tk)
+            if prof_new is None:
+                prof_new = resolve_campaign_profile(
+                    campaign={
+                        "id": lead.get("campaign_id"),
+                        "icp_description": lead.get("icp_description") or "",
+                        "offer_description": lead.get("offer_description") or "",
+                        "name": lead.get("campaign_name") or "",
+                        "target_location": lead.get("location") or "",
+                        "strategy_json": lead.get("strategy_json"),
+                    },
+                    icp=lead.get("icp_description") or "",
+                    offer=lead.get("offer_description") or "",
+                    name=lead.get("campaign_name") or "",
+                    location=lead.get("location") or "",
+                    strategy_json=lead.get("strategy_json"),
+                )
+                _t1_prof_cache[_tk] = prof_new
             is_sendable_new = _passes_touch1_presend_shield(lead, prof_new)
             ind_hint = f"{lead.get('icp_description') or ''} {lead.get('campaign_name') or ''} {lead.get('company_name') or ''}"
             timing = evaluate_prospect_send_timing(
@@ -843,10 +891,15 @@ class SequenceManager:
                     )
             t1_wave.clear()
             t1_wave_accs.clear()
+            pool_ok_cache.clear()
             if any_sent and has_more:
                 await safe_mailer.wait_human_delay(active_accounts=active_cnt, catchup_mode=is_catchup)
 
+        pool_ok_cache: Dict[Tuple[Any, ...], bool] = {}
+
         for lead_idx_n, (lead, timing, prof_new) in enumerate(scored_new_leads):
+            if lead_idx_n > 0 and lead_idx_n % 25 == 0:
+                await asyncio.sleep(0)
             # Final pre-send verification & buyer shield right before Touch 1 dispatch
             if not _passes_touch1_presend_shield(lead, prof_new):
                 _exec_new_write([
@@ -865,11 +918,13 @@ class SequenceManager:
                 continue
 
             # Check if accounts in THIS campaign's pool still have capacity today (< effective limit)
-            if not safe_mailer.can_send_today(
-                allowed_account_ids=prof_new["allowed_account_ids"],
-                account_tag=prof_new["account_tag"],
-                allow_shared_fallback=allow_shared,
-            ):
+            if pool_key not in pool_ok_cache:
+                pool_ok_cache[pool_key] = safe_mailer.can_send_today(
+                    allowed_account_ids=prof_new["allowed_account_ids"],
+                    account_tag=prof_new["account_tag"],
+                    allow_shared_fallback=allow_shared,
+                )
+            if not pool_ok_cache[pool_key]:
                 print(f"[DailyCycle] Pool exhausted for campaign #{lead.get('campaign_id')} (tag={prof_new['account_tag'] or 'general'}). Skipping other leads in same pool.")
                 exhausted_pools.add(pool_key)
                 continue
