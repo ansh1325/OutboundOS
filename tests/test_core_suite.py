@@ -657,23 +657,21 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         learned = learn_campaign_reply_windows(campaign_id=cid, min_replies=3)
         self.assertTrue(any(s <= 13.0 <= e for s, e in learned), f"Expected ~13:00 in learned windows, got {learned}")
 
-        # 3. Holding off-peak (tier=1) when peak peers exist or next peak opens within <=120m
+        # 3. Standard Weekday 5 AM - Noon Local enforcement (post-noon holds, morning sends)
         mon_10_30_est = datetime(2026, 12, 7, 10, 30, tzinfo=zoneinfo.ZoneInfo("America/New_York"))
         with patch("core.timezone_helper.get_prospect_local_time", return_value=(mon_10_30_est, "America/New_York")):
-            timing = evaluate_prospect_send_timing("Atlanta, GA", industry="Water Damage Restoration", allow_sundays=True)
-            self.assertEqual(timing["tier"], 1)
-            self.assertEqual(timing["minutes_to_next_peak"], 90)
-            hold, _ = should_hold_for_audience_peak(timing, has_peak_peers=True, allow_late_catchup=False)
-            self.assertTrue(hold)
-            hold_late, _ = should_hold_for_audience_peak(timing, has_peak_peers=True, allow_late_catchup=True)
-            self.assertFalse(hold_late)
+            timing = evaluate_prospect_send_timing("Atlanta, GA", industry="Water Damage Restoration")
+            self.assertEqual(timing["tier"], 2)
+            self.assertTrue(timing["allowed"])
 
         mon_12_30_est = datetime(2026, 12, 7, 12, 30, tzinfo=zoneinfo.ZoneInfo("America/New_York"))
         with patch("core.timezone_helper.get_prospect_local_time", return_value=(mon_12_30_est, "America/New_York")):
-            timing_peak = evaluate_prospect_send_timing("Atlanta, GA", industry="Water Damage Restoration", allow_sundays=True)
-            self.assertEqual(timing_peak["tier"], 2)
-            hold_p, _ = should_hold_for_audience_peak(timing_peak, has_peak_peers=True, allow_late_catchup=False)
-            self.assertFalse(hold_p)
+            timing_noon = evaluate_prospect_send_timing("Atlanta, GA", industry="Water Damage Restoration")
+            self.assertFalse(timing_noon["allowed"])
+            self.assertEqual(timing_noon["tier"], 0)
+            timing_custom = evaluate_prospect_send_timing("Atlanta, GA", industry="Water Damage Restoration", strategy_json=json.dumps({"optimal_send_windows": [[12.0, 14.0]]}))
+            self.assertTrue(timing_custom["allowed"])
+            self.assertEqual(timing_custom["tier"], 2)
         _LEARNED_WINDOWS_CACHE.clear()
 
     def test_daily_digest_accuracy_no_fake_booked_meetings_or_truncated_greeting(self):
@@ -966,11 +964,12 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         p_job = resolve_campaign_profile(icp="Seed AI engineering teams hiring interns", offer="Built Python & multi-agent systems end-to-end")
 
         self.assertEqual(p_rest["mode"], "missed_call_restoration")
-        self.assertTrue(p_rest["allow_sundays"])
-        self.assertEqual(p_rest["max_cold_touches"], 4)
+        self.assertFalse(p_rest["allow_sundays"])
+        self.assertEqual(p_rest["max_cold_touches"], 5)
 
         self.assertEqual(p_b2b["mode"], "general_b2b")
         self.assertFalse(p_b2b["allow_sundays"])
+        self.assertEqual(p_b2b["max_cold_touches"], 5)
 
         self.assertEqual(p_job["mode"], "job_search")
         self.assertEqual(p_job["account_tag"], "career")
@@ -978,12 +977,15 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertTrue(p_job["allow_career_roles"])
         self.assertFalse(p_job["allow_sundays"])
 
-        # Sunday evaluation: restoration allows Sundays, job_search holds Sundays
+        # Weekends only (Sat & Sun held across ALL campaign modes)
         from datetime import datetime
         sun_dt = datetime(2026, 12, 13, 10, 0, 0)  # Sunday morning
+        sat_dt = datetime(2026, 12, 12, 10, 0, 0)  # Saturday morning
         with patch("core.timezone_helper.get_prospect_local_time", return_value=(sun_dt, "America/Los_Angeles")):
             self.assertFalse(evaluate_prospect_send_timing("San Francisco, CA", strategy_json='{"campaign_mode": "job_search"}')["allowed"])
-            self.assertTrue(evaluate_prospect_send_timing("San Francisco, CA", strategy_json='{"campaign_mode": "missed_call_restoration"}')["allowed"])
+            self.assertFalse(evaluate_prospect_send_timing("San Francisco, CA", strategy_json='{"campaign_mode": "missed_call_restoration"}')["allowed"])
+        with patch("core.timezone_helper.get_prospect_local_time", return_value=(sat_dt, "America/Los_Angeles")):
+            self.assertFalse(evaluate_prospect_send_timing("San Francisco, CA", strategy_json='{"campaign_mode": "missed_call_restoration"}')["allowed"])
 
         # Isolated account routing: career inbox strictly separated from general pool
         from database import add_email_account
@@ -1614,7 +1616,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             res_cd = asyncio.run(sequence_manager.run_daily_outreach_cycle())
         self.assertNotIn("dead@zombco.com", sent_to)
         self.assertNotIn("owner@blockedco.com", sent_to)
-        self.assertLessEqual(res_cd["effective_cooldown_seconds"], 420)
+        self.assertEqual(res_cd["effective_cooldown_seconds"], 600)
         self.assertTrue(_is_generic_brand("blog"))
 
     def test_hunter_redos_guard_and_multiphone_missed_call_delivery(self):
@@ -2967,22 +2969,15 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             def now(cls, tz=None):
                 return cls.fixed_now if tz is None else cls.fixed_now.astimezone(tz)
 
-        # 1. Early start (8 AM PT) stays human-paced >= 150s; midday late boot (11 AM PT) compresses to <= 135s;
-        #    afternoon catchup (4 PM PT) compresses to <= 120s so all 30/inbox finish before close
+        # 1. Enforces 10-minute (600s) spacing per inbox consistently across windows
         with patch("core.sequence_manager.datetime", _MockDatetime):
             _MockDatetime.fixed_now = _real_dt(2026, 12, 21, 8, 0, 0, tzinfo=pt_tz)
             cd_early = SequenceManager.compute_effective_cooldown_seconds(remaining_capacity=390, active_accounts=13)
-            self.assertGreaterEqual(cd_early, 150)
+            self.assertEqual(cd_early, 600)
 
             _MockDatetime.fixed_now = _real_dt(2026, 12, 21, 11, 0, 0, tzinfo=pt_tz)
             cd_midday_late = SequenceManager.compute_effective_cooldown_seconds(remaining_capacity=390, active_accounts=13)
-            self.assertGreaterEqual(cd_midday_late, 60)
-            self.assertLessEqual(cd_midday_late, 135)
-
-            _MockDatetime.fixed_now = _real_dt(2026, 12, 21, 16, 0, 0, tzinfo=pt_tz)
-            cd_afternoon = SequenceManager.compute_effective_cooldown_seconds(remaining_capacity=390, active_accounts=13)
-            self.assertGreaterEqual(cd_afternoon, 45)
-            self.assertLessEqual(cd_afternoon, 120)
+            self.assertEqual(cd_midday_late, 600)
 
         # 2. AutoScheduler honors 45s fast-catchup retry floor and deduplicates concurrent replenish calls
         acc_id = add_email_account("fast@catchup.io", "fast@catchup.io", "pw", daily_limit=30, is_warmup=0)
@@ -3009,8 +3004,8 @@ class TestAutonomousGTMAgent(unittest.TestCase):
              patch.object(auto_scheduler, "_run_autonomous_background_jobs", return_value=None):
             asyncio.run(auto_scheduler.trigger_cycle_now(trigger_source="test_fast"))
         fast_wait = (_real_dt.fromisoformat(auto_scheduler._held_retry_until.isoformat()) - _real_dt.now()).total_seconds()
-        self.assertGreater(fast_wait, 35.0)
-        self.assertLess(fast_wait, 75.0)
+        self.assertGreater(fast_wait, 70.0)
+        self.assertLess(fast_wait, 110.0)
 
         cid = save_campaign("Water Catchup", "24/7 intake", "Water restoration", "Dallas, TX", "{}")
         set_system_state("last_replenish_run", "")
@@ -3179,7 +3174,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         # Startup alert never says "Warmed" anywhere, and only shows ramp stage for stillwarming@
         self.assertNotIn("Warmed", startup_msg)
         self.assertIn("stillwarming@example.com", startup_msg)
-        self.assertRegex(startup_msg, r"Pure Warmup \(Day [56]/7")
+        self.assertRegex(startup_msg, r"3-Week Warmup \(Day [56]/21")
         self.assertIn("fastgrad@example.com", startup_msg)
         self.assertNotIn("Aged (Warmed)", account_pool.get_warmup_stage_label({"id": id_fast_grad, "status": "active", "is_warmup_enabled": 2}, days_active=16))
         self.assertNotIn("Warmed", account_pool.get_warmup_stage_label({"id": id_std_grad, "status": "active", "is_warmup_enabled": 1}, days_active=30))
@@ -3426,15 +3421,14 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             def now(cls, tz=None):
                 return cls.fixed_now if tz is None else cls.fixed_now.astimezone(tz)
 
-        # 1. Early start with 30/inbox must space ~3.75-4.5m/inbox so total time stays <=150 minutes
+        # 1. Pacing uses 10 minutes (600s) apart so 30/inbox fits cleanly inside 420-min (5 AM - Noon) weekday window
         with patch("core.sequence_manager.datetime", _MorningDT):
             cd_early = SequenceManager.compute_effective_cooldown_seconds(remaining_capacity=390, active_accounts=13)
-        self.assertGreaterEqual(cd_early, 150)
-        self.assertLessEqual(cd_early, 225)
-        self.assertLess(30 * (cd_early + 44), 150 * 60)
+        self.assertEqual(cd_early, 600)
+        self.assertLess(29 * (cd_early / 60.0), 420)
 
         # 2. When >=1 day (25h) elapsed since previous cold send, _is_immediate_full_day_burst() activates
-        #    and dispatches off-hours (tier=0) Touch 1 leads immediately on laptop open without stalling
+        #    inside valid weekday 5 AM - Noon hours (and NEVER violates tier=0 outside-hours holds)
         set_system_state("daily_immediate_burst_pt", "")
         acc_id = add_email_account("burst@testdom.io", "burst@testdom.io", "pw", daily_limit=30, is_warmup=0)
         cid = save_campaign("Water Burst", "Missed call backup", "Water damage restoration", "Dallas, TX")
@@ -3453,7 +3447,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             new_lid,
             "email",
             "los angeles after hours",
-            "Hey Joe,\n\nWhen all your trucks are out on active jobs in Los Angeles, most homeowners rarely wait for callbacks and call the next local listing.\n\nI built a quick working phone preview for Night Owl Restoration that automatically texts unanswered callers back for their street address and damage photos.\n\nWant me to send the live preview link to test on your own phone?\n\n- Ansh",
+            "Hey Joe,\n\nNothing changes with your existing phone number or crew routine, and your techs install zero new apps - our missed-call text catches unanswered callers for their address and damage photo while we only work with one restoration company per area in Los Angeles.\n\nOpen to a quick look at how it works?\n\n- Ansh",
             step=1,
         )
         account_pool.invalidate_cache()
@@ -3469,7 +3463,16 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             return {"new_replies_found": 0}
 
         try:
-            with patch("core.sequence_manager.evaluate_prospect_send_timing", return_value={"allowed": False, "is_peak": False, "tier": 0, "reason": "8:45 PM PST in America/Los_Angeles (Outside business hours)"}), \
+            # Tier 0 (outside weekday 5 AM - noon) MUST hold cleanly even with burst active
+            with patch("core.sequence_manager.evaluate_prospect_send_timing", return_value={"allowed": False, "is_peak": False, "tier": 0, "reason": "8:45 PM PST (Outside weekday 5 AM - noon)"}), \
+                 patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_send), \
+                 patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_fake_poll):
+                res_held = asyncio.run(sequence_manager.run_daily_outreach_cycle())
+            self.assertEqual(res_held["new_leads_contacted"], 0)
+            self.assertGreaterEqual(res_held["held_outside_hours"], 1)
+
+            # Tier 1 inside weekday window dispatches immediately
+            with patch("core.sequence_manager.evaluate_prospect_send_timing", return_value={"allowed": True, "is_peak": False, "tier": 1, "minutes_to_next_peak": 60, "reason": "8:30 AM PT Weekday window"}), \
                  patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_send), \
                  patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_fake_poll):
                 res = asyncio.run(sequence_manager.run_daily_outreach_cycle())
@@ -4548,12 +4551,12 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             conn_d.commit()
             conn_d.close()
 
-        # Also test Step 4 -> completed_no_reply archival (zero Step 5 sent)
-        l_done = save_lead(cid, {"company_name": "Four Touch Done Co", "email": "done@fourtouch.com", "location": "Dallas, TX"})
+        # Also test Step 5 (1 initial + 4 follow-ups) -> completed_no_reply archival (zero Step 6 sent)
+        l_done = save_lead(cid, {"company_name": "Four Followup Done Co", "email": "done@fourfollowups.com", "location": "Dallas, TX"})
         conn_a = get_connection()
         conn_a.execute(f"UPDATE email_accounts SET created_at = datetime('now', '-30 days') WHERE id IN ({','.join(str(x) for x in acc_ids)})")
         conn_a.execute("UPDATE leads SET status = 'contacted', assigned_account_id = ? WHERE id = ?", (acc_ids[0], l_done))
-        conn_a.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 't4', 'closing note', 4, 'sent', datetime('now', '-6 days'))", (l_done, acc_ids[0]))
+        conn_a.execute("INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 't5 dallas', 'closing note', 5, 'sent', datetime('now', '-6 days'))", (l_done, acc_ids[0]))
         conn_a.commit()
         conn_a.close()
         account_pool.invalidate_cache()
@@ -4570,9 +4573,8 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             txt_out = asyncio.run(telegram_dot.run_local_command("start work"))
         self.assertTrue(any("Start Work Activated" in m.get("text", "") for m in txt_out))
 
-        # Verify all 25 accounts send in parallel in ONE cycle, and l_done (at Step 4) archives to completed_no_reply
+        # Verify all 25 accounts send in parallel in ONE cycle, and l_done (at Step 5 = 4 follow-ups done) archives to completed_no_reply
         flush_calls = []
-        orig_wait = None
         async def _count_wait(*a, **kw):
             flush_calls.append(a)
             return None
@@ -4583,7 +4585,8 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         async def _no_poll(*a, **k):
             return {"new_replies_found": 0}
 
-        with patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_no_poll), \
+        with patch("core.sequence_manager.evaluate_prospect_send_timing", return_value={"allowed": True, "is_peak": True, "tier": 2, "reason": "Weekday morning"}), \
+             patch("core.imap_poller.imap_poller.poll_all_accounts", side_effect=_no_poll), \
              patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_ok_send), \
              patch("core.safe_mailer.safe_mailer.wait_human_delay", side_effect=_count_wait):
             res_cycle = asyncio.run(sequence_manager.run_daily_outreach_cycle())
@@ -4596,7 +4599,129 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         st_done = conn_v.execute("SELECT status FROM leads WHERE id = ?", (l_done,)).fetchone()["status"]
         conn_v.close()
         self.assertEqual(st_done, "completed_no_reply")
-        self.assertEqual(SequenceManager.CADENCE_INTERVALS.get(5), None)
+        self.assertEqual(SequenceManager.CADENCE_INTERVALS.get(5), 4)
+        self.assertIsNone(SequenceManager.CADENCE_INTERVALS.get(6))
+
+    def test_all_20_cold_email_fixes_end_to_end(self):
+        """Verify all 20 cold email deliverability, copy, timing, timezone booking, and backup failover fixes."""
+        import zoneinfo
+        from datetime import datetime, timedelta, timezone
+        from core.account_pool import account_pool
+        from core.clean_copywriter import generate_dynamic_touch1, sanitize_subject
+        from core.hunter_engine import score_email_confidence
+        from core.reply_agent import reply_agent
+        from core.safe_mailer import safe_mailer
+        from core.sales_qa_gate import sales_qa_gate
+        from core.sequence_manager import SequenceManager
+        from core.timezone_helper import evaluate_prospect_send_timing, suggest_two_exact_times_in_prospect_tz
+        from database import add_email_account, get_connection, save_campaign, save_lead, save_outreach
+
+        # Fixes #1, #2, #3: Hard max 30/inbox/day, 3-week (21d) wait for new inboxes, daily_limit > 30 clamped to 30
+        a_new = add_email_account("new3wk@test20.io", "new3wk@test20.io", "pw", daily_limit=50, is_warmup=1)
+        a_aged = add_email_account("aged30@test20.io", "aged30@test20.io", "pw", daily_limit=50, is_warmup=0)
+        a_bkp = add_email_account("backup1@test20.io", "backup1@test20.io", "pw", daily_limit=30, is_warmup=0, is_backup=True)
+        cid = save_campaign("Fix20", "Missed-call backup", "Water Damage Restoration", "Austin, TX")
+        l_hist = save_lead(cid, {"company_name": "Hist Co", "email": "h@hist.io"})
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-30 days') WHERE id IN (?, ?, ?)", (a_new, a_aged, a_bkp))
+        now_u = datetime.now(timezone.utc)
+        for d in range(1, 15):  # 15 active days < 21 days (3 weeks) -> must stay 0 cold emails!
+            conn.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', ?)",
+                (l_hist, a_new, (now_u - timedelta(days=d)).strftime("%Y-%m-%d %H:%M:%S")),
+            )
+        conn.commit()
+        acc_new_d = dict(conn.execute("SELECT * FROM email_accounts WHERE id = ?", (a_new,)).fetchone())
+        acc_aged_d = dict(conn.execute("SELECT * FROM email_accounts WHERE id = ?", (a_aged,)).fetchone())
+        acc_bkp_d = dict(conn.execute("SELECT * FROM email_accounts WHERE id = ?", (a_bkp,)).fetchone())
+        conn.close()
+        account_pool.invalidate_cache()
+        self.assertEqual(account_pool.calculate_effective_limit(acc_new_d), 0)  # Day 15 < 21 -> 0 cold!
+        self.assertEqual(account_pool.calculate_effective_limit(acc_aged_d), 30)  # Clamped strictly at 30 max!
+        self.assertEqual(account_pool.calculate_effective_limit(acc_bkp_d), 0)  # Backup standby reserves 0 cold quota
+
+        # Fix #4 & #5 & #8: 10-minute spacing (600s), Weekdays 5 AM - Noon only, Open Tracking OFF
+        self.assertFalse(settings.OPEN_TRACKING_ENABLED)
+        self.assertEqual(SequenceManager.compute_effective_cooldown_seconds(90, 3), 600)
+        sat_am = datetime(2026, 12, 12, 9, 0, tzinfo=zoneinfo.ZoneInfo("America/Chicago"))
+        mon_5am = datetime(2026, 12, 7, 5, 15, tzinfo=zoneinfo.ZoneInfo("America/Chicago"))
+        mon_noon = datetime(2026, 12, 7, 12, 5, tzinfo=zoneinfo.ZoneInfo("America/Chicago"))
+        with patch("core.timezone_helper.get_prospect_local_time", return_value=(sat_am, "America/Chicago")):
+            self.assertFalse(evaluate_prospect_send_timing("Austin, TX")["allowed"])
+        with patch("core.timezone_helper.get_prospect_local_time", return_value=(mon_5am, "America/Chicago")):
+            self.assertTrue(evaluate_prospect_send_timing("Austin, TX")["allowed"])
+        with patch("core.timezone_helper.get_prospect_local_time", return_value=(mon_noon, "America/Chicago")):
+            self.assertFalse(evaluate_prospect_send_timing("Austin, TX")["allowed"])
+
+        # Fixes #6, #7, #11, #12, #13, #14, #15, #16: Plain text, 0 links, lowercase town subject, real fact, fear first, 1/area, 1 easy ?, >=4 followups
+        with patch("core.clean_copywriter.llm.generate_json", side_effect=RuntimeError("offline")):
+            t1 = asyncio.run(generate_dynamic_touch1(
+                company_name="LoneStar Restoration",
+                city="Austin, TX",
+                decision_maker="Mike Ross",
+                pitch_angle="Noticed your site lists Mon-Fri office hours for flood cleanup.",
+                company_intel={"office_hours": "Mon-Fri 8am-5pm", "services": ["flood cleanup"]},
+                lead_idx=0,
+            ))
+        self.assertEqual(t1["subject"], t1["subject"].lower())
+        self.assertIn("austin", t1["subject"])
+        self.assertNotIn("http", t1["body"].lower())
+        self.assertEqual(t1["body"].count("?"), 1)
+        self.assertIn("one restoration company per area", t1["body"].lower())
+        self.assertTrue("nothing changes" in t1["body"].lower() or "stays the same" in t1["body"].lower())
+        self.assertEqual(sanitize_subject("QUICK CHECK!", "Acme Corp", city="Dallas, TX"), "quick check dallas")
+
+        qa_url = sales_qa_gate.grade_email("austin calls", "Hi Mike,\n\nCheck https://bad.link out?\n\n- Ansh", step=1)
+        self.assertFalse(qa_url["passed"])
+        self.assertIn("cold_url_in_body", qa_url["issues"])
+        qa_html = sales_qa_gate.grade_email("austin calls", "Hi Mike,\n\n<img src='x'>Open to chat?\n\n- Ansh", step=1)
+        self.assertFalse(qa_html["passed"])
+
+        # Fixes #9 & #10: Pre-flight verification, Hostinger unprobed role rejection, and <1% fleet bounce monitor
+        c_host, st_host, _ = score_email_confidence(
+            "info@mercerfloodsolutions.com",
+            {"domain": "mercerfloodsolutions.com", "mx_valid": True, "provider": "Hostinger / Namecheap", "has_spf": True, "has_dmarc": True, "forwarding_mx": False},
+            on_site=True,
+            smtp_state="unprobed",
+        )
+        self.assertEqual(st_host, "risky_unverified")
+        self.assertLessEqual(c_host, 50)
+        res_bad_addr = asyncio.run(safe_mailer.send_plain_email("469-466-2424info@icsrecon.com", "test", "body"))
+        self.assertFalse(res_bad_addr["success"])
+        self.assertTrue(res_bad_addr["bounced"])
+        self.assertIn("under_one_percent", account_pool.get_fleet_bounce_metrics())
+
+        # Fixes #17, #18, #19: Two exact times (not a link) in prospect's timezone, booking same day
+        reply_morning_ct_in_utc = datetime(2026, 12, 7, 15, 10, tzinfo=timezone.utc)  # 9:10 AM CT on Mon
+        slots = suggest_two_exact_times_in_prospect_tz("Austin, TX", now_utc=reply_morning_ct_in_utc)
+        self.assertTrue(slots["is_same_day"])
+        self.assertEqual(slots["tz_abbr"], "CT")
+        self.assertIn("today at", slots["slots_phrase"])
+        self.assertNotIn("http", slots["slots_phrase"])
+
+        l_meet = save_lead(cid, {"company_name": "LoneStar Restoration", "email": "mike@lonestar.io", "decision_maker": "Mike", "location": "Austin, TX"})
+        save_outreach(l_meet, "email", "austin after hours", t1["body"], step=1, status="sent", sent_at_now=True)
+        orig_cal = settings.CALCOM_LINK
+        settings.CALCOM_LINK = "https://calendly.com/example/15min"
+        try:
+            with patch("core.reply_agent.llm.generate_json", side_effect=RuntimeError("offline")):
+                rep_meet = asyncio.run(reply_agent.analyze_and_respond(
+                    l_meet, "Sure, when can we talk on the phone?", reply_from_email="mike@lonestar.io", dry_run=True
+                ))
+            self.assertEqual(rep_meet["intent"], "MEETING_READY")
+            self.assertNotIn("calendly.com", rep_meet["recommended_response"].lower())
+            self.assertIn("CT", rep_meet["recommended_response"])
+        finally:
+            settings.CALCOM_LINK = orig_cal
+
+        # Fix #20: Backup inbox auto-promotes to active when primary inbox is banned/paused
+        promoted = account_pool.promote_backup_inbox_if_needed(failed_account_id=a_aged, reason="test_ban_failover")
+        self.assertIsNotNone(promoted)
+        self.assertEqual(promoted["id"], a_bkp)
+        bkp_now = account_pool.get_account_by_id(a_bkp)
+        self.assertEqual(bkp_now["status"], "active")
+        self.assertEqual(int(bkp_now.get("is_backup") or 0), 0)
+        self.assertEqual(account_pool.calculate_effective_limit(bkp_now), 30)
 
 
 if __name__ == "__main__":

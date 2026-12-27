@@ -170,11 +170,11 @@ class TargetingChatManager:
                 f"Here is the exact math for **{wm['account_count']} inbox(es)**:\n\n"
                 f"• **P2P Warmup Capacity:** ~**{wm['p2p_warmup_per_inbox_per_day']} warmup emails/day** per inbox "
                 f"(**{wm['total_p2p_warmup_per_day']}/day** pool total) — {wm['note']}\n"
-                f"• **28-Day New Domain Ramp:** {wm['schedules']['28_day_new_domain']}\n"
-                f"• **14-Day Aged Domain Ramp:** {wm['schedules']['14_day_aged_domain']}\n"
-                f"• **No Warmup (Already Warmed):** {wm['schedules']['0_day_no_warmup']}\n"
-                f"• **Full Graduated Cold Capacity:** **{wm['graduated_cold_min_per_day']}–{wm['graduated_cold_max_per_day']} cold emails/day** (30–35/inbox).\n\n"
-                "To connect 1 to 100+ domains right now, click **Connect Domains** in the top bar or paste `email,password` lines right here!"
+                f"• **3-Week New Domain Warmup:** {wm['schedules']['28_day_new_domain']}\n"
+                f"• **Aged Domain Ramp:** {wm['schedules']['14_day_aged_domain']}\n"
+                f"• **Aged & Warmed (Full):** {wm['schedules']['0_day_no_warmup']}\n"
+                f"• **Hard Cap:** Max **{wm['graduated_cold_max_per_day']} cold emails/day** (strictly <= 30/inbox — add more inboxes to scale).\n\n"
+                "To connect 1 to 100+ domains or standby backup inboxes right now, click **Connect Domains** in the top bar or paste `email,password` lines right here!"
             )
             session["messages"].append({"role": "assistant", "content": reply})
             return {"session_id": sid, "reply": reply, "draft_plan": plan, "launched": False, "campaign_id": None}

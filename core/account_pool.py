@@ -24,8 +24,10 @@ class AccountPoolManager:
     - Organic daily variance and dynamic back-off protection
     """
 
-    SCHEDULE = [(7, 0), (14, 12), (21, 22), (28, 35)]
-    FAST_AGED_SCHEDULE = [(3, 10), (7, 20), (10, 26), (14, 35)]
+    SCHEDULE = [(21, 0), (24, 15), (27, 24), (28, 30)]
+    FAST_AGED_SCHEDULE = [(3, 10), (7, 20), (10, 26), (14, 30)]
+    DAILY_MAX_PER_INBOX = 30
+    DEFAULT_COOLDOWN_SECONDS = 600
 
     def __init__(self):
         self._health_log_last: Dict[int, float] = {}
@@ -142,8 +144,112 @@ class AccountPoolManager:
             "clean_last_7d": clean_last_7d
         }
 
+    def get_fleet_bounce_metrics(self) -> Dict[str, Any]:
+        """Tracks 7-day fleet-wide hard bounce rate and trips strict bounce protection cleanly before 1%."""
+        conn = get_connection()
+        try:
+            row = conn.execute("""
+            SELECT
+                SUM(CASE WHEN status IN ('sent', 'bounced') THEN 1 ELSE 0 END) AS total_sent_7d,
+                SUM(CASE WHEN status = 'bounced' THEN 1 ELSE 0 END) AS bounces_7d
+            FROM outreach
+            WHERE COALESCE(is_warmup, 0) = 0
+              AND status IN ('sent', 'bounced')
+              AND COALESCE(sent_at, created_at) >= datetime('now', '-7 days')
+            """).fetchone()
+        finally:
+            conn.close()
+        total = int((row["total_sent_7d"] if row else 0) or 0)
+        bounces = int((row["bounces_7d"] if row else 0) or 0)
+        rate = (bounces / total) if total > 0 else 0.0
+        return {
+            "total_sent_7d": total,
+            "bounces_7d": bounces,
+            "bounce_rate_7d": round(rate, 4),
+            "bounce_pct_7d": round(rate * 100.0, 2),
+            "under_one_percent": rate < 0.01,
+            "strict_bounce_shield": (total >= 25 and rate >= 0.008),
+        }
+
+    def promote_backup_inbox_if_needed(
+        self,
+        failed_account_id: Optional[int] = None,
+        reason: str = "primary_inbox_disabled",
+    ) -> Optional[Dict[str, Any]]:
+        """Automatically promotes the healthiest warmed standby backup inbox when a primary inbox pauses or gets banned."""
+        conn = get_connection()
+        promoted: Optional[Dict[str, Any]] = None
+        failed_email = ""
+        try:
+            if failed_account_id:
+                f_row = conn.execute("SELECT email FROM email_accounts WHERE id = ? LIMIT 1", (int(failed_account_id),)).fetchone()
+                if f_row:
+                    failed_email = str(f_row["email"] or "")
+            candidates = conn.execute("""
+            SELECT * FROM email_accounts
+            WHERE (status = 'backup' OR COALESCE(is_backup, 0) = 1)
+              AND status != 'auth_required'
+              AND id != COALESCE(?, -1)
+            ORDER BY
+                CASE WHEN health_status = 'healthy' THEN 0 ELSE 1 END ASC,
+                COALESCE(is_warmup_enabled, 1) ASC,
+                created_at ASC,
+                id ASC
+            """, (failed_account_id,)).fetchall()
+            ranked: List[Dict[str, Any]] = []
+            for r in candidates:
+                acc = dict(r)
+                if self.is_in_soak_period(acc, soak_hours=12.0):
+                    continue
+                mode = acc.get("is_warmup_enabled", 1)
+                if mode == 1 and self.get_account_active_days(int(acc["id"])) <= 21:
+                    continue
+                ranked.append(acc)
+            if not ranked:
+                for r in candidates:
+                    acc = dict(r)
+                    if not self.is_in_soak_period(acc, soak_hours=12.0):
+                        ranked.append(acc)
+                        break
+            if ranked:
+                pick = ranked[0]
+                conn.execute("""
+                UPDATE email_accounts
+                SET status = 'active',
+                    is_backup = 0,
+                    health_status = 'healthy',
+                    cooldown_until = NULL,
+                    last_error_message = NULL,
+                    health_reset_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """, (pick["id"],))
+                conn.commit()
+                promoted = pick
+                print(f"[BackupFailover] 🔄 Promoted standby backup inbox {pick['email']} to ACTIVE pool (reason: {reason}{f' replacing {failed_email}' if failed_email else ''}).")
+        finally:
+            conn.close()
+        if promoted:
+            self.invalidate_cache()
+            try:
+                import asyncio
+                from core.notifier import notifier
+                import html as _html
+                msg = (
+                    f"🔄 <b>Standby Backup Inbox Activated</b>\n\n"
+                    f"Promoted <code>{_html.escape(str(promoted['email']))}</code> to <b>ACTIVE</b> sending pool"
+                    + (f" after <code>{_html.escape(failed_email)}</code> stepped down ({_html.escape(reason)})." if failed_email else ".")
+                )
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(notifier.send_telegram_alert(msg, dedup_key=f"backup_promo_{promoted['id']}", dedup_hours=6))
+                except RuntimeError:
+                    pass
+            except Exception:
+                pass
+        return promoted
+
     def evaluate_health_gate(self, account: Dict[str, Any]) -> Dict[str, Any]:
-        """Evaluates HealthGate thresholds and transitions degraded/blocked accounts into 24h-72h warmup rest cleanly."""
+        """Evaluates strict 1% HealthGate bounce & sender-block thresholds and auto-promotes backup inboxes on pause."""
         health = self.get_account_health_metrics(account["id"])
         total_sent = health.get("total_sent_7d", 0)
         bounces = health.get("bounces_7d", 0)
@@ -151,14 +257,14 @@ class AccountPoolManager:
         blocks_rolling = health.get("blocks_7d_rolling", 0)
         recent_issues = (health.get("bounces_48h", 0) > 0) or (health.get("blocks_48h", 0) > 0)
 
-        critical_bounce = (bounces >= 3) if total_sent < 20 else (health["bounce_rate_7d"] > 0.08 and bounces >= 3)
-        warning_bounce = (bounces >= 2) if total_sent < 20 else (health["bounce_rate_7d"] > 0.03)
+        critical_bounce = (bounces >= 2) if total_sent < 25 else (health["bounce_rate_7d"] >= 0.02 and bounces >= 2)
+        warning_bounce = (bounces >= 2) if total_sent < 25 else (health["bounce_rate_7d"] >= 0.01)
         repeat_block_offender = (blocks_rolling >= 4) and ((health.get("blocks_48h", 0) > 0) or blocks >= 1)
         is_critical = (blocks >= 2) or critical_bounce or repeat_block_offender
         is_warning = (not is_critical) and (warning_bounce or blocks == 1 or blocks_rolling >= 4)
 
         tripped_cooldown = False
-        if is_critical and account.get("status") != "warmup_only":
+        if is_critical and account.get("status") not in ("warmup_only", "backup"):
             cooldown_hours = 72 if repeat_block_offender else 24
             print(
                 f"[HealthGate] 🚨 Account {account['email']} in critical state "
@@ -188,6 +294,7 @@ class AccountPoolManager:
             account["health_status"] = "degraded"
             self.invalidate_cache()
             tripped_cooldown = True
+            self.promote_backup_inbox_if_needed(failed_account_id=account["id"], reason="health_gate_cooldown")
         elif is_warning and recent_issues and account.get("health_status") != "degraded" and account.get("status") == "active":
             conn = get_connection()
             try:
@@ -264,6 +371,8 @@ class AccountPoolManager:
 
     def get_warmup_stage_label(self, account: Dict[str, Any], days_active: Optional[int] = None) -> str:
         """Human-readable warmup stage label for UI and API responses."""
+        if account.get("status") == "backup" or int(account.get("is_backup") or 0) == 1:
+            return "Backup Standby (Warmed Reserve)"
         if self.is_in_soak_period(account, soak_hours=12.0):
             return "12h Soak Period (Resting - Zero Outbound)"
         if account.get("status") == "warmup_only":
@@ -272,24 +381,22 @@ class AccountPoolManager:
             return "Paused (Health Gate)"
         mode = account.get("is_warmup_enabled", 1)
         if mode == 0:
-            return "Aged & Active (Full)"
+            return "Aged & Active (30/d Max)"
         days = days_active if days_active is not None else self.get_account_active_days(account["id"])
         if mode == 2:
-            return f"Aged Ramp (Day {days}/14)" if days <= 14 else "Aged & Active (Full)"
-        if days <= 7:
-            return f"Pure Warmup (Day {days}/7 - No Cold)"
-        return f"Warmup (Day {days}/28)" if days <= 28 else "Aged & Active (Full)"
+            return f"Aged Ramp (Day {days}/14)" if days <= 14 else "Aged & Active (30/d Max)"
+        if days <= 21:
+            return f"3-Week Warmup (Day {days}/21 - No Cold)"
+        return f"Warmup Ramp (Day {days}/28)" if days <= 28 else "Aged & Active (30/d Max)"
 
     def calculate_effective_limit(self, account: Dict[str, Any]) -> int:
         """
         Calculates today's safe send limit using Health-Gated active-day ramping:
-        - status != 'active' -> 0
-        - is_warmup_enabled == 0 -> Aged & Active (28-30/day)
-        - is_warmup_enabled == 2 -> Old Dormant 10 active-day ramp (10 -> 18 -> 25 -> 30)
-        - is_warmup_enabled == 1 -> Brand New 28 active-day ramp (5 -> 10 -> 18 -> 25 -> 30)
-        - Health Gate: pauses or halves volume if cold bounce/block thresholds are exceeded
+        - Hard ceiling: NEVER exceeds 30 cold emails/day per inbox (add more inboxes to scale!)
+        - New inboxes wait 3 full weeks (Days 1-21 = 0 cold emails, pure P2P warmup)
+        - Health Gate: pauses or halves volume if >=1% bounce or block thresholds are exceeded
         """
-        if account.get("status", "active") != "active":
+        if account.get("status", "active") != "active" or int(account.get("is_backup") or 0) == 1:
             return 0
 
         # Mandatory 12-Hour Soak Period for brand-new inboxes
@@ -311,26 +418,25 @@ class AccountPoolManager:
                 except Exception:
                     pass
 
-        max_limit = account.get("daily_limit", 30) or 30
+        max_limit = min(self.DAILY_MAX_PER_INBOX, max(1, int(account.get("daily_limit", 30) or 30)))
         warmup_mode = account.get("is_warmup_enabled", 1)
         if warmup_mode is None:
             warmup_mode = 1
 
         days_active = self.get_account_active_days(account["id"])
 
-        day_rng = random.Random(f"{account.get('id')}:{datetime.now(PACIFIC_TZ).date().isoformat()}")
-
         if warmup_mode == 0:
-            base_limit = max(30, max_limit)
+            base_limit = max_limit
         elif warmup_mode == 2:
             base_limit = next((cap for end, cap in self.FAST_AGED_SCHEDULE if days_active <= end), max_limit)
         else:
             base_limit = next((cap for end, cap in self.SCHEDULE if days_active <= end), max_limit)
 
+        base_limit = min(max_limit, base_limit)
         if base_limit == 0:
             return 0
 
-        # 2. Health Gate: Auto-pause or throttle dynamically if account shows trouble
+        # 2. Health Gate: Auto-pause or throttle dynamically if account exceeds strict 1% bounce / block rate
         gate = self.evaluate_health_gate(account)
         health = gate["health"]
         bounces = health.get("bounces_7d", 0)
@@ -345,24 +451,19 @@ class AccountPoolManager:
             if now_mono - last_warn >= 1800.0:
                 self._health_log_last[acc_id] = now_mono
                 print(f"[HealthGate] ⚠️ Account {account['email']} degraded (Bounces: {bounces}, Blocks: {blocks}). Dropping daily volume by 50%.")
-            base_limit = max(3, base_limit // 2)
+            base_limit = max(3, min(max_limit, base_limit // 2))
 
         if warmup_mode == 0:
-            if gate["warning"]:
-                return max(3, min(max_limit, base_limit))
-            # Healthy aged inboxes send at least 30/day (30-32 organic variance, well below Google's 50/day cap)
-            return max(30, min(max(32, max_limit), max_limit + day_rng.choice([0, 1, 2])))
-
-        if base_limit == 0:
-            return 0
+            return max(3, min(max_limit, base_limit))
 
         is_fully_warmed = (
             not gate["warning"]
             and ((warmup_mode == 2 and days_active > 14) or (warmup_mode == 1 and days_active > 28))
         )
         if is_fully_warmed:
-            return max(30, min(max(32, max_limit), max_limit + day_rng.choice([0, 1, 2])))
+            return max_limit
 
+        day_rng = random.Random(f"{account.get('id')}:{datetime.now(PACIFIC_TZ).date().isoformat()}")
         daily_variance = day_rng.choice([-1, 0, 1])
         effective_limit = max(3, min(max_limit, base_limit + daily_variance))
         return effective_limit
@@ -601,8 +702,8 @@ class AccountPoolManager:
 
         return recovered
 
-    def is_account_in_cooldown(self, account_id: int, min_cooldown_seconds: int = 240) -> bool:
-        """Returns True if the specific active account sent an email within the last min_cooldown_seconds (plus jitter)."""
+    def is_account_in_cooldown(self, account_id: int, min_cooldown_seconds: int = 600) -> bool:
+        """Returns True if the specific active account sent an email within the last 10m (min_cooldown_seconds) + jitter."""
         conn = get_connection()
         try:
             cursor = conn.cursor()
@@ -621,7 +722,7 @@ class AccountPoolManager:
                 last_dt = last_dt.astimezone(timezone.utc).replace(tzinfo=None)
             now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
             elapsed = (now_utc - last_dt).total_seconds()
-            account_jitter = min_cooldown_seconds + ((row["id"] * 11) % 45)
+            account_jitter = min_cooldown_seconds + ((row["id"] * 7) % 30)
             return elapsed < account_jitter
         except Exception:
             return False
@@ -667,7 +768,7 @@ class AccountPoolManager:
 
     def get_next_available_account(
         self,
-        min_cooldown_seconds: int = 240,
+        min_cooldown_seconds: int = 600,
         exclude_account_ids: Optional[Set[int]] = None,
         allowed_account_ids: Optional[List[int]] = None,
         account_tag: Optional[str] = None,
@@ -676,15 +777,14 @@ class AccountPoolManager:
     ) -> Optional[Dict[str, Any]]:
         """
         Independent Per-Account Pacing & Interleaving Round-Robin Selector:
-        - Evaluates each inbox independently (Account A and Account B have zero relation).
-        - Supports campaign-scoped inbox isolation via allowed_account_ids or account_tag
-          (so personal job/career inboxes never mix with bulk cold-agency domains).
+        - Evaluates each inbox independently with >= 10 min spacing (600s default).
+        - Excludes standby backup inboxes unless promoted into active pool.
         """
         self.check_and_resume_cooldown_accounts()
         conn = get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM email_accounts WHERE status = 'active' ORDER BY id ASC")
+            cursor.execute("SELECT * FROM email_accounts WHERE status = 'active' AND COALESCE(is_backup, 0) = 0 ORDER BY id ASC")
             accounts = [dict(r) for r in cursor.fetchall()]
         finally:
             conn.close()
@@ -726,7 +826,7 @@ class AccountPoolManager:
             except Exception:
                 elapsed = 999999
 
-            account_jitter = min_cooldown_seconds + ((acc["id"] * 11) % 45)
+            account_jitter = min_cooldown_seconds + ((acc["id"] * 7) % 30)
             if elapsed >= account_jitter:
                 ready_accounts.append(acc)
 
@@ -754,7 +854,7 @@ class AccountPoolManager:
 
     def get_min_wait_for_available_account(
         self,
-        min_cooldown_seconds: int = 240,
+        min_cooldown_seconds: int = 600,
         exclude_account_ids: Optional[Set[int]] = None,
         allowed_account_ids: Optional[List[int]] = None,
         account_tag: Optional[str] = None,
@@ -767,7 +867,7 @@ class AccountPoolManager:
         conn = get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM email_accounts WHERE status = 'active' ORDER BY id ASC")
+            cursor.execute("SELECT * FROM email_accounts WHERE status = 'active' AND COALESCE(is_backup, 0) = 0 ORDER BY id ASC")
             accounts = [dict(r) for r in cursor.fetchall()]
         finally:
             conn.close()
@@ -805,7 +905,7 @@ class AccountPoolManager:
             except Exception:
                 return 0.0
 
-            account_jitter = min_cooldown_seconds + ((acc["id"] * 11) % 45)
+            account_jitter = min_cooldown_seconds + ((acc["id"] * 7) % 30)
             wait_sec = max(0.0, account_jitter - elapsed)
             if min_wait is None or wait_sec < min_wait:
                 min_wait = wait_sec
@@ -845,6 +945,7 @@ class AccountPoolManager:
         total_sent_today = 0
         total_remaining = 0
         degraded_count = 0
+        backup_count = 0
         custom_domain_accounts = 0
         freemail_accounts = 0
         account_summaries = []
@@ -855,16 +956,19 @@ class AccountPoolManager:
                 custom_domain_accounts += 1
             else:
                 freemail_accounts += 1
+            is_bkp = bool(acc.get("status") == "backup" or int(acc.get("is_backup") or 0) == 1)
+            if is_bkp:
+                backup_count += 1
             days_active = self.get_account_active_days(acc["id"])
             limit = self.calculate_effective_limit(acc)
             stage_label = self.get_warmup_stage_label(acc, days_active)
             status = acc.get("status", "active")
-            if acc.get("health_status") == "degraded" or status != "active":
+            if acc.get("health_status") == "degraded" or (status not in ("active", "backup")):
                 degraded_count += 1
             sent = self.get_account_sent_today(acc["id"])
             warmup_sent = self.get_account_warmup_sent_today(acc["id"])
-            rem = max(0, limit - sent) if status == "active" else 0
-            if status == "active":
+            rem = max(0, limit - sent) if (status == "active" and not is_bkp) else 0
+            if status == "active" and not is_bkp:
                 total_capacity += limit
                 total_remaining += rem
             total_sent_today += sent
@@ -882,19 +986,25 @@ class AccountPoolManager:
                 "active_days": days_active,
                 "stage": stage_label,
                 "account_tag": str(acc.get("account_tag") or "general"),
+                "is_backup": is_bkp,
                 "is_custom_domain": is_custom_dom,
                 "last_error": acc.get("last_error_message"),
                 "status": status
             })
 
+        fleet_bounce = self.get_fleet_bounce_metrics()
         summary = {
             "total_accounts": len(accounts),
+            "backup_accounts": backup_count,
             "degraded_accounts": degraded_count,
             "custom_domain_accounts": custom_domain_accounts,
             "freemail_accounts": freemail_accounts,
             "total_capacity_today": total_capacity,
             "total_sent_today": total_sent_today,
             "remaining_capacity": total_remaining,
+            "max_per_inbox": self.DAILY_MAX_PER_INBOX,
+            "fleet_bounce_metrics": fleet_bounce,
+            "scaling_note": "Max 30 emails/inbox/day — add more inboxes to scale daily volume safely.",
             "accounts": account_summaries
         }
         if not is_scoped:

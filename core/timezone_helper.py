@@ -211,123 +211,98 @@ def get_prospect_local_time(location: str) -> Tuple[datetime, str]:
     return prospect_now, tz_str
 
 INDUSTRY_PEAK_WINDOWS = {
-    # 1. Healthcare, Dental & Clinical:
-    # Before morning patient block (7:30-9:15 AM), lunch break (12:00-1:30 PM), post-clinic desk hours (5:00-7:30 PM)
-    "dental": [(7.5, 9.25), (12.0, 13.5), (17.0, 19.5)],
-    "dentist": [(7.5, 9.25), (12.0, 13.5), (17.0, 19.5)],
-    "orthodont": [(7.5, 9.25), (12.0, 13.5), (17.0, 19.5)],
-    "medical": [(7.5, 9.25), (12.0, 13.5), (17.0, 19.5)],
-    "doctor": [(7.5, 9.25), (12.0, 13.5), (17.0, 19.5)],
-    "clinic": [(7.5, 9.25), (12.0, 13.5), (17.0, 19.5)],
-    "chiropract": [(7.5, 9.0), (12.0, 13.5), (17.0, 19.0)],
-    "physical therapy": [(7.5, 9.0), (12.0, 13.5), (17.0, 19.0)],
-    "physio": [(7.5, 9.0), (12.0, 13.5), (17.0, 19.0)],
-    "medspa": [(8.5, 10.0), (12.5, 14.0), (17.0, 19.0)],
-    "dermatol": [(8.0, 9.5), (12.0, 13.5), (17.0, 19.0)],
-    "vet": [(7.0, 8.5), (12.5, 14.0), (17.5, 19.5)],
-    "optometr": [(8.0, 9.5), (12.5, 14.0), (17.0, 19.0)],
+    # All standard industries strictly operate inside Weekdays 5:00 AM - 12:00 PM (Noon) local time.
+    "dental": [(6.0, 9.25), (9.25, 11.95)],
+    "dentist": [(6.0, 9.25), (9.25, 11.95)],
+    "orthodont": [(6.0, 9.25), (9.25, 11.95)],
+    "medical": [(6.0, 9.25), (9.25, 11.95)],
+    "doctor": [(6.0, 9.25), (9.25, 11.95)],
+    "clinic": [(6.0, 9.25), (9.25, 11.95)],
+    "chiropract": [(6.0, 9.25), (9.25, 11.95)],
+    "physical therapy": [(6.0, 9.25), (9.25, 11.95)],
+    "physio": [(6.0, 9.25), (9.25, 11.95)],
+    "medspa": [(7.0, 11.95)],
+    "dermatol": [(7.0, 11.95)],
+    "vet": [(6.0, 9.0), (9.0, 11.95)],
+    "optometr": [(7.0, 11.95)],
 
-    # 2. Blue-Collar & Home Services (aligned with real field-trade reply peaks):
-    # Morning office prep before field dispatch (7:30-9:30 AM), midday lunch desk check (12:00-1:45 PM),
-    # and end-of-day invoicing wrap-up (4:30-6:45 PM)
-    "water damage": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "restoration": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "mitigation": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "remediation": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "roofing": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "roofer": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "hvac": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "plumbing": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "plumber": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "electric": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "contractor": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "landscap": [(7.0, 9.0), (12.0, 13.5), (16.5, 18.75)],
-    "paint": [(7.5, 9.5), (12.0, 13.75), (16.5, 18.75)],
-    "pest": [(7.5, 9.25), (12.0, 13.5), (16.5, 18.75)],
-    "solar": [(7.5, 9.25), (12.5, 14.0), (16.5, 19.0)],
-    "pool": [(7.5, 9.25), (12.0, 13.5), (16.5, 18.75)],
-    "construction": [(7.5, 9.25), (12.0, 13.5), (16.5, 18.75)],
+    # Blue-Collar & Home Services: peak inbox reading before field dispatch & mid-morning desk check (5:00 AM - 12:00 PM)
+    "water damage": [(5.0, 9.25), (9.25, 11.95)],
+    "restoration": [(5.0, 9.25), (9.25, 11.95)],
+    "mitigation": [(5.0, 9.25), (9.25, 11.95)],
+    "remediation": [(5.0, 9.25), (9.25, 11.95)],
+    "roofing": [(5.0, 9.25), (9.25, 11.95)],
+    "roofer": [(5.0, 9.25), (9.25, 11.95)],
+    "hvac": [(5.0, 9.25), (9.25, 11.95)],
+    "plumbing": [(5.0, 9.25), (9.25, 11.95)],
+    "plumber": [(5.0, 9.25), (9.25, 11.95)],
+    "electric": [(5.0, 9.25), (9.25, 11.95)],
+    "contractor": [(5.0, 9.25), (9.25, 11.95)],
+    "landscap": [(5.0, 8.75), (8.75, 11.95)],
+    "paint": [(5.5, 9.25), (9.25, 11.95)],
+    "pest": [(5.5, 9.25), (9.25, 11.95)],
+    "solar": [(6.0, 9.25), (9.25, 11.95)],
+    "pool": [(6.0, 9.25), (9.25, 11.95)],
+    "construction": [(5.5, 9.0), (9.0, 11.95)],
 
-    # 3. Real Estate & Property Management:
-    # Morning desk block (8:30-10:00 AM), between afternoon showings (1:00-2:30 PM), evening contract review (6:00-7:45 PM)
-    "real estate": [(8.5, 10.0), (13.0, 14.5), (18.0, 19.75)],
-    "realtor": [(8.5, 10.0), (13.0, 14.5), (18.0, 19.75)],
-    "broker": [(8.5, 10.0), (13.0, 14.5), (18.0, 19.75)],
-    "property manage": [(8.5, 10.5), (13.5, 15.5)],
+    "real estate": [(7.0, 10.0), (10.0, 11.95)],
+    "realtor": [(7.0, 10.0), (10.0, 11.95)],
+    "broker": [(7.0, 10.0), (10.0, 11.95)],
+    "property manage": [(7.0, 10.0), (10.0, 11.95)],
 
-    # 4. SaaS, Technology & Startups:
-    # After morning Slack/standups (9:30-11:30 AM) and afternoon focus block (14:00-16:30 PM)
-    "saas": [(9.5, 11.5), (14.0, 16.5)],
-    "software": [(9.5, 11.5), (14.0, 16.5)],
-    "tech": [(9.5, 11.5), (14.0, 16.5)],
-    "startup": [(9.5, 11.5), (14.0, 16.5)],
-    "ai": [(9.5, 11.5), (14.0, 16.5)],
+    "saas": [(7.5, 10.0), (10.0, 11.95)],
+    "software": [(7.5, 10.0), (10.0, 11.95)],
+    "tech": [(7.5, 10.0), (10.0, 11.95)],
+    "startup": [(7.5, 10.0), (10.0, 11.95)],
+    "ai": [(7.5, 10.0), (10.0, 11.95)],
 
-    # 5. Legal & Professional:
-    # Before morning court/hearings (8:00-9:45 AM) and after court adjournment/memos (16:30-18:30 PM)
-    "law": [(8.0, 9.75), (13.5, 15.0), (16.5, 18.5)],
-    "legal": [(8.0, 9.75), (13.5, 15.0), (16.5, 18.5)],
-    "attorney": [(8.0, 9.75), (13.5, 15.0), (16.5, 18.5)],
-    "lawyer": [(8.0, 9.75), (13.5, 15.0), (16.5, 18.5)],
+    "law": [(6.5, 9.5), (9.5, 11.95)],
+    "legal": [(6.5, 9.5), (9.5, 11.95)],
+    "attorney": [(6.5, 9.5), (9.5, 11.95)],
+    "lawyer": [(6.5, 9.5), (9.5, 11.95)],
 
-    # 6. Finance, Accounting & Insurance:
-    # Early morning briefing (8:00-9:30 AM) & post-market close (16:00-17:45 PM)
-    "cpa": [(8.0, 9.5), (16.0, 17.75)],
-    "account": [(8.0, 9.5), (16.0, 17.75)],
-    "bookkeep": [(8.5, 10.5), (14.0, 16.0)],
-    "tax": [(8.0, 9.5), (16.0, 17.75)],
-    "wealth": [(7.75, 9.25), (16.25, 17.75)],
-    "financial": [(8.0, 9.5), (16.0, 17.75)],
-    "insurance": [(8.5, 10.5), (13.5, 15.5)],
+    "cpa": [(6.5, 9.5), (9.5, 11.95)],
+    "account": [(6.5, 9.5), (9.5, 11.95)],
+    "bookkeep": [(7.0, 10.0), (10.0, 11.95)],
+    "tax": [(6.5, 9.5), (9.5, 11.95)],
+    "wealth": [(6.5, 9.5), (9.5, 11.95)],
+    "financial": [(6.5, 9.5), (9.5, 11.95)],
+    "insurance": [(7.0, 10.0), (10.0, 11.95)],
 
-    # 7. Hospitality, Restaurants & Bars:
-    # Strictly afternoon lull between lunch & dinner service (14:00-16:45 PM). NEVER lunch rush (11:30-14:00) or dinner service (17:00+)
-    "restaurant": [(14.0, 16.75)],
-    "bar": [(14.0, 16.75)],
-    "cafe": [(14.0, 16.75)],
-    "bakery": [(13.5, 16.0)],
-    "cater": [(14.0, 16.75)],
-    "hospitality": [(9.0, 11.0), (14.0, 16.5)],
-    "hotel": [(9.0, 11.0), (14.0, 16.5)],
+    "restaurant": [(7.5, 11.25)],
+    "bar": [(8.0, 11.25)],
+    "cafe": [(8.5, 11.25)],
+    "bakery": [(8.5, 11.25)],
+    "cater": [(8.0, 11.25)],
+    "hospitality": [(8.0, 11.5)],
+    "hotel": [(7.5, 11.5)],
 
-    # 8. Fitness, Gyms & Studios:
-    # Between early morning training rush and evening crowd (6:30-8:00 AM & 13:30-15:45 PM)
-    "gym": [(6.5, 8.0), (13.5, 15.75)],
-    "fitness": [(6.5, 8.0), (13.5, 15.75)],
-    "crossfit": [(6.5, 8.0), (13.5, 15.75)],
-    "yoga": [(7.0, 8.5), (13.5, 15.75)],
-    "trainer": [(6.5, 8.0), (13.5, 15.75)],
-    "pilates": [(7.0, 8.5), (13.5, 15.75)],
+    "gym": [(5.0, 8.5), (8.5, 11.95)],
+    "fitness": [(5.0, 8.5), (8.5, 11.95)],
+    "crossfit": [(5.0, 8.5), (8.5, 11.95)],
+    "yoga": [(6.0, 9.0), (9.0, 11.95)],
+    "trainer": [(5.0, 8.5), (8.5, 11.95)],
+    "pilates": [(6.0, 9.0), (9.0, 11.95)],
 
-    # 9. Automotive:
-    # Before bays open (7:00-8:30 AM) & closing out tickets (16:30-18:30 PM)
-    "auto repair": [(7.0, 8.5), (16.5, 18.5)],
-    "mechanic": [(7.0, 8.5), (16.5, 18.5)],
-    "body shop": [(7.0, 8.5), (16.5, 18.5)],
-    "dealership": [(9.0, 10.5), (15.0, 17.0)],
-    "towing": [(7.0, 8.5), (16.5, 18.5)],
+    "auto repair": [(6.0, 9.0), (9.0, 11.95)],
+    "mechanic": [(6.0, 9.0), (9.0, 11.95)],
+    "body shop": [(6.0, 9.0), (9.0, 11.95)],
+    "dealership": [(7.0, 10.0), (10.0, 11.95)],
+    "towing": [(5.5, 9.0), (9.0, 11.95)],
 
-    # 10. Logistics, Freight & Trucking:
-    # Dispatch cycles (6:30-8:00 AM & 12:30-14:00 PM & 16:30-18:00 PM)
-    "logistics": [(6.5, 8.0), (12.5, 14.0), (16.5, 18.0)],
-    "freight": [(6.5, 8.0), (12.5, 14.0), (16.5, 18.0)],
-    "trucking": [(6.5, 8.0), (12.5, 14.0), (16.5, 18.0)],
+    "logistics": [(5.5, 8.5), (8.5, 11.95)],
+    "freight": [(5.5, 8.5), (8.5, 11.95)],
+    "trucking": [(5.5, 8.5), (8.5, 11.95)],
 
-    # 11. Commercial Cleaning & Janitorial:
-    # Mid-day management block before evening crew shifts (9:00-11:30 AM & 14:00-16:00 PM)
-    "cleaning": [(9.0, 11.5), (14.0, 16.0)],
-    "janitor": [(9.0, 11.5), (14.0, 16.0)],
+    "cleaning": [(7.5, 11.95)],
+    "janitor": [(7.5, 11.95)],
 
-    # 12. E-Commerce & Retail:
-    # Morning order review (10:00-12:00 PM) & afternoon strategy (15:00-17:00 PM)
-    "ecommerce": [(10.0, 12.0), (15.0, 17.0)],
-    "e-commerce": [(10.0, 12.0), (15.0, 17.0)],
-    "retail": [(10.0, 12.0), (15.0, 17.0)],
+    "ecommerce": [(8.0, 11.95)],
+    "e-commerce": [(8.0, 11.95)],
+    "retail": [(8.0, 11.95)],
 
-    # 13. Architecture & Engineering:
-    # Project design & site review blocks (8:30-10:30 AM & 15:30-17:30 PM)
-    "architect": [(8.5, 10.5), (15.5, 17.5)],
-    "engineering": [(8.5, 10.5), (15.5, 17.5)],
+    "architect": [(7.5, 11.95)],
+    "engineering": [(7.5, 11.95)],
 }
 
 def detect_industry_hint(text: str) -> Optional[str]:
@@ -345,11 +320,11 @@ def detect_industry_hint(text: str) -> Optional[str]:
 _LEARNED_WINDOWS_CACHE: Dict[Optional[int], Tuple[float, List[Tuple[float, float]]]] = {}
 
 
-def _merge_windows(windows: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+def _merge_windows(windows: List[Tuple[float, float]], max_end: float = 20.5) -> List[Tuple[float, float]]:
     clean: List[Tuple[float, float]] = []
     for s, e in windows:
         try:
-            sf, ef = round(max(6.0, float(s)), 2), round(min(20.5, float(e)), 2)
+            sf, ef = round(max(5.0, float(s)), 2), round(min(float(max_end), float(e)), 2)
         except Exception:
             continue
         if ef > sf:
@@ -398,7 +373,7 @@ def parse_custom_send_windows(strategy_json: Optional[str]) -> List[Tuple[float,
         w = _parse_window_item(entry)
         if w:
             parsed.append(w)
-    return _merge_windows(parsed)
+    return _merge_windows(parsed, max_end=20.5)
 
 
 def learn_campaign_reply_windows(campaign_id: Optional[int] = None, min_replies: int = 4) -> List[Tuple[float, float]]:
@@ -527,19 +502,18 @@ def resolve_audience_windows(
     industry_wins = list(INDUSTRY_PEAK_WINDOWS[matched_key]) if matched_key else []
 
     if custom_wins:
-        windows = _merge_windows(custom_wins + learned_wins)
+        windows = _merge_windows(custom_wins + learned_wins, max_end=20.5)
         source = "custom+learned" if learned_wins else "custom"
-    elif industry_wins and learned_wins:
-        windows = _merge_windows(industry_wins + learned_wins)
-        source = "learned+industry"
     elif industry_wins:
-        windows = _merge_windows(industry_wins)
-        source = "industry"
+        morning_learned = _merge_windows([w for w in learned_wins if w[0] < 12.0], max_end=12.0)
+        windows = _merge_windows(industry_wins + morning_learned, max_end=12.0)
+        source = "learned+industry" if morning_learned else "industry"
     elif learned_wins:
-        windows = list(learned_wins)
-        source = "learned"
+        morning_learned = _merge_windows([w for w in learned_wins if w[0] < 12.0], max_end=12.0)
+        windows = morning_learned or [(5.0, 12.0)]
+        source = "learned" if morning_learned else "default"
     else:
-        windows = [(8.5, 11.25), (13.5, 16.25)]
+        windows = [(5.0, 12.0)]
         source = "default"
 
     return {
@@ -559,10 +533,8 @@ def evaluate_prospect_send_timing(
     strict_peak: bool = False,
 ) -> Dict[str, Any]:
     """
-    Evaluates prospect local time against audience-custom & learned peak reply windows.
-    tier=2: Inside audience's Peak Reply Window right now.
-    tier=1: Inside general safe daytime hours fallback (allowed unless strict_peak=True).
-    tier=0: Outside safe sending hours -> hold.
+    Evaluates prospect local time: Weekdays only (Mon-Fri) from 5:00 AM to 12:00 PM (Noon)
+    in the prospect's local timezone (unless explicitly overridden in strategy_json).
     """
     from config import settings
     if allow_sundays is None:
@@ -576,9 +548,9 @@ def evaluate_prospect_send_timing(
                 )
                 allow_sundays = bool(prof.get("allow_sundays"))
             except Exception:
-                allow_sundays = getattr(settings, "SEND_ON_SUNDAYS", True)
+                allow_sundays = getattr(settings, "SEND_ON_SUNDAYS", False)
         else:
-            allow_sundays = getattr(settings, "SEND_ON_SUNDAYS", True)
+            allow_sundays = getattr(settings, "SEND_ON_SUNDAYS", False)
 
     prospect_now, tz_name = get_prospect_local_time(location)
     hour_decimal = prospect_now.hour + (prospect_now.minute / 60.0)
@@ -586,31 +558,30 @@ def evaluate_prospect_send_timing(
     aud = resolve_audience_windows(industry=industry, campaign_id=campaign_id, strategy_json=strategy_json)
     windows = aud["windows"]
     matched_key = aud["industry_key"]
+    has_custom_override = aud["source"].startswith("custom")
 
-    if prospect_now.weekday() == 6:
-        if not allow_sundays:
+    # Strict Weekdays Only rule (Mon-Fri) unless explicitly opted-in via allow_sundays
+    if prospect_now.weekday() == 5 or (prospect_now.weekday() == 6 and not allow_sundays):
+        day_lbl = "Saturday" if prospect_now.weekday() == 5 else "Sunday"
+        return {
+            "allowed": False, "is_peak": False, "tier": 0, "hour_decimal": hour_decimal,
+            "minutes_to_next_peak": None, "windows": windows, "source": aud["source"],
+            "reason": f"{day_lbl} in {tz_name} ({time_str}) - Weekdays only (5 AM - noon {tz_name})",
+        }
+    if prospect_now.weekday() == 6 and allow_sundays:
+        if 5.0 <= hour_decimal < 12.0:
             return {
-                "allowed": False, "is_peak": False, "tier": 0, "hour_decimal": hour_decimal,
-                "minutes_to_next_peak": None, "windows": windows, "source": aud["source"],
-                "reason": f"Sunday in {tz_name} ({time_str}) - Sunday sending disabled",
-            }
-        ind_lower = (industry or "").lower()
-        is_emergency = any(k in ind_lower for k in ("water damage", "restoration", "mitigation", "remediation", "emergency", "plumb", "flood"))
-        min_sunday_hour = 8.5 if is_emergency else 10.0
-        if min_sunday_hour <= hour_decimal <= 19.5:
-            is_peak_sun = (8.5 <= hour_decimal <= 11.75) or (17.0 <= hour_decimal <= 19.25)
-            return {
-                "allowed": True, "is_peak": is_peak_sun, "tier": 2 if is_peak_sun else 1, "hour_decimal": hour_decimal,
-                "minutes_to_next_peak": None, "windows": windows, "source": aud["source"],
-                "reason": f"Sunday {time_str} in {tz_name} (Active Sunday outreach window for {'emergency trade' if is_emergency else 'general B2B'})",
+                "allowed": True, "is_peak": True, "tier": 2, "hour_decimal": hour_decimal,
+                "minutes_to_next_peak": 0, "windows": windows, "source": aud["source"],
+                "reason": f"Sunday {time_str} in {tz_name} (Override active 5 AM - noon)",
             }
         return {
             "allowed": False, "is_peak": False, "tier": 0, "hour_decimal": hour_decimal,
             "minutes_to_next_peak": None, "windows": windows, "source": aud["source"],
-            "reason": f"Sunday {time_str} in {tz_name} (Outside Sunday {min_sunday_hour:.1f}h - 7:30pm window, holds safely)",
+            "reason": f"Sunday {time_str} in {tz_name} (Outside 5 AM - noon window)",
         }
 
-    in_peak = any(start <= hour_decimal <= end for start, end in windows)
+    in_peak = any(start <= hour_decimal < end for start, end in windows)
     upcoming = [int(round((start - hour_decimal) * 60.0)) for start, _ in windows if start > hour_decimal]
     mins_to_next = min(upcoming) if upcoming else None
 
@@ -623,17 +594,17 @@ def evaluate_prospect_send_timing(
             "minutes_to_next_peak": 0,
             "windows": windows,
             "source": aud["source"],
-            "reason": f"{time_str} in {tz_name} (Peak reply window [{aud['source']}: {matched_key}])",
+            "reason": f"{time_str} in {tz_name} (Weekday 5 AM-noon peak [{aud['source']}: {matched_key}])",
         }
 
-    if matched_key in ("restaurant", "bar", "cafe", "cater", "bakery"):
+    if matched_key in ("restaurant", "bar", "cafe", "cater", "bakery") and hour_decimal >= 11.25:
         return {
             "allowed": False, "is_peak": False, "tier": 0, "hour_decimal": hour_decimal,
             "minutes_to_next_peak": mins_to_next, "windows": windows, "source": aud["source"],
-            "reason": f"{time_str} in {tz_name} (Holding: Service rush for {matched_key})",
+            "reason": f"{time_str} in {tz_name} (Holding: Lunch service rush for {matched_key})",
         }
 
-    if (not strict_peak) and (8.5 <= hour_decimal <= 17.5):
+    if has_custom_override and (not strict_peak) and (5.0 <= hour_decimal <= 17.5):
         return {
             "allowed": True,
             "is_peak": False,
@@ -642,7 +613,20 @@ def evaluate_prospect_send_timing(
             "minutes_to_next_peak": mins_to_next,
             "windows": windows,
             "source": aud["source"],
-            "reason": f"{time_str} in {tz_name} (Standard daytime window for {matched_key})",
+            "reason": f"{time_str} in {tz_name} (Custom window fallback for {matched_key})",
+        }
+
+    # Standard Weekday 5:00 AM - 12:00 PM (Noon) Window ONLY
+    if (not strict_peak) and (5.0 <= hour_decimal < 12.0):
+        return {
+            "allowed": True,
+            "is_peak": True,
+            "tier": 2,
+            "hour_decimal": hour_decimal,
+            "minutes_to_next_peak": 0,
+            "windows": windows,
+            "source": aud["source"],
+            "reason": f"{time_str} in {tz_name} (Weekday 5 AM - noon window)",
         }
 
     return {
@@ -653,7 +637,101 @@ def evaluate_prospect_send_timing(
         "minutes_to_next_peak": mins_to_next,
         "windows": windows,
         "source": aud["source"],
-        "reason": f"{time_str} in {tz_name} (Outside business hours for {matched_key}, holding safely)",
+        "reason": f"{time_str} in {tz_name} (Held: sends weekdays 5:00 AM - 12:00 PM local)",
+    }
+
+
+def get_tz_short_label(tz_name: str, ref_dt: Optional[datetime] = None) -> str:
+    """Returns clean human timezone label (ET, CT, MT, MST, PT, GMT/BST, AET, etc.)."""
+    clean_tz = (tz_name or "America/New_York").strip()
+    mapping = {
+        "America/New_York": "ET",
+        "America/Detroit": "ET",
+        "America/Indiana/Indianapolis": "ET",
+        "America/Toronto": "ET",
+        "America/Chicago": "CT",
+        "America/Denver": "MT",
+        "America/Phoenix": "MST",
+        "America/Los_Angeles": "PT",
+        "America/Vancouver": "PT",
+        "America/Anchorage": "AKT",
+        "Pacific/Honolulu": "HT",
+    }
+    if clean_tz in mapping:
+        return mapping[clean_tz]
+    if ref_dt is not None:
+        abbr = ref_dt.strftime("%Z").strip()
+        if abbr:
+            return abbr
+    return clean_tz.split("/")[-1].replace("_", " ")
+
+
+def suggest_two_exact_times_in_prospect_tz(location: str, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    """
+    Returns two exact booking slots in the prospect's local timezone (NO booking links),
+    defaulting to the exact same day whenever they reply before mid-afternoon on a weekday.
+    """
+    from datetime import timedelta as _td
+    tz_str = resolve_prospect_timezone(location)
+    try:
+        tz = zoneinfo.ZoneInfo(tz_str)
+    except Exception:
+        tz = zoneinfo.ZoneInfo("America/New_York")
+        tz_str = "America/New_York"
+
+    base_utc = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    if base_utc.tzinfo is None:
+        base_utc = base_utc.replace(tzinfo=timezone.utc)
+    local_now = base_utc.astimezone(tz)
+    tz_lbl = get_tz_short_label(tz_str, local_now)
+
+    def _fmt_time(dt_obj: datetime) -> str:
+        s = dt_obj.strftime("%I:%M %p").lstrip("0")
+        return f"{s} {tz_lbl}"
+
+    # Same-day booking whenever it is a weekday and at least ~2h remain before 5:00 PM local
+    is_weekday = local_now.weekday() < 5
+    minute_total = local_now.hour * 60 + local_now.minute
+    if is_weekday and minute_total < (15 * 60):
+        # First slot: next :00/:30 boundary at least 60 minutes from now (or 9:00 AM if super early)
+        start_mins = max(9 * 60, ((minute_total + 60 + 29) // 30) * 30)
+        slot2_mins = min(16 * 60 + 30, start_mins + 120)
+        if slot2_mins - start_mins < 60:
+            start_mins = max(9 * 60, slot2_mins - 90)
+        s1_dt = local_now.replace(hour=start_mins // 60, minute=start_mins % 60, second=0, microsecond=0)
+        s2_dt = local_now.replace(hour=slot2_mins // 60, minute=slot2_mins % 60, second=0, microsecond=0)
+        s1_txt = _fmt_time(s1_dt)
+        s2_txt = _fmt_time(s2_dt)
+        return {
+            "is_same_day": True,
+            "day_label": "today",
+            "tz_name": tz_str,
+            "tz_abbr": tz_lbl,
+            "local_time_str": _fmt_time(local_now),
+            "slot_1": f"today at {s1_txt}",
+            "slot_2": f"today at {s2_txt}",
+            "slots_phrase": f"today at {s1_txt} or {s2_txt}",
+        }
+
+    # Otherwise advance to next business weekday morning in prospect's local timezone
+    next_day = local_now + _td(days=1)
+    while next_day.weekday() >= 5:
+        next_day += _td(days=1)
+    day_diff = (next_day.date() - local_now.date()).days
+    day_word = "tomorrow" if day_diff == 1 else next_day.strftime("%A")
+    s1_dt = next_day.replace(hour=9, minute=30, second=0, microsecond=0)
+    s2_dt = next_day.replace(hour=11, minute=30, second=0, microsecond=0)
+    s1_txt = _fmt_time(s1_dt)
+    s2_txt = _fmt_time(s2_dt)
+    return {
+        "is_same_day": False,
+        "day_label": day_word,
+        "tz_name": tz_str,
+        "tz_abbr": tz_lbl,
+        "local_time_str": _fmt_time(local_now),
+        "slot_1": f"{day_word} at {s1_txt}",
+        "slot_2": f"{day_word} at {s2_txt}",
+        "slots_phrase": f"{day_word} at {s1_txt} or {s2_txt}",
     }
 
 

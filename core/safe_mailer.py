@@ -24,10 +24,18 @@ class SafeMailer:
     """
 
     def __init__(self):
-        # Global network buffer between different accounts (10s to 20s).
-        # Note: Each INDIVIDUAL account maintains its own 120s-300s human rest via account_pool!
+        # Global network buffer between different accounts (8s to 18s).
+        # Note: Each INDIVIDUAL account enforces a 10-minute (600s) human rest via account_pool!
         self.min_delay_seconds = 8
         self.max_delay_seconds = 18
+        self._account_send_locks: Dict[int, asyncio.Lock] = {}
+
+    def _get_account_lock(self, account_id: int) -> asyncio.Lock:
+        lock = self._account_send_locks.get(account_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._account_send_locks[account_id] = lock
+        return lock
 
     @property
     def max_daily_limit(self) -> int:
@@ -179,8 +187,21 @@ class SafeMailer:
                 except Exception:
                     pass
 
-        # Zero-Bounce Pre-Flight Mailbox Verification (protects Gmail sender reputation from hard bounces)
+        # Zero-Bounce & Hygiene Pre-Flight Verification on EVERY address before touching SMTP
         if not is_reply:
+            from core.lead_replenisher import is_clean_lead_email
+            if not is_clean_lead_email(to_email, allow_career_roles=True, allow_global_tlds=True, is_restoration=False):
+                from database import add_to_suppression_list
+                add_to_suppression_list(to_email, reason="preflight_hygiene_failed")
+                print(f"[SafeMailer] 🛑 Pre-flight address hygiene rejected {to_email} WITHOUT touching Gmail.")
+                return {
+                    "success": False,
+                    "held": False,
+                    "bounced": True,
+                    "preflight": True,
+                    "category": "recipient_hard_bounce",
+                    "error": "Pre-flight address hygiene verification failed.",
+                }
             try:
                 loop = asyncio.get_running_loop()
                 mx_res = await loop.run_in_executor(None, verify_mx_detailed, to_email)
@@ -273,12 +294,25 @@ class SafeMailer:
                         account_tag=account_tag,
                         allow_shared_fallback=allow_shared_fallback,
                     )
+                    if account and not is_reply:
+                        account_pool.invalidate_cache()
+                        fresh_acc = account_pool.get_account_by_id(account["id"])
+                        if not fresh_acc or fresh_acc.get("status") != "active" or int(fresh_acc.get("is_backup") or 0) == 1:
+                            account = None
+                        else:
+                            hard_cap = min(30, int(fresh_acc.get("effective_limit") or 30))
+                            if fresh_acc["sent_today"] >= hard_cap:
+                                return {
+                                    "success": False,
+                                    "held": True,
+                                    "error": f"Account {fresh_acc['email']} reached hard 30/day cap ({fresh_acc['sent_today']}/{hard_cap}).",
+                                }
                     if not account and account_pool.get_pool_summary().get("remaining_capacity", 0) > 0:
                         return {
                             "success": False,
                             "held": True,
                             "cooldown_active": True,
-                            "error": "Active inboxes are currently in 4-minute cooldown spacing.",
+                            "error": "Active inboxes are currently in 10-minute cooldown spacing.",
                         }
 
         # Check if an account is available from the pool
@@ -353,6 +387,28 @@ class SafeMailer:
                 })
             except Exception:
                 continue
+
+        # Strictly enforce plain-text only & Open Tracking OFF on cold emails (zero HTML parts/pixels/tags)
+        if not is_reply:
+            valid_attachments = []
+            body = re.sub(r"<img\b[^>]*>", "", body or "", flags=re.IGNORECASE)
+            body = re.sub(r"<br\s*/?>", "\n", body, flags=re.IGNORECASE)
+            body = re.sub(r"</?(?:p|div|span|b|strong|i|em|u|a|html|body|table|tr|td)\b[^>]*>", "", body, flags=re.IGNORECASE)
+
+        # Atomic per-inbox 30/day check right before SMTP connection to prevent parallel wave overshoot
+        if acc_id and not is_reply:
+            async with self._get_account_lock(int(acc_id)):
+                account_pool.invalidate_cache()
+                latest_acc = account_pool.get_account_by_id(int(acc_id))
+                if not latest_acc or latest_acc.get("status") != "active" or int(latest_acc.get("is_backup") or 0) == 1:
+                    return {"success": False, "held": True, "error": "Account inactive or in standby backup pool."}
+                hard_cap = min(30, int(latest_acc.get("effective_limit") or 30))
+                if latest_acc["sent_today"] >= hard_cap:
+                    return {
+                        "success": False,
+                        "held": True,
+                        "error": f"Hard 30/day inbox cap reached for {from_email} ({latest_acc['sent_today']}/{hard_cap}).",
+                    }
 
         # If no credentials yet or placeholder test credentials, operate in verified safe simulation mode
         user_low = (smtp_user or "").strip().lower()
@@ -564,6 +620,10 @@ class SafeMailer:
                             dedup_key=f"auth_req_{acc_id}",
                             dedup_hours=12,
                         ))
+                    except Exception:
+                        pass
+                    try:
+                        account_pool.promote_backup_inbox_if_needed(failed_account_id=acc_id, reason="smtp_auth_failed")
                     except Exception:
                         pass
                 else:

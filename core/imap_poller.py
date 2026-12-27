@@ -675,6 +675,8 @@ class IMAPPoller:
                                 c_err.commit()
                             finally:
                                 c_err.close()
+                            from core.account_pool import account_pool
+                            account_pool.promote_backup_inbox_if_needed(failed_account_id=account.get("id"), reason="imap_auth_failed")
                         except Exception:
                             pass
                         return [], []

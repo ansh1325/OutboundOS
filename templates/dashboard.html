@@ -348,9 +348,9 @@
                     <div>
                         <label class="block font-bold uppercase text-slate-300 mb-1">Account Age &amp; Warmup Mode</label>
                         <select id="accWarmupMode" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
-                            <option value="1">Brand New Inbox (28-Day Safe Warmup)</option>
-                            <option value="2">Old / Aged Inbox (14-Day Fast Ramp)</option>
-                            <option value="0">Aged &amp; Warmed (Full Speed: 35/day)</option>
+                            <option value="1">Brand New Inbox (21-Day 3-Week Warmup + Ramp)</option>
+                            <option value="2">Old / Aged Inbox (Aged Ramp -> 30/day max)</option>
+                            <option value="0">Aged &amp; Warmed (30/day Max Cap)</option>
                         </select>
                     </div>
                     <div>
@@ -468,7 +468,8 @@
                 const effCap = Math.max(Number(data.total_capacity_today || 0), Number(data.total_sent_today || 0) + Number(data.remaining_capacity || 0));
                 document.getElementById("navPoolCapacity").innerText = `${data.total_sent_today} / ${effCap} Today`;
                 const pausedCount = Number(data.paused_accounts || 0);
-                document.getElementById("statTotalAccounts").innerText = pausedCount > 0 ? `${data.total_accounts} active (${pausedCount} paused)` : `${data.total_accounts} active`;
+                const bkpCount = Number(data.backup_accounts || 0);
+                document.getElementById("statTotalAccounts").innerText = bkpCount > 0 ? `${data.total_accounts} total (${bkpCount} backup)` : (pausedCount > 0 ? `${data.total_accounts} active (${pausedCount} paused)` : `${data.total_accounts} active`);
                 document.getElementById("statTotalCapacity").innerText = `${effCap} / day`;
                 document.getElementById("statSentToday").innerText = data.total_sent_today;
                 document.getElementById("statRemainingCapacity").innerText = data.remaining_capacity;
@@ -489,6 +490,7 @@
                     const resumeBtn = isPaused
                         ? `<button onclick="resumeAccount(${Number(acc.id)})" class="text-emerald-400 hover:text-emerald-300 text-xs mr-3 font-semibold">Resume</button>`
                         : '';
+                    const bkpBtn = `<button onclick="toggleBackupInbox(${Number(acc.id)})" class="text-amber-400 hover:text-amber-300 text-xs mr-3 font-semibold">${acc.is_backup ? 'Activate' : 'Set Backup'}</button>`;
                     return `
                     <tr class="hover:bg-slate-900/40 transition">
                         <td class="py-3 px-3 font-bold text-white font-mono">${escapeHtml(acc.email)}</td>
@@ -503,11 +505,22 @@
                         <td class="py-3 px-3 font-mono font-bold text-emerald-400">${Number(acc.effective_limit || 0)} / day</td>
                         <td class="py-3 px-3 font-mono text-slate-300">${Number(acc.sent_today || 0)} sent</td>
                         <td class="py-3 px-3 text-right">
-                            ${resumeBtn}<button onclick="deleteAccount(${Number(acc.id)})" class="text-rose-400 hover:text-rose-300 text-xs">Remove</button>
+                            ${resumeBtn}${bkpBtn}<button onclick="deleteAccount(${Number(acc.id)})" class="text-rose-400 hover:text-rose-300 text-xs">Remove</button>
                         </td>
                     </tr>`;
                 }).join("");
             } catch (e) {}
+        }
+
+        async function toggleBackupInbox(accId) {
+            try {
+                const res = await fetch(`/api/accounts/${accId}/backup`, { method: "POST" });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                updatePoolStats();
+                addLog("account", `Toggled standby backup reserve for inbox #${accId}`);
+            } catch (err) {
+                addLog("error", "Failed updating backup role: " + err.message);
+            }
         }
 
         async function updateAccountTag(accId, newTag) {
@@ -609,7 +622,7 @@
                 const res = await fetch("/api/accounts/bulk-import-text", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ raw_text, provider, warmup_days, max_daily_limit: 35, account_tag })
+                    body: JSON.stringify({ raw_text, provider, warmup_days, max_daily_limit: 30, account_tag })
                 });
                 const d = await res.json();
                 if (!res.ok) throw new Error(d.detail || `HTTP ${res.status}`);
@@ -909,10 +922,11 @@
                 const outreach = currentLeadData.outreach || [];
 
                 const touchMeta = [
-                    { step: 1, day: "Day 1", timing: "Immediate Opener", label: "Touch 1: Observation & Value Hook", color: "text-emerald-400" },
-                    { step: 2, day: "Day 3", timing: "+2 Days", label: "Touch 2: Specific Leak Detail", color: "text-blue-400" },
-                    { step: 3, day: "Day 7", timing: "+4 Days", label: "Touch 3: Peer Benchmark & Social Proof", color: "text-indigo-400" },
-                    { step: 4, day: "Day 11", timing: "+4 Days", label: "Touch 4: Polite Respectful Breakup", color: "text-rose-400" }
+                    { step: 1, day: "Day 1", timing: "Initial", label: "Touch 1: Real Fact + Fear Diffused + 1/Area", color: "text-emerald-400" },
+                    { step: 2, day: "Day 3", timing: "Follow-Up 1 (+2d)", label: "Touch 2: Proof & Workflow Fit", color: "text-blue-400" },
+                    { step: 3, day: "Day 7", timing: "Follow-Up 2 (+4d)", label: "Touch 3: Zero Apps & Market Exclusivity", color: "text-indigo-400" },
+                    { step: 4, day: "Day 11", timing: "Follow-Up 3 (+4d)", label: "Touch 4: Territory Lock Check-In", color: "text-purple-400" },
+                    { step: 5, day: "Day 15", timing: "Follow-Up 4 (+4d)", label: "Touch 5: Clean Polite Close", color: "text-rose-400" }
                 ];
 
                 const stepsHtml = [];

@@ -56,18 +56,24 @@ class PeerWarmupEngine:
     MAX_WARMUP_PER_DAY = 6
 
     def get_warmup_eligible_accounts(self) -> List[Dict[str, Any]]:
-        """Finds warmup_only recovery accounts plus active accounts still inside their ramp (stops once graduated)."""
+        """Finds warmup_only recovery, standby backup, and ramping accounts (stops initiating once graduated)."""
         conn = get_connection()
         try:
             cursor = conn.cursor()
             cursor.execute("""
             SELECT * FROM email_accounts 
-            WHERE status = 'warmup_only' OR (status = 'active' AND is_warmup_enabled IN (1, 2))
+            WHERE status IN ('warmup_only', 'backup')
+               OR COALESCE(is_backup, 0) = 1
+               OR (status = 'active' AND is_warmup_enabled IN (1, 2))
             """)
             rows = [dict(r) for r in cursor.fetchall()]
             eligible: List[Dict[str, Any]] = []
             graduated_ids: List[int] = []
             for acc in rows:
+                is_bkp = bool(acc.get("status") == "backup" or int(acc.get("is_backup") or 0) == 1)
+                if is_bkp:
+                    eligible.append(acc)
+                    continue
                 if acc.get("status") == "active" and account_pool.is_warmup_graduated(acc):
                     if (acc.get("health_status") or "healthy") == "healthy":
                         graduated_ids.append(int(acc["id"]))
@@ -76,7 +82,7 @@ class PeerWarmupEngine:
             if graduated_ids:
                 placeholders = ",".join("?" * len(graduated_ids))
                 cursor.execute(
-                    f"UPDATE email_accounts SET is_warmup_enabled = 0 WHERE id IN ({placeholders}) AND status = 'active'",
+                    f"UPDATE email_accounts SET is_warmup_enabled = 0 WHERE id IN ({placeholders}) AND status = 'active' AND COALESCE(is_backup, 0) = 0",
                     graduated_ids,
                 )
                 conn.commit()
@@ -89,7 +95,7 @@ class PeerWarmupEngine:
         conn = get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM email_accounts WHERE status IN ('active', 'warmup_only')")
+            cursor.execute("SELECT * FROM email_accounts WHERE status IN ('active', 'warmup_only', 'backup')")
             return [dict(r) for r in cursor.fetchall()]
         finally:
             conn.close()
@@ -140,8 +146,14 @@ class PeerWarmupEngine:
 
     def is_in_first_7_days(self, account_or_email: Any) -> bool:
         """
-        Identifies whether an inbox is in its first 7 active sending days (Mode 1: Pure Warmup).
-        Uses active sending days (so offline/re-authed inboxes keep full 7-day priority reply protection).
+        Identifies whether an inbox is in its 3-week (21 active days) pure warmup window.
+        Kept name backwards-compatible for reply prioritization.
+        """
+        return self.is_in_first_21_days(account_or_email)
+
+    def is_in_first_21_days(self, account_or_email: Any) -> bool:
+        """
+        Identifies whether an inbox is inside its mandatory 3-week (21 active days) pure warmup wait.
         """
         acc = None
         if isinstance(account_or_email, str):
@@ -168,7 +180,7 @@ class PeerWarmupEngine:
         acc_id = acc.get("id")
         if acc_id:
             try:
-                return account_pool.get_account_active_days(int(acc_id)) <= 7
+                return account_pool.get_account_active_days(int(acc_id)) <= 21
             except Exception:
                 pass
         ref_date = acc.get("first_send_date") or acc.get("created_at")
@@ -177,17 +189,17 @@ class PeerWarmupEngine:
         try:
             clean_date = str(ref_date)[:10]
             ref_d = datetime.fromisoformat(clean_date).date()
-            return (date.today() - ref_d).days < 7
+            return (date.today() - ref_d).days < 21
         except Exception:
             return True
 
     def can_send_warmup_reply(self, account_id: int, sender_email: Optional[str] = None) -> bool:
         """
-        Checks whether account is active/warmup_only and below daily warmup reply cap.
-        If sender_email is a brand-new peer in Days 1-7, grants priority reply status to guarantee 100% reply rate.
+        Checks whether account is active/warmup_only/backup and below daily warmup reply cap.
+        If sender_email is inside its 3-week (21d) warmup window, grants priority reply status.
         """
         acc = account_pool.get_account_by_id(account_id)
-        if not acc or acc.get("status") not in ("active", "warmup_only"):
+        if not acc or acc.get("status") not in ("active", "warmup_only", "backup"):
             return False
         if account_pool.is_in_soak_period(acc):
             return False
@@ -208,7 +220,7 @@ class PeerWarmupEngine:
             return warmup_today < 15
 
         warmup_today = account_pool.get_account_warmup_sent_today(account_id)
-        is_pure_warmup = (acc.get("status") == "warmup_only") or (acc.get("effective_limit", 0) == 0)
+        is_pure_warmup = (acc.get("status") in ("warmup_only", "backup")) or (acc.get("effective_limit", 0) == 0)
         if not is_pure_warmup:
             cold_today = account_pool.get_account_sent_today(account_id)
             eff_lim = int(acc.get("effective_limit") or 30)

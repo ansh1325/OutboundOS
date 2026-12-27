@@ -510,16 +510,27 @@ class ReplyAgent:
             )
         timing_block = ("\n" + "\n".join(timing_notes) + "\n") if timing_notes else ""
 
+        from core.timezone_helper import suggest_two_exact_times_in_prospect_tz
+        tz_slots = suggest_two_exact_times_in_prospect_tz(lead.get("location") or "")
+        explicitly_demanded_link = bool(
+            re.search(r"\b(?:calendly|cal\.com|calendar\s+link|scheduling\s+link|booking\s+link)\b", fresh_reply, re.IGNORECASE)
+        )
         asks_contact_or_call = any(
             tok in fresh_reply.lower()
-            for tok in ("contact detail", "contact info", "reach out", "schedule", "calendly", "calendar", "meet", "zoom", "google meet", "talk", "call", "chat")
+            for tok in ("contact detail", "contact info", "reach out", "schedule", "calendly", "calendar", "meet", "zoom", "google meet", "talk", "call", "chat", "time", "times", "today", "tomorrow")
         )
         sender_contact_block = (
-            f"VERIFIED SENDER CONTACT INFO (Use ONLY when intent == MEETING_READY or prospect explicitly asked to talk/connect; NEVER shove calendar links uninvited into QUESTION/OBJECTION/ACKNOWLEDGEMENT replies, and NEVER invent a phone number!):\n"
+            f"VERIFIED SENDER CONTACT INFO & SAME-DAY TIMEZONE SCHEDULING (SPEAK IN PROSPECT TIMEZONE {tz_slots['tz_abbr']}):\n"
             f"- Name: {sender_name}\n"
             f"- Direct Email: {inbox_email or 'this Gmail address'}\n"
-            + (f"- Primary Scheduling Link (Use ONLY for MEETING_READY / explicit request to connect): {cal_link}\n" if (asks_contact_or_call and cal_link) else "- Scheduling Link: Do NOT drop a raw Calendly URL uninvited unless they asked to talk/schedule; earn the conversation naturally first.\n")
-            + "- Phone Number: None configured—when MEETING_READY, offer the Calendly link or ask for two open times.\n"
+            f"- Prospect Local Timezone & Current Clock: {tz_slots['local_time_str']} ({tz_slots['tz_name']})\n"
+            f"- Exact Two Booking Slots To Offer (ALWAYS offer two exact times in {tz_slots['tz_abbr']}, NO booking links): {tz_slots['slots_phrase']}\n"
+            + (
+                f"- Booking Link (Use ONLY because prospect explicitly requested a link): {cal_link}\n"
+                if (explicitly_demanded_link and cal_link)
+                else "- Strictly NO calendar/Calendly links — offer those TWO EXACT TIMES in their timezone so they can reply with a time and book today.\n"
+            )
+            + "- Phone Number: None configured—when MEETING_READY, confirm their number and lock in one of the two exact times.\n"
         )
 
         if is_restoration:
@@ -569,7 +580,7 @@ HOW A REALLY GOOD HUMAN HANDLES EVERY TYPE OF REPLY:
 3. "POLITE_DECLINE": They clearly let us know they already have live coverage, said the file is closed, said "we'll keep that in mind if anything comes up", acknowledged receiving our final/closing note without asking a question, or declined politely -> chosen_actions=["NONE"]. Respect them completely! NEVER challenge their process, NEVER ask a sales question, and NEVER push for a call. Leave recommended_response="" when replying after Touch 5 or after a prior closing reply, or at most 1 brief kind line ("Appreciate the update - wishing your team a great week ahead.\n\n- {sender_name}").
 4. "ACKNOWLEDGEMENT": They actually engaged by explaining how their crew handles calls/photos today WITHOUT closing the door or saying "noted/keep in mind" -> Reply warmly like a real person (greet them by first name if known), appreciate what they shared without parroting it, give one practical point on after-hours voicemails, and gently ask if they'd like to see the quick 1-minute walkthrough we made for a local restoration shop (ZERO call push, ZERO Calendly links, ZERO localhost URLs!).
 5. "QUESTION" / "OBJECTION": Genuine curiosity, pricing, free trial, or "show me / how does it work / send a demo" reply -> If they asked for a demo/video/walkthrough, include "ATTACH_DEMO_VIDEO" and explain naturally we put that walkthrough together for a local restoration business to show the workflow (zero call pressure!). Otherwise answer directly like {sender_name} (do NOT volunteer unasked pricing numbers on FIRST_TIME_ASK), share NO Calendly URL unless intent == MEETING_READY, and close naturally.
-6. "MEETING_READY": Asked for contact details, asked to talk/meet, said "send times/link", or confirmed interest in talking -> Reply warmly and decisively as {sender_name}. Only clarify our service briefly if an intake rep mistook Touch 1 for a homeowner inquiry. {f"Share {inbox_email} and {cal_link} cleanly alongside inviting two times that work for them." if cal_link else f"Share {inbox_email} cleanly and invite two times that work for them."} Never promise unscheduled cold calls and never invent a phone number!
+6. "MEETING_READY": Asked for contact details, asked to talk/meet, said "send times", or confirmed interest in talking -> Reply warmly and decisively right away as {sender_name} to BOOK THE SAME DAY when possible. Always talk in their timezone ({tz_slots['tz_abbr']}) and give TWO EXACT TIMES ({tz_slots['slots_phrase']}) instead of dropping any calendar link (only include {cal_link} if they explicitly asked for a link). Never promise unscheduled cold calls and never invent a phone number!
 7. "ASYNC_DEAL_READY": Explicitly ready to activate/buy now -> Clear, thorough setup details + baseline pricing/checkout link.
 8. "OUT_OF_OFFICE": Auto-responder -> chosen_actions=["NONE"], recommended_response="".
 
@@ -634,7 +645,7 @@ INSTRUCTIONS:
 - Use "ASYNC_DEAL_READY" when they agree to start the free trial / ask for trial signup / want to buy/pay now.
 - On declines / "not hiring right now" / wrong person: respect boundaries politely in 1 sentence or leave empty.
 - On questions / objections / skepticism: answer honestly like a human in 2-5 warm sentences, remove risk/friction without pushing calls, and close with ONE easy next step toward the free trial / goal.
-- On MEETING_READY (ONLY if they explicitly asked to talk/meet/interview/send link): share `{inbox_email}` and `{cal_link}` cleanly if valid + invite two open times.
+- On MEETING_READY (ONLY if they explicitly asked to talk/meet/interview): share `{inbox_email}`, talk in their timezone ({tz_slots['tz_abbr']}), and propose TWO EXACT TIMES ({tz_slots['slots_phrase']}) with NO booking links (only share link if explicitly requested).
 - Sign cleanly with `- {sender_name}` or `Thanks,\n{sender_name}` using plain ASCII hyphens only (no em-dashes, no placeholders like [Name]).
 
 Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_response", "reasoning"
@@ -783,19 +794,20 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
                     "recommended_response": "",
                     "reasoning": "Explicit preview/demo request handled deterministically with video & preview delivery while LLM was unavailable.",
                 }
-            elif explicit_sched_ask and cal_link.startswith("http") and "your-agency" not in cal_link.lower():
+            elif explicit_sched_ask:
                 intent = "MEETING_READY"
                 is_hot = True
-                direct_em = inbox_email or "this email"
+                slot_line = f"Does {tz_slots['slots_phrase']} work for a quick 10-minute chat?"
+                link_tail = f"\n\nHere is my direct calendar link as well if you prefer picking a slot directly: {cal_link}" if (explicitly_demanded_link and cal_link.startswith("http") and "your-agency" not in cal_link.lower()) else ""
                 analysis = {
                     "intent": "MEETING_READY",
                     "is_hot_lead": True,
                     "chosen_actions": ["NONE"],
                     "recommended_response": (
-                        f"Happy to connect. You can grab a 15-minute slot directly here: {cal_link}\n\n"
-                        f"If you'd prefer, just reply with two windows that work this week and I'll send an invite over (my direct email is {direct_em}).\n\nThanks,\nAnsh"
+                        f"Happy to connect cleanly while this is fresh. {slot_line}{link_tail}\n\n"
+                        f"My direct email is {inbox_email or 'this address'} — reply with whichever time works best and I'll lock it in right away.\n\nThanks,\n{sender_name}"
                     ),
-                    "reasoning": "Explicit scheduling/contact request handled directly with Calendly link while LLM was unavailable.",
+                    "reasoning": f"Explicit scheduling/contact request handled immediately with two exact {tz_slots['tz_abbr']} times (same-day priority, no link) while LLM was unavailable.",
                 }
             else:
                 intent = "NEEDS_HUMAN_REVIEW"
@@ -1114,7 +1126,7 @@ Return JSON: {{"recommended_response": string}}
                         "3. Our reply invents a fake phone number, fake percentage stat, placeholders like [Name], or continues claiming a specific job like 'Riverside St.'.\n"
                         "4. PRICING STAGE is FIRST_TIME_ASK or NOT_ASKED and our reply writes ANY '$' symbol or price estimate ($X to $Y, $497, $99). Note: on FIRST_TIME_ASK, NOT quoting numbers and offering to discuss exact pricing based on their setup IS intentional and GOOD—do NOT ask to add numbers.\n"
                         f"5. If overlap_followup is true or age_hours >= 24, our reply pretends it's an instant reply without briefly acknowledging the delay.\n"
-                        + (f"6. Note: when DETECTED INTENT is MEETING_READY, sharing direct email AND our calendar link ({cal_link}) is intentional and helpful—do NOT strip it.\n" if cal_link else "6. Note: when DETECTED INTENT is MEETING_READY, sharing direct email and inviting two open times is intentional and helpful.\n")
+                        + f"6. Note: When DETECTED INTENT is MEETING_READY, propose TWO EXACT TIMES in their timezone ({tz_slots['tz_abbr']}: {tz_slots['slots_phrase']}) with NO scheduling links (unless they explicitly asked for a link).\n"
                         + ("7. Check if our draft unnecessarily calls us a 'developer'/'software builder'/'small tool' or over-explains backend wiring mechanics unasked instead of moving forward cleanly.\n" if is_restoration else f"7. Reject any leaked water-damage/restoration/homeowner boilerplate if unrelated to {profile['offer'][:80]}.\n")
                         + 'Return ONLY JSON: {"send_ok": true/false, "reason": "short reason", "better_reply": "optional natural warm replacement (NO brackets like [Name], NO $ figures on FIRST_TIME_ASK) or empty"}'
                     )
@@ -1194,15 +1206,19 @@ Return JSON: {{"recommended_response": string}}
             )
         )
 
-        if response_draft and intent == "MEETING_READY" and (not confirmed_booking) and cal_link.startswith("http") and "your-agency" not in cal_link.lower():
-            if cal_link.lower() not in response_draft.lower():
-                cal_sentence = f"If it's easiest to grab a 15-minute slot directly, feel free to pick a time here: {cal_link} (or just reply with a day and time that works for you)."
+        if response_draft and intent == "MEETING_READY" and (not confirmed_booking):
+            # Ensure two exact prospect-timezone times appear, and NEVER inject links unless prospect demanded one
+            if not explicitly_demanded_link:
+                response_draft = re.sub(r"https?://(?:calendly|cal\.app|cal)\.[^\s)\]]+", "", response_draft, flags=re.IGNORECASE).strip()
+            has_time_tok = bool(re.search(r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b", response_draft, re.IGNORECASE))
+            if not has_time_tok:
+                time_sentence = f"I can connect {tz_slots['slots_phrase']} if either time works on your end."
                 signoff_match = re.search(rf"(\r?\n\s*(?:(?:Thanks|Talk\s+soon|Cheers),?\s*\r?\n\s*)?(?:-\s*)?(?:{re.escape(sender_name)}|Ansh)\s*)$", response_draft, re.IGNORECASE)
                 if signoff_match:
                     prefix = response_draft[:signoff_match.start()].rstrip()
-                    response_draft = f"{prefix}\n\n{cal_sentence}{signoff_match.group(1)}"
+                    response_draft = f"{prefix}\n\n{time_sentence}{signoff_match.group(1)}"
                 else:
-                    response_draft = f"{response_draft.rstrip()}\n\n{cal_sentence}"
+                    response_draft = f"{response_draft.rstrip()}\n\n{time_sentence}\n\nThanks,\n{sender_name}"
 
         if not response_draft and intent not in ("UNSUBSCRIBE", "OUT_OF_OFFICE", "POLITE_DECLINE", "WRONG_PERSON", "NEEDS_HUMAN_REVIEW"):
             intent = "NEEDS_HUMAN_REVIEW"
@@ -1499,8 +1515,8 @@ Return JSON: {{"recommended_response": string}}
 
             from core.campaign_profile import resolve_profile_for_lead
             prof_disp = resolve_profile_for_lead(lead)
-            # Brief human stagger (12s) before sending autonomously so it feels natural
-            await asyncio.sleep(12)
+            # Responsive 4s stagger so same-day replies land fast while remaining human
+            await asyncio.sleep(4)
             res = await safe_mailer.send_plain_email(
                 to_email=to_email,
                 subject=subject,

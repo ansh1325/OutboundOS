@@ -1011,15 +1011,9 @@ class RemoteNotifier:
 
         ist_str = now_ist.strftime("%I:%M %p IST (%d %b)")
         et_str = now_et.strftime("%I:%M %p ET")
-
-        # Business hours check (8:00 AM to 5:30 PM ET)
         et_hour = now_et.hour + (now_et.minute / 60.0)
-        is_biz_hours = (8.0 <= et_hour <= 17.5) and (now_et.weekday() < 6 or settings.SEND_ON_SUNDAYS)
 
-        if is_biz_hours:
-            biz_status = f"🟢 <b>US Business Hours OPEN ({et_str}):</b> Dispatching cold leads with 4-min interleaved delays."
-        else:
-            biz_status = f"🌙 <b>Outside US Hours ({et_str}):</b> Holding cold sends to protect domain reputation. Auto-dispatch will begin at 8:00 AM ET (~6:30 PM IST)."
+        biz_status = f"🟢 <b>Weekday 5 AM–Noon Window ACTIVE ({et_str}):</b> Sending 10 min apart (max 30/inbox/day)." if (now_et.weekday() < 5 and 5.0 <= et_hour < 12.0) else f"🌙 <b>Outside Weekday 5 AM–Noon Window ({et_str}):</b> Holding cold sends to protect deliverability; will fire on weekday morning (5 AM–Noon local)."
 
         conn = get_connection()
         c = conn.cursor()

@@ -13,18 +13,20 @@ from core.timezone_helper import (
 
 class SequenceManager:
     """
-    Manages the 4-Touch Outreach Cadence (11-Day Strategic Spacing):
-    - Touch 1 (Day 1): The Conversational Hook
-    - Touch 2 (Day 3 / wait 2 days): Specific Leak / Example Follow-Up
-    - Touch 3 (Day 7 / wait 4 days): Low-Lift Setup & Peer Proof
-    - Touch 4 (Day 11 / wait 4 days): Final Clean Polite Closing Note
+    Manages the 4-Follow-Up Cold Outreach Cadence (1 Initial + 4 Follow-Ups over 15 Days):
+    - Touch 1 (Day 1): Real Fact Opener + Fear Diffused + 1 Company Per Area + 1 Easy Question
+    - Touch 2 (Day 3 / Follow-up 1, +2d): Value / Workflow Proof Follow-Up
+    - Touch 3 (Day 7 / Follow-up 2, +4d): Zero-Disruption Setup Clarification
+    - Touch 4 (Day 11 / Follow-up 3, +4d): Exclusive Area / Quick Check-In
+    - Touch 5 (Day 15 / Follow-up 4, +4d): Final Clean Polite Closing Note (archives to completed_no_reply)
     - If ANY reply arrives, the sequence is immediately cancelled for that lead!
     """
 
     CADENCE_INTERVALS = {
-        2: 2,  # Wait 2 days after Touch 1
-        3: 4,  # Wait 4 days after Touch 2
-        4: 4,  # Wait 4 days after Touch 3 (Final Touch 4 closing note)
+        2: 2,  # Follow-up 1 (Day 3): wait 2 days after Touch 1
+        3: 4,  # Follow-up 2 (Day 7): wait 4 days after Touch 2
+        4: 4,  # Follow-up 3 (Day 11): wait 4 days after Touch 3
+        5: 4,  # Follow-up 4 (Day 15): final follow-up after Touch 4
     }
 
     _BAD_SUBJ_TOKENS = (
@@ -36,38 +38,19 @@ class SequenceManager:
     @staticmethod
     def _compute_adaptive_cooldown_seconds(remaining_capacity: int, active_accounts: int) -> int:
         """
-        Enforces a <=150 minute daily outreach completion window while pacing each inbox
-        cleanly at ~3.75-4.5 minutes apart (rotated concurrently across all active accounts).
-        Compresses further on midday/afternoon catchups to finish before US close.
+        Enforces strict 10-minute (600s) spacing between consecutive sends per inbox.
+        Across a weekday 5:00 AM - 12:00 PM (420 min) window, 30 emails/inbox spaced 10 mins apart
+        finish in ~290 minutes concurrently across all active inboxes.
         """
         if remaining_capacity <= 0 or active_accounts <= 0:
-            return 180
-        from zoneinfo import ZoneInfo
-        now_pt = datetime.now(ZoneInfo("America/Los_Angeles"))
-        close_pt = now_pt.replace(hour=19, minute=30, second=0, microsecond=0)
-        secs_left = max(300.0, (close_pt - now_pt).total_seconds())
-        per_acc_remaining = max(1, (remaining_capacity + active_accounts - 1) // active_accounts)
-
-        # Late afternoon (<4.5h left) or past 1 PM PT: compress waves to finish cleanly before close
-        if secs_left <= 4.5 * 3600.0 or now_pt.hour >= 13:
-            target_secs = min(secs_left * 0.60, 2700.0)
-            return max(45, min(120, int(target_secs / per_acc_remaining)))
-
-        # Midday late laptop boot (10 AM-1 PM PT with >=12/inbox remaining): finish in ~55 mins
-        if now_pt.hour >= 10 and per_acc_remaining >= 12:
-            return max(60, min(135, int(3300.0 / per_acc_remaining)))
-
-        # Full-day budget: reserve 7650s (~127.5m) across all per-account sends so even with
-        # up to ~44s per-inbox jitter + ~20s scheduler tick, all 30/inbox finish under 150 mins.
-        budget_cd = int((7650.0 / per_acc_remaining) - 25.0)
-        return max(150, min(225, budget_cd))
+            return 600
+        return 600
 
     @staticmethod
     def _is_immediate_full_day_burst() -> bool:
         """
-        Returns True when >=20h (1 day) elapsed since the previous outbound cold email (or already
-        activated for today's Pacific date), enabling immediate full-batch laptop-open dispatch
-        without multi-hour business-hour holds while still ordering peak timezones first.
+        Returns True when activated for today's Pacific date or >=20h elapsed since last send,
+        dispatched cleanly inside valid weekday 5:00 AM - 12:00 PM prospect local windows.
         """
         from zoneinfo import ZoneInfo
         from database import get_system_state, set_system_state
@@ -465,7 +448,7 @@ class SequenceManager:
             days_passed = (now_utc.date() - last_sent.date()).days
             hours_elapsed = (now_utc - last_sent).total_seconds() / 3600.0
 
-            # Archive once this campaign's touch limit completed cleanly (3 for job_search, 4 for B2B)
+            # Archive once this campaign's touch limit completed cleanly (3 for job_search, 5 = 1+4 follow-ups for B2B)
             if last_step >= prof_cad["max_cold_touches"]:
                 print(f"[Cadence] {prof_cad['max_cold_touches']}-touch sequence completed for {latest['company_name']}. Archiving lead.")
                 _exec_write([
@@ -479,15 +462,13 @@ class SequenceManager:
 
             # Ensure both calendar spacing AND elapsed hours (min wait minus 6h tolerance for jitter)
             if days_passed >= required_wait and hours_elapsed >= (required_wait * 24 - 6):
-                # Prospect Timezone & Audience Peak Reply Window Check FIRST
+                # Prospect Timezone & Strict Weekday 5 AM - Noon Window Check
                 hold_peak, tz_desc = should_hold_for_audience_peak(
                     timing,
                     has_peak_peers=has_peak_fu_peers,
                     allow_late_catchup=late_catchup_cad,
                 )
-                if hold_peak and immediate_cad and prof_cad["allow_sundays"]:
-                    hold_peak = False
-                elif hold_peak and immediate_cad and "sunday" not in tz_desc.lower():
+                if hold_peak and immediate_cad and timing.get("tier", 0) >= 1:
                     hold_peak = False
                 if hold_peak:
                     held_outside_hours += 1
@@ -722,6 +703,21 @@ class SequenceManager:
             finally:
                 c_w.close()
 
+        fleet_bounce = account_pool.get_fleet_bounce_metrics()
+        strict_bounce_mode = bool(fleet_bounce.get("strict_bounce_shield"))
+
+        # Load any active/won exclusive markets per (campaign_id, lowercase town)
+        taken_areas: set = set()
+        try:
+            c_tk = get_connection()
+            for r_tk in c_tk.execute("SELECT campaign_id, location FROM leads WHERE status IN ('won', 'trial_active') AND location IS NOT NULL").fetchall():
+                t_city = (str(r_tk["location"] or "").split(",")[0].strip().lower())
+                if t_city and len(t_city) >= 3:
+                    taken_areas.add((r_tk["campaign_id"], t_city))
+            c_tk.close()
+        except Exception:
+            pass
+
         def _passes_touch1_presend_shield(lead_rec: Dict[str, Any], prof_rec: Dict[str, Any]) -> bool:
             em_v = (lead_rec.get("email") or "").strip().lower()
             dom_v = em_v.split("@", 1)[1] if "@" in em_v else ""
@@ -738,13 +734,20 @@ class SequenceManager:
             web_v = (lead_rec.get("website") or "").strip()
             if web_v and is_blocked_candidate_url(web_v, allow_global_orgs=prof_rec["allow_global_tlds"]):
                 return False
+            if prof_rec.get("one_company_per_area") and taken_areas:
+                l_city = (str(lead_rec.get("location") or "").split(",")[0].strip().lower())
+                if l_city and (lead_rec.get("campaign_id"), l_city) in taken_areas:
+                    return False
             v_stat_v = (lead_rec.get("email_verification_status") or "").strip().lower()
             if v_stat_v in ("invalid", "risky_unverified", "mx_only", "risky_catch_all"):
                 return False
             if (not (lead_rec.get("body") or "").strip()) and (not v_stat_v) and em_v.startswith(GENERIC_ROLE_PREFIXES):
                 return False
             if (not prof_rec["allow_career_roles"]) and v_stat_v and v_stat_v != "verified":
-                if em_v.startswith(GENERIC_ROLE_PREFIXES) and int(lead_rec.get("email_confidence") or 0) < 66:
+                conf_v = int(lead_rec.get("email_confidence") or 0)
+                if em_v.startswith(GENERIC_ROLE_PREFIXES) and conf_v < (75 if strict_bounce_mode else 66):
+                    return False
+                if strict_bounce_mode and conf_v < 70:
                     return False
             return True
 
@@ -871,15 +874,13 @@ class SequenceManager:
                 exhausted_pools.add(pool_key)
                 continue
 
-            # Audience-custom peak reply timing check
+            # Strict Weekday 5 AM - Noon Local Window Check (immediate burst prioritizes within window only)
             hold_peak, _tz_desc = should_hold_for_audience_peak(
                 timing,
                 has_peak_peers=has_peak_new_peers,
                 allow_late_catchup=late_catchup_new,
             )
-            if hold_peak and immediate_new and prof_new["allow_sundays"]:
-                hold_peak = False
-            elif hold_peak and immediate_new and "sunday" not in _tz_desc.lower():
+            if hold_peak and immediate_new and timing.get("tier", 0) >= 1:
                 hold_peak = False
             if hold_peak:
                 held_outside_hours += 1
@@ -1099,9 +1100,10 @@ class SequenceManager:
 
         if is_water:
             step_goals = {
-                2: f"Touch 2 (Day 3): Concise 30-50 word human follow-up with ZERO call push - mention {sender_name} recorded a quick 1-minute workflow video for a local restoration business showing what arrives on your dispatch phone when an unanswered call triggers a homeowner address + damage photo text, and ask if they'd like the clip.",
-                3: f"Touch 3 (Day 7): Practical 30-50 word value note (do NOT repeat Touch 1's voicemail question!) - explain clearly that the backup sits quietly behind {safe_company}'s existing phone number with zero new apps for techs and sets up in under a day, then ask if they'd be open to running a quick test right to their phone.",
-                4: f"Touch 4 (Day 11 — Final Note): Brief 20-32 word polite closing note (NEVER write 'closing this file') letting {safe_company} know {sender_name} won't keep crowding their inbox and they can reply anytime if missed after-hours calls come up later."
+                2: f"Touch 2 (Follow-up 1, Day 3): Concise 30-50 word human follow-up with ZERO links and ZERO call push - reiterate upfront that nothing changes with their existing phone number or crew routine, briefly note {sender_name} has a 1-minute example for {safe_company}, and end with ONE easy question.",
+                3: f"Touch 3 (Follow-up 2, Day 7): Practical 30-50 word note removing implementation fear (sits quietly behind {safe_company}'s current line, zero new crew apps, live in a day) + mention we only partner with one restoration company per area ({city or 'your market'}), ending with ONE easy question.",
+                4: f"Touch 4 (Follow-up 3, Day 11): Brief 25-45 word market exclusivity check-in letting {safe_company} know {city or 'their service area'} is still open since we only work with one company per area, ending with ONE simple question.",
+                5: f"Touch 5 (Follow-up 4, Day 15 - Final Note): Brief 20-32 word polite closing note (NEVER write 'closing this file') letting {safe_company} know {sender_name} won't keep crowding their inbox and asking if they want to stay on the radar later."
             }
         elif is_job:
             step_goals = {
@@ -1111,9 +1113,10 @@ class SequenceManager:
         else:
             offer_clean = profile["offer"][:130]
             step_goals = {
-                2: f"Touch 2: Concise 28-50 word B2B follow-up to {safe_company} on {offer_clean} - zero call push, offer one concrete example/detail relevant to {profile['icp']} and ask if helpful to share.",
-                3: f"Touch 3: Practical 25-45 word note explaining low-lift implementation of {offer_clean} for {safe_company}, asking if it's worth exploring or already covered cleanly.",
-                4: f"Touch 4 (Final Note): Brief 18-30 word polite closing note letting {safe_company} know {sender_name} won't keep crowding their inbox and leaving the door open."
+                2: f"Touch 2 (Follow-up 1): Concise 28-50 word B2B follow-up to {safe_company} on {offer_clean} - zero links, address adoption/disruption fear upfront, offer one concrete detail relevant to {profile['icp']} and end with ONE easy question.",
+                3: f"Touch 3 (Follow-up 2): Practical 25-45 word note explaining low-lift setup of {offer_clean} with zero workflow disruption and noting we only work with one company per area ({city or 'your area'}), ending with ONE easy question.",
+                4: f"Touch 4 (Follow-up 3): Brief 25-40 word check-in letting {safe_company} know their area ({city or 'market'}) exclusivity is still unclaimed if {offer_clean} is worth a look, ending with ONE easy question.",
+                5: f"Touch 5 (Follow-up 4 - Final Note): Brief 18-30 word polite closing note letting {safe_company} know {sender_name} won't keep crowding their inbox and leaving the door open."
             }
         goal = step_goals.get(step, list(step_goals.values())[-1])
 
@@ -1193,25 +1196,35 @@ HUMAN VOICE & UTILITY RULES:
                     body = sanitize_body(f"{greeting}\n\nRespect your team's time at {safe_company}, so I won't keep nudging here. Feel free to reach back out anytime if an engineering or internship spot opens up.\n\nThanks,\n{sender_name}", max_words=80, sender_name=sender_name)
             elif not is_water:
                 offer_bit = (profile["offer"] or "our previous note").strip()[:120]
+                area_bit = (city or "").split(",")[0].strip()
+                excl_line = f" (we only work with one team per area{f' in {area_bit}' if area_bit else ''})" if profile.get("one_company_per_area", True) else ""
                 if step == 2:
-                    body = sanitize_body(f"{greeting}\n\nQuick follow-up regarding {offer_bit} - happy to share a short breakdown showing how teams like {safe_company} put it in place with minimal lift.\n\nWant me to send that over?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
+                    body = sanitize_body(f"{greeting}\n\nQuick follow-up regarding {offer_bit} - nothing disrupts your existing tools, and I'm happy to share a brief breakdown tailored to {safe_company}.\n\nWant me to send that over?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
                 elif step == 3:
-                    body = sanitize_body(f"{greeting}\n\nShould {offer_bit} stay on the radar for {safe_company}, or are you covered cleanly right now?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
+                    body = sanitize_body(f"{greeting}\n\nChecking back once on {offer_bit} for {safe_company}{excl_line} - setup takes zero heavy lifting on your team.\n\nWorth exploring, or covered cleanly right now?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
+                elif step == 4:
+                    body = sanitize_body(f"{greeting}\n\nChecking in before locking in {area_bit or 'this area'} since we only partner with one company per market - should {offer_bit} stay on the radar for {safe_company}?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
                 else:
                     body = sanitize_body(f"{greeting}\n\nWon't keep crowding your inbox at {safe_company} - if this comes back up later, feel free to reply anytime.\n\nThanks,\n{sender_name}", max_words=80, sender_name=sender_name)
             elif step == 2:
                 v2_pool = [
-                    f"{greeting}\n\n{{Instead of guessing what a caller needs from a missed voicemail|When a storm or night leak comes in while techs are busy}}, a {{30-second|quick}} automatic text grabs their street address and damage photo upfront before they hang up.\n\n{{Worth sending over a 1-minute clip showing how it lands on your cell|Want to see the 1-minute example}}?\n\n- {sender_name}",
-                    f"{greeting}\n\nQuick thought on {safe_company} - {{most answering services still just write down a callback number|voicemails rarely include damage photos}}, whereas an instant text from your own line gets the photo and address on the spot.\n\n{{Happy to send the quick walkthrough if useful|Open to seeing a short 1-minute clip}}?\n\nThanks,\n{sender_name}",
-                    f"{greeting}\n\nFollowing up briefly - recorded a {{short 1-minute|quick}} example for a local crew showing the exact homeowner text and photo alert on a dispatcher's phone.\n\n{{Want me to send that link over|Should I drop that clip here}}?\n\n- {sender_name}",
+                    f"{greeting}\n\nQuick follow-up for {safe_company} - your phone number stays the same and crews install nothing new, yet missed callers reply immediately with their street address and damage photo.\n\nWant to see a quick example of how it lands on your cell?\n\n- {sender_name}",
+                    f"{greeting}\n\nFollowing up briefly - most crews worry about changing numbers or adding software, so this runs quietly behind {safe_company}'s current line and captures caller address + damage photos automatically.\n\nOpen to seeing the short example?\n\nThanks,\n{sender_name}",
                 ]
                 body = sanitize_body(v2_pool[int(lead.get("id") or 0) % len(v2_pool)], max_words=80, sender_name=sender_name)
             elif step == 3:
                 v3_pool = [
-                    f"{greeting}\n\n{{Just to clarify -|No need to change anything on your end:}} this plugs behind {safe_company}'s existing business line {{via simple forwarding|quietly}} with zero new numbers for callers and zero apps for your field techs.\n\n{{Open to testing how it looks on your own phone|Want to run a quick test to your cell}}?\n\nThanks,\n{sender_name}",
-                    f"{greeting}\n\nOne quick note on setup for {safe_company}: your crew does not need another login or app, and callers still dial the exact same company number.\n\n{{Worth testing a sample text on your phone, or already covered cleanly|Open to trying a quick sample, or all set live 24/7}}?\n\n- {sender_name}",
+                    f"{greeting}\n\nQuick note on setup for {safe_company}: nothing changes for your techs or callers, and we only work with one restoration company per service area.\n\nOpen to testing how it looks on your phone?\n\nThanks,\n{sender_name}",
+                    f"{greeting}\n\nChecking in cleanly - this plugs right behind {safe_company}'s existing phone line with zero apps, and we keep markets exclusive to one local team.\n\nWorth testing a sample text, or already covered live 24/7?\n\n- {sender_name}",
                 ]
                 body = sanitize_body(v3_pool[int(lead.get("id") or 0) % len(v3_pool)], max_words=80, sender_name=sender_name)
+            elif step == 4:
+                area_nm = (city or "").split(",")[0].strip() or "your area"
+                body = sanitize_body(
+                    f"{greeting}\n\nReaching out once more for {safe_company} - since we only partner with one shop in {area_nm}, wanted to check before closing the market out.\n\nStill open to a quick look, or all set with calls right now?\n\n- {sender_name}",
+                    max_words=80,
+                    sender_name=sender_name,
+                )
             else:
                 body = sanitize_body(
                     f"{greeting}\n\n{{Won't keep crowding your inbox|Leaving this here}} for {safe_company} - {{if catching after-hours calls ever moves up your list|if overflow call coverage becomes helpful later}}, {{just reply anytime|feel free to reach back out}}.\n\nThanks,\n{sender_name}",

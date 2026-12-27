@@ -76,6 +76,7 @@ class AddAccountRequest(BaseModel):
     is_warmup: Optional[int] = 1
     daily_limit: Optional[int] = 30
     account_tag: Optional[str] = "general"
+    is_backup: Optional[bool] = False
 
 class BulkAddAccountsRequest(BaseModel):
     accounts: list[AddAccountRequest]
@@ -94,9 +95,10 @@ class BulkTextImportRequest(BaseModel):
     raw_text: str
     provider: str = "auto"
     warmup_days: int = 28
-    max_daily_limit: int = 35
+    max_daily_limit: int = 30
     display_name: str = "Growth Team"
     account_tag: str = "general"
+    reserve_backup_count: int = 0
 
 class CampaignStatusRequest(BaseModel):
     status: str
@@ -369,9 +371,10 @@ async def bulk_import_accounts_text(req: BulkTextImportRequest):
         raw_text=req.raw_text,
         provider=req.provider,
         warmup_days=req.warmup_days,
-        max_daily_limit=req.max_daily_limit,
+        max_daily_limit=min(30, max(1, int(req.max_daily_limit or 30))),
         display_name=req.display_name,
         account_tag=req.account_tag,
+        reserve_backup_count=req.reserve_backup_count,
     )
 
 @app.get("/api/accounts/warmup-math")
@@ -435,17 +438,18 @@ async def add_account(req: AddAccountRequest):
         smtp_port=req.smtp_port or 587,
         name=(req.display_name or "").strip(),
         is_warmup=req.is_warmup if req.is_warmup is not None else 1,
-        daily_limit=req.daily_limit or 30,
+        daily_limit=min(30, max(1, int(req.daily_limit or 30))),
         account_tag=req.account_tag or "general",
+        is_backup=bool(req.is_backup),
     )
     account_pool.invalidate_cache()
     from core.auto_scheduler import auto_scheduler
     auto_scheduler.request_early_cycle("account_pool_updated")
-    return {"success": True, "account_id": acc_id}
+    return {"success": True, "account_id": acc_id, "is_backup": bool(req.is_backup)}
 
 @app.post("/api/accounts/bulk")
 async def bulk_add_accounts(req: BulkAddAccountsRequest):
-    """Bulk imports multiple email accounts (supports 20, 50, 100+ accounts dynamically)."""
+    """Bulk imports multiple email accounts (supports 20, 50, 100+ accounts dynamically, max 30/day/inbox)."""
     added_ids = []
     for acc in req.accounts:
         acc_id = add_email_account(
@@ -456,8 +460,9 @@ async def bulk_add_accounts(req: BulkAddAccountsRequest):
             smtp_port=acc.smtp_port or 587,
             name=(acc.display_name or "").strip(),
             is_warmup=acc.is_warmup if acc.is_warmup is not None else 1,
-            daily_limit=acc.daily_limit or 30,
+            daily_limit=min(30, max(1, int(acc.daily_limit or 30))),
             account_tag=acc.account_tag or "general",
+            is_backup=bool(acc.is_backup),
         )
         added_ids.append(acc_id)
     account_pool.invalidate_cache()
@@ -511,6 +516,24 @@ async def tag_account(account_id: int, req: AccountTagRequest):
         conn.close()
     account_pool.invalidate_cache()
     return {"success": True, "account_id": account_id, "account_tag": clean_tag}
+
+@app.post("/api/accounts/{account_id}/backup")
+async def toggle_backup_account(account_id: int, backup: Optional[bool] = None):
+    """Toggles standby warmed backup status on an inbox (auto-promoted if a primary inbox gets banned)."""
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT status, COALESCE(is_backup, 0) AS is_backup FROM email_accounts WHERE id = ?", (account_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Account not found")
+        cur_bkp = bool(row["status"] == "backup" or int(row["is_backup"] or 0) == 1)
+        new_bkp = (not cur_bkp) if backup is None else bool(backup)
+        new_status = "backup" if new_bkp else "active"
+        conn.execute("UPDATE email_accounts SET is_backup = ?, status = ? WHERE id = ?", (1 if new_bkp else 0, new_status, account_id))
+        conn.commit()
+    finally:
+        conn.close()
+    account_pool.invalidate_cache()
+    return {"success": True, "account_id": account_id, "is_backup": new_bkp, "status": new_status}
 
 @app.get("/api/campaigns")
 async def list_campaigns():

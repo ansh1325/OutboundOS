@@ -264,6 +264,8 @@ def init_db():
         cursor.execute("ALTER TABLE email_accounts ADD COLUMN cooldown_until TIMESTAMP")
     if "account_tag" not in existing_acc_cols:
         cursor.execute("ALTER TABLE email_accounts ADD COLUMN account_tag TEXT DEFAULT 'general'")
+    if "is_backup" not in existing_acc_cols:
+        cursor.execute("ALTER TABLE email_accounts ADD COLUMN is_backup INTEGER DEFAULT 0")
 
     cursor.execute("PRAGMA table_info(outreach)")
     existing_outreach_cols = [r["name"] for r in cursor.fetchall()]
@@ -482,17 +484,20 @@ def update_account_warmup_settings(account_id: int, is_warmup: int, is_brand_new
         conn.close()
 
 
-def add_email_account(email: str, smtp_user: str, smtp_pass: str, smtp_host: str = "smtp.gmail.com", smtp_port: int = 587, name: str = "Growth Partner", is_warmup: int = 1, daily_limit: int = 30, account_tag: str = "general") -> int:
+def add_email_account(email: str, smtp_user: str, smtp_pass: str, smtp_host: str = "smtp.gmail.com", smtp_port: int = 587, name: str = "Growth Partner", is_warmup: int = 1, daily_limit: int = 30, account_tag: str = "general", is_backup: bool = False) -> int:
     conn = get_connection()
     try:
         cursor = conn.cursor()
         clean_email = email.strip().lower()
         clean_tag = (account_tag or "general").strip().lower() or "general"
+        clamped_limit = min(30, max(1, int(daily_limit or 30)))
+        status_val = "backup" if is_backup else "active"
+        backup_flag = 1 if is_backup else 0
         if smtp_host == "smtp.gmail.com" and any(prov in clean_email for prov in ("outlook", "hotmail", "live.com", "msn.com")):
             smtp_host = "smtp-mail.outlook.com"
         cursor.execute("""
-        INSERT INTO email_accounts (email, display_name, smtp_host, smtp_port, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, health_status, last_error_message, account_tag)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', 'healthy', NULL, ?)
+        INSERT INTO email_accounts (email, display_name, smtp_host, smtp_port, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, health_status, last_error_message, account_tag, is_backup)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'healthy', NULL, ?, ?)
         ON CONFLICT(email) DO UPDATE SET
             display_name = excluded.display_name,
             smtp_host = excluded.smtp_host,
@@ -501,14 +506,15 @@ def add_email_account(email: str, smtp_user: str, smtp_pass: str, smtp_host: str
             smtp_password = excluded.smtp_password,
             daily_limit = excluded.daily_limit,
             is_warmup_enabled = excluded.is_warmup_enabled,
-            status = 'active',
+            status = excluded.status,
             health_status = 'healthy',
             cooldown_until = NULL,
             last_error_at = NULL,
             health_reset_at = CURRENT_TIMESTAMP,
             last_error_message = NULL,
-            account_tag = excluded.account_tag
-        """, (clean_email, name, smtp_host, smtp_port, smtp_user.strip(), smtp_pass, daily_limit, is_warmup, clean_tag))
+            account_tag = excluded.account_tag,
+            is_backup = excluded.is_backup
+        """, (clean_email, name, smtp_host, smtp_port, smtp_user.strip(), smtp_pass, clamped_limit, is_warmup, status_val, clean_tag, backup_flag))
         cursor.execute("SELECT id FROM email_accounts WHERE LOWER(email) = ?", (clean_email,))
         row = cursor.fetchone()
         acc_id = row["id"] if row else cursor.lastrowid
@@ -522,7 +528,7 @@ def get_all_email_accounts() -> List[Dict[str, Any]]:
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT id, email, display_name, smtp_host, smtp_port, daily_limit, is_warmup_enabled, status, created_at FROM email_accounts")
+        cursor.execute("SELECT id, email, display_name, smtp_host, smtp_port, daily_limit, is_warmup_enabled, status, COALESCE(is_backup, 0) AS is_backup, COALESCE(account_tag, 'general') AS account_tag, created_at FROM email_accounts")
         return [dict(r) for r in cursor.fetchall()]
     finally:
         conn.close()

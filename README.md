@@ -3,7 +3,7 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![SQLite WAL](https://img.shields.io/badge/Storage-SQLite_WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/wal.html)
-[![Test Suite](https://img.shields.io/badge/Tests-54_Passing-2EA44F?style=flat-square)](#-testing--verification)
+[![Test Suite](https://img.shields.io/badge/Tests-55_Passing-2EA44F?style=flat-square)](#-testing--verification)
 [![Docker Ready](https://img.shields.io/badge/Docker-ARM64_%2F_x86__64-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
@@ -159,30 +159,28 @@ Every outbound message passes deterministic reputation gates:
 
 - **DNS & Verification Matrix (`core/hunter_engine.py`):** `inspect_domain_dns()` checks MX records, RFC 7505 Null MX (`.`), parked MX targets, SPF, and DMARC. `verify_email_sync()` separates `verified` (`250 OK`), `likely_valid`, `risky_catch_all`, `risky_unverified`, `mx_only`, and `invalid`. Non-verified catch-alls and role addresses at gated organizations are rejected by `qualify_buyer_lead()` and `evaluate_buyer_yes_no()`.
 - **Pre-Flight Socket Guards (`core/sequence_manager.py`, `core/safe_mailer.py`):** `_passes_touch1_presend_shield()` blocks degraded legacy drafts right before queueing, while `safe_mailer.send_plain_email()` enforces the Emergency Kill Switch, permanent `suppression_list`, `human_handoff = 1` isolation, 3-minute per-recipient rapid-fire locks, and live `verify_mx_detailed()` resolution (treating transient DNS timeouts safely as retries rather than false hard bounces).
-- **Ramp Schedules & Warmup Auto-Graduation (`core/account_pool.py`, `core/peer_warmup_engine.py`):**
-  - **28-Day Ramp (`mode=1`):** `[Days 1–7: 0 cold/day warmup-only, 8–14: 12, 15–21: 22, 22+: 30–35]`.
-  - **14-Day Aged Ramp (`mode=2`):** `[Days 1–3: 10, 4–7: 20, 8–10: 26, 11+: 30–35]`.
-  - **12h Initial Soak:** New inboxes hold all cold outreach for their first 12 hours (`is_in_soak_period()`).
-  - **Graduation Guard:** `is_warmup_graduated()` removes matured inboxes from initiating P2P warmup rounds, `can_send_warmup_reply()` caps `cold + warmup < effective_limit`, and `sweep_and_heal_warmup_threads()` rescues peer messages from `[Gmail]/Spam` and prioritizes unreplied Day `1–7` senders.
+- **Ramp Schedules, 3-Week Wait & Backup Failover (`core/account_pool.py`, `core/peer_warmup_engine.py`):**
+  - **Hard 30/Day Inbox Cap & Scale-by-Inboxes:** Strictly enforces `<= 30` cold emails/day/inbox atomically (never pushes past 30; add more primary or standby backup inboxes to scale).
+  - **3-Week New Inbox Warmup (`mode=1`):** `[Days 1–21 (3 weeks): 0 cold/day pure warmup, 22–24: 15, 25–27: 24, 28+: max 30]`.
+  - **Standby Warmed Backup Pool (`is_backup = 1` / `status = 'backup'`):** Stays lightly warmed out of active cold rotation and auto-promotes to `active` (`promote_backup_inbox_if_needed()`) whenever a primary inbox hits cooldown or `auth_required`.
+  - **Strict `< 1%` Bounce HealthGate & 12h Soak:** Warns at `>= 1%` bounce rate, engages strict fleet bounce shield above `0.8%`, and isolates degraded inboxes into 24h–72h recovery cooldown.
 - **HealthGate & RFC 3464 Recovery (`core/account_pool.py`, `core/delivery_recovery.py`):** Evaluates post-reset and rolling 7-day block counts (`blocks_7d_rolling`). Warning thresholds halve daily volume; critical failures isolate the account into `warmup_only` for 24h (or **72h** on repeat Google `69585` blocks with `>= 4` rolling 7d blocks), resuming later at 50% capacity while `get_next_available_account()` ranks `healthy` inboxes ahead of `degraded` ones. RFC 3464 DSN classification separates `soft_bounce_temp` (`451`/`552`), `sender_quota_limit` (`5.4.5`), `domain_dead` (`NXDOMAIN`), `recipient_hard_bounce` (`550 5.1.1`), `recipient_policy_blocked` (`550 5.7.520` / Proofpoint / Mimecast / Barracuda / `5.2.2`), and Gmail `69585` `sender_blocked`.
 
-### 4. Adaptive `<=150m` Pacing, Boot Recovery & WAL Maintenance
+### 4. Weekdays 5 AM–Noon Pacing (10-Min Gap), Plain Text & Zero Open Tracking
 
-- **Wave & Cooldown Controller (`core/sequence_manager.py`):** `compute_effective_cooldown_seconds()` tunes per-inbox rest (`150–225s` standard pacing, compressing to `45–135s` on midday catch-ups) so the fleet drains daily quota within `<= 150` minutes without bursting any single inbox.
-- **Boot & Rollover Burst (`_is_immediate_full_day_burst()`):** Immediately dispatches peak-scored queued outreach on startup when >= 20h elapsed since the last cold send (or >= 12h across a Pacific rollover).
-- **Autonomous Daemon & DB Hygiene (`core/auto_scheduler.py`, `database.py`):** Triggers replenishment asynchronously when the lead reservoir dips below capacity-proportional thresholds (`min(pool_daily * 2, pool_daily + max(40, pool_daily // 4))`), performs 12-hour `PRAGMA wal_checkpoint(TRUNCATE)` maintenance with rolling 5-day backups under `data/backups/`, re-verifies `auth_required` accounts every 4h, and uses non-destructive schema upserts (`ON CONFLICT(...) DO UPDATE`).
+- **Wave & 10-Minute Pacing (`core/sequence_manager.py`, `core/timezone_helper.py`):** Enforces **Weekdays only (Mon–Fri) 5:00 AM – 12:00 PM** in each prospect's local timezone and **10-minute (`600s`) spacing** per inbox (`290m` inside the `420m` weekday window for `30/day`). Concurrently dispatches all active inboxes in parallel, plain-text only (`MIMEText("plain")`), with **Open Tracking OFF** (`OPEN_TRACKING_ENABLED = False`) and **0 links in email #1**.
 
 ### 5. Grounded 1-of-1 Copy, `SalesQAGate` & `SecondBrainOS`
 
-- **Grounded Personalization (`core/clean_copywriter.py`):** Produces natural `70–105` word Touch 1 emails grounded in verified site observations (`company_intel`), strips duplicated comma-split greetings (`_strip_leading_greeting()`), and avoids canned mail-merge clichés.
-- **SalesQAGate & JIT Cadence (`core/sales_qa_gate.py`, `core/sequence_manager.py`):** Grades every Touch 1 and JIT Touch 2–4 draft via deterministic checks (`FAKE_EVENT_REGEX`, `PLACEHOLDER_PATTERN`, spam phrases, raw URLs, uninvited cold pricing, broken salutations) with an optional 1-shot LLM tighten + deterministic fallback regeneration if QA rejects a draft. Leads archive cleanly after 4 cold touches (`Day 1`, `Day 3`, `Day 7`, `Day 11`) without wasting a 5th touch.
+- **Grounded Personalization (`core/clean_copywriter.py`):** Produces lowercase town-anchored subjects, opens with one verifiable real fact (`company_intel`), addresses the prospect's biggest fear first (zero number changes or crew apps), states market exclusivity (1 company per area), keeps email #1 plain text with 0 links, and ends with 1 easy question.
+- **SalesQAGate & 4-Follow-Up Cadence (`core/sales_qa_gate.py`, `core/sequence_manager.py`):** Strictly blocks any URL, HTML tag, fabricated claim, or hallucination in cold outreach, and manages 1 initial email + **4 follow-ups per lead** (`Day 1`, `Day 3`, `Day 7`, `Day 11`, `Day 15`). Leads archive cleanly to `completed_no_reply` after Touch 5.
 - **Outcome Learning (`core/feedback_loop.py`):** Measures human replies per angle (ignoring OOO/auto-acks), retires `0`-reply angles, and feeds winning patterns back into per-mode prompts.
 
 ### 6. 90s IMAP Poller, Multi-Turn Trial Closer & Human Handoff
 
 - **90-Second IMAP Listener (`core/auto_scheduler.py`, `core/imap_poller.py`):** Runs independently of SMTP cadence cooldowns, properly quotes non-ASCII/spaced folders (`[Gmail]/Spam`, `"Junk Email"`), prevents false positives on `"failure"` inside normal subjects, syncs manual Sent Mail (`HUMAN_GMAIL_SENT`), and records Calendly webhook/email bookings.
 - **Pre-LLM Reply Shields (`core/reply_agent.py`):** Classifies `UNSUBSCRIBE`, `AUTO_TICKET_ACK`, `AUTO_FORM_ACK`, `OUT_OF_OFFICE`, `WRONG_PERSON`, and `POLITE_DECLINE` deterministically before LLM triage, while evaluating `is_money_or_purchase_inquiry()` up front so pricing/invoice/checkout replies are never hijacked by free-trial closing branches.
-- **Autonomous Closing & Handoff Reminders (`core/prospect_actions.py`, `core/human_followup_tracker.py`, `core/ae_deal_room.py`):** Handles Q&A, walkthrough clips (`ATTACH_DEMO_VIDEO`), live preview builds, and free trials autonomously; locks `human_handoff = 1` on purchase/meeting triggers, alerts via Telegram with a pre-call `ae_deal_room` brief, and schedules up to 5 spaced manual reminders (`48h -> 72h -> 96h -> 120h -> 144h`). Silently stale leads get one clean breakup touch via `AutonomousReactivationAgent` before archiving to `completed_no_reply` at +7 days.
+- **Autonomous Closing & Same-Day Timezone Booking (`core/reply_agent.py`, `core/human_followup_tracker.py`):** Responds in **4 seconds**, speaks strictly in the prospect's local timezone (`ET`/`CT`/`MT`/`PT`), proposes **two exact times (same day whenever open) instead of calendar links**, alerts via Telegram, and triggers a same-day 2-hour booking nudge if unconfirmed. Handles demos/trials autonomously and locks `human_handoff = 1` on purchase/meeting triggers.
 
 ### 7. Lookalike Twins, Multichannel DMs & 60-Day Client Checkpoint
 

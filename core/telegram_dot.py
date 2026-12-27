@@ -399,10 +399,12 @@ class TelegramDotAgent:
         st = auto_scheduler.get_status()
         pool = account_pool.get_pool_summary()
         accounts = pool.get("accounts") or []
-        healthy_30 = sum(1 for a in accounts if a.get("status") == "active" and int(a.get("effective_limit") or 0) >= 30)
-        throttled = sum(1 for a in accounts if a.get("status") == "active" and 0 < int(a.get("effective_limit") or 0) < 30)
+        healthy_30 = sum(1 for a in accounts if a.get("status") == "active" and not a.get("is_backup") and int(a.get("effective_limit") or 0) >= 30)
+        throttled = sum(1 for a in accounts if a.get("status") == "active" and not a.get("is_backup") and 0 < int(a.get("effective_limit") or 0) < 30)
+        backups = sum(1 for a in accounts if a.get("is_backup") or a.get("status") == "backup")
         cooldown = sum(1 for a in accounts if a.get("status") == "warmup_only")
         auth_req = sum(1 for a in accounts if a.get("status") == "auth_required")
+        fb = st.get("fleet_bounce_metrics") or {}
 
         conn = get_connection()
         try:
@@ -431,8 +433,9 @@ class TelegramDotAgent:
             f"• Scheduler: {daemon_str} | Buffer: {st.get('ready_leads_buffer', 0)} ready leads",
             f"• Cold Outreach Today: {st.get('sent_today', 0)} / {st.get('daily_quota_total', 0)} "
             f"({st.get('daily_completion_pct', 0)}%, {st.get('remaining_daily_capacity', 0)} left)",
-            f"• Accounts ({st.get('total_accounts', 0)}): {healthy_30} @ 30–32/d | "
-            f"{throttled} throttled | {cooldown} cooldown | {auth_req} need password",
+            f"• Accounts ({st.get('total_accounts', 0)}): {healthy_30} @ max 30/d | "
+            f"{backups} backup | {throttled} throttled | {cooldown} cooldown | {auth_req} need password",
+            f"• Guardrails: Weekdays 5 AM-Noon local | 10m gap | Plain text / 0 links #1 | Tracking OFF | 7d bounce {fb.get('bounce_pct_7d', 0)}%",
             f"• Active Campaigns: {', '.join(active_camps) if active_camps else 'None'}",
             f"• Hot Deals: {hot_cnt} | Background Dot Goals Running: {running_goals}",
             f"• Next Window/Wave: {st.get('next_scheduled_run', 'Pending')}",
@@ -447,13 +450,15 @@ class TelegramDotAgent:
 
         pool = account_pool.get_pool_summary()
         accounts = pool.get("accounts") or []
-        healthy, throttled, cooldown, auth_req = [], [], [], []
+        healthy, backups, throttled, cooldown, auth_req = [], [], [], [], []
         for a in accounts:
             st_val = a.get("status", "active")
             lim = int(a.get("effective_limit") or 0)
             sent = int(a.get("sent_today") or 0)
             entry = f"#{a['id']} {a['email']} ({sent}/{lim})"
-            if st_val == "auth_required":
+            if a.get("is_backup") or st_val == "backup":
+                backups.append(f"#{a['id']} {a['email']} [Standby Reserve]")
+            elif st_val == "auth_required":
                 auth_req.append(f"#{a['id']} {a['email']}")
             elif st_val == "warmup_only":
                 cooldown.append(f"#{a['id']} {a['email']}")
@@ -465,9 +470,11 @@ class TelegramDotAgent:
                 throttled.append(entry)
 
         sections = [
-            f"🔑 Fleet Summary — {pool.get('total_sent_today', 0)}/{pool.get('total_capacity_today', 0)} cold quota today",
-            f"\n🟢 Healthy 30–32/day ({len(healthy)}):\n" + ("\n".join(healthy) if healthy else "None"),
+            f"🔑 Fleet Summary — {pool.get('total_sent_today', 0)}/{pool.get('total_capacity_today', 0)} cold quota today (Max 30/inbox — add more inboxes to scale)",
+            f"\n🟢 Healthy Max 30/day ({len(healthy)}):\n" + ("\n".join(healthy) if healthy else "None"),
         ]
+        if backups:
+            sections.append(f"\n🛡️ Warmed Backup Reserve ({len(backups)}):\n" + "\n".join(backups))
         if throttled:
             sections.append(f"\n🟡 HealthGate Throttled / Ramping ({len(throttled)}):\n" + "\n".join(throttled))
         if cooldown:
@@ -1428,8 +1435,7 @@ class TelegramDotAgent:
             f"{pause_note}"
             f"• Progress today: {sent_today}/{total_cap} ({rem_cap} remaining across {active_accs} active account(s))\n"
             f"• Buffer ready: {st.get('ready_leads_buffer', 0)} drafted leads\n"
-            f"• Pacing: Parallel across all {active_accs} inbox(es) (~4.5–5 min gap per inbox, completes within ~150–180 min max)\n"
-            f"• Auto-alert: I'll notify you as soon as 100% daily quota completes.{auth_note}"
+            f"• Pacing: Parallel across all {active_accs} inbox(es) (10 min apart, max 30/inbox, Weekdays 5 AM-Noon local){auth_note}"
         )
         await self.send_message(chat_id, msg, reply_markup=self.main_menu_keyboard())
         if _LOCAL_CAPTURE_SINK.get() is None:

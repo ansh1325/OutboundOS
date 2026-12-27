@@ -539,11 +539,12 @@ class AutoScheduler:
 
             set_system_state("last_daily_cycle_run", now_str)
             set_system_state("last_cycle_stats", str(res))
+            # Preserve per-account 10-minute spacing (600s) and retry cleanly within weekday windows
             if (sent_count > 0 or held_cooldown > 0) and remaining_after > 0:
-                eff_cd = int(res.get("effective_cooldown_seconds") or 180)
+                eff_cd = int(res.get("effective_cooldown_seconds") or 600)
                 min_wait = account_pool.get_min_wait_for_available_account(min_cooldown_seconds=eff_cd)
-                max_wait = max(300, eff_cd)
-                min_floor = 45 if eff_cd <= 150 else 90
+                max_wait = max(630, eff_cd + 30)
+                min_floor = 90
                 if min_wait is not None and min_wait > min_floor:
                     retry_secs = max(min_floor, min(max_wait, int(min_wait) + 2))
                 elif held_cooldown > 0 and sent_count == 0:
@@ -897,7 +898,8 @@ class AutoScheduler:
         sent_today = int(pool_summary.get("total_sent_today", 0) or 0)
         remaining_cap = int(pool_summary.get("remaining_capacity", 0) or 0)
         accounts_list = pool_summary.get("accounts") or []
-        active_accs = sum(1 for a in accounts_list if a.get("status") == "active")
+        active_accs = sum(1 for a in accounts_list if a.get("status") == "active" and not a.get("is_backup"))
+        backup_accs = int(pool_summary.get("backup_accounts", 0) or 0)
         total_accs = int(pool_summary.get("total_accounts", len(accounts_list)) or 0)
 
         if self._held_retry_until and datetime.now() < self._held_retry_until:
@@ -954,7 +956,15 @@ class AutoScheduler:
             "laptop_reboot_resilient": True,
             "waiting_for_business_hours": waiting_hours,
             "active_accounts": active_accs,
+            "backup_accounts": backup_accs,
             "total_accounts": total_accs,
+            "max_emails_per_inbox_per_day": 30,
+            "per_inbox_interval_seconds": 600,
+            "send_window_rule": "Weekdays only (Mon-Fri), 5:00 AM - 12:00 PM prospect local time",
+            "plain_text_only": True,
+            "zero_links_first_email": True,
+            "open_tracking_enabled": False,
+            "fleet_bounce_metrics": pool_summary.get("fleet_bounce_metrics") or {},
             "sent_today": sent_today,
             "daily_quota_total": eff_quota,
             "remaining_daily_capacity": remaining_cap,

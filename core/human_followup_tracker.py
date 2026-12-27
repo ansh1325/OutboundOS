@@ -4,8 +4,7 @@ from typing import Any, Dict, List, Optional
 from database import get_connection
 
 
-# Progressive human deal-closing cadence (hours after previous outbound/reminder):
-# #1: +2 days, #2: +3 days, #3: +4 days, #4: +5 days, #5: +6 days -> then stop reminding permanently
+# Progressive human deal-closing cadence (same-day 2h urgency when MEETING_READY, then +2d, +3d, +4d, +5d, +6d):
 HUMAN_FOLLOWUP_INTERVALS_HOURS: Dict[int, float] = {
     1: 48.0,
     2: 72.0,
@@ -13,6 +12,7 @@ HUMAN_FOLLOWUP_INTERVALS_HOURS: Dict[int, float] = {
     4: 120.0,
     5: 144.0,
 }
+SAME_DAY_BOOKING_NUDGE_HOURS = 2.0
 MAX_HUMAN_FOLLOWUPS = 5
 
 
@@ -87,6 +87,11 @@ class HumanFollowupTracker:
                        l.human_last_outbound_at, l.human_last_nudge_at,
                        ea.email AS inbox_email,
                        (
+                           SELECT o_m.action_taken FROM outreach o_m
+                           WHERE o_m.lead_id = l.id AND o_m.sequence_step = 99
+                           ORDER BY o_m.id DESC LIMIT 1
+                       ) AS latest_inbound_action,
+                       (
                            SELECT o.subject FROM outreach o
                            WHERE o.lead_id = l.id AND o.status IN ('sent', 'replied') AND COALESCE(o.is_warmup, 0) = 0
                              AND o.subject IS NOT NULL AND o.subject != ''
@@ -140,7 +145,14 @@ class HumanFollowupTracker:
                 d = dict(row)
                 curr_cnt = int(d["human_followup_count"] or 0)
                 next_step = curr_cnt + 1
-                req_hours = HUMAN_FOLLOWUP_INTERVALS_HOURS.get(next_step, 144.0)
+                is_same_day_urgent = (
+                    curr_cnt == 0
+                    and d.get("status") == "hot_deal_in_progress"
+                    and (d.get("latest_reply") or "")
+                    and (not d.get("human_last_outbound_at"))
+                    and any(tok in str(d.get("latest_reply") or "").lower() for tok in ("call", "time", "schedule", "meet", "talk", "chat", "free today", "tomorrow"))
+                )
+                req_hours = SAME_DAY_BOOKING_NUDGE_HOURS if is_same_day_urgent else HUMAN_FOLLOWUP_INTERVALS_HOURS.get(next_step, 144.0)
 
                 candidates_dt = [
                     _parse_utc(d.get("human_last_outbound_at")),
@@ -160,7 +172,8 @@ class HumanFollowupTracker:
                     continue
 
                 d["next_step"] = next_step
-                d["elapsed_days"] = max(1, int(round(elapsed_hours / 24.0)))
+                d["same_day_booking_urgent"] = is_same_day_urgent
+                d["elapsed_days"] = 0 if elapsed_hours < 18 else max(1, int(round(elapsed_hours / 24.0)))
                 due_items.append(d)
         finally:
             conn.close()
@@ -200,7 +213,12 @@ class HumanFollowupTracker:
                 name=item.get("campaign_name") or "",
                 strategy_json=item.get("strategy_json"),
             )
-            suggested = _build_suggested_followup(company, next_step, prospect_name_hint=first_hint, mode=prof_hf["mode"])
+            from core.timezone_helper import suggest_two_exact_times_in_prospect_tz
+            tz_slots = suggest_two_exact_times_in_prospect_tz(item.get("location") or "")
+            if item.get("same_day_booking_urgent"):
+                suggested = f"Hey {first_hint or 'there'}, circling back on your note — I can hop on {tz_slots['slots_phrase']} if either works to lock this in today."
+            else:
+                suggested = _build_suggested_followup(company, next_step, prospect_name_hint=first_hint, mode=prof_hf["mode"])
 
             final_note = (
                 "\n\n<i>This is reminder 5/5—after this I won't prompt you to follow up again unless they reply.</i>"
@@ -208,16 +226,22 @@ class HumanFollowupTracker:
                 else ""
             )
             header = (
-                f"🙋 <b>FINAL HUMAN FOLLOW-UP ({next_step}/{MAX_HUMAN_FOLLOWUPS}) — {_html.escape(company)}</b>"
-                if next_step >= MAX_HUMAN_FOLLOWUPS
-                else f"🙋 <b>HUMAN FOLLOW-UP ({next_step}/{MAX_HUMAN_FOLLOWUPS}) — {_html.escape(company)}</b>"
+                f"🔥 <b>SAME-DAY BOOKING NUDGE ({tz_slots['tz_abbr']}) — {_html.escape(company)}</b>"
+                if item.get("same_day_booking_urgent")
+                else (
+                    f"🙋 <b>FINAL HUMAN FOLLOW-UP ({next_step}/{MAX_HUMAN_FOLLOWUPS}) — {_html.escape(company)}</b>"
+                    if next_step >= MAX_HUMAN_FOLLOWUPS
+                    else f"🙋 <b>HUMAN FOLLOW-UP ({next_step}/{MAX_HUMAN_FOLLOWUPS}) — {_html.escape(company)}</b>"
+                )
             )
+            wait_str = "Replied today — confirm same-day slot!" if item.get("same_day_booking_urgent") else f"~{item['elapsed_days']} day(s)"
             msg = (
                 f"{header}\n\n"
                 f"📥 <b>Send From:</b> <code>{_html.escape(inbox)}</code>\n"
                 f"👤 <b>To:</b> {_html.escape(to_email)}\n"
                 f"🧵 <b>Thread:</b> {_html.escape(subj)}\n"
-                f"⏳ <b>Quiet For:</b> ~{item['elapsed_days']} day(s)\n\n"
+                f"🌍 <b>Prospect Time:</b> {tz_slots['local_time_str']} (Suggested: {tz_slots['slots_phrase']})\n"
+                f"⏳ <b>Status:</b> {wait_str}\n\n"
                 f"💬 <b>Quick Suggested Note:</b>\n<code>{_html.escape(suggested)}</code>"
                 f"{final_note}"
             )

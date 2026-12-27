@@ -333,33 +333,45 @@ def spin_text(text: str) -> str:
         text = text[:match.start()] + random.choice(options) + text[match.end():]
     return text
 
-def sanitize_subject(raw_subject: str, company_name: str) -> str:
-    """Enforces short 2-5 word casual internal-looking subject, lowercase, no spam punctuation, never slicing mid-word."""
+def sanitize_subject(raw_subject: str, company_name: str, city: str = "") -> str:
+    """Enforces 2-5 word casual lowercase subject line containing their town when known, zero spam punctuation."""
     clean = (raw_subject or "").strip().lower()
     clean = re.sub(r'["\'!?:;]', '', clean)
     clean = re.sub(r'\s+', ' ', clean)
-    
+
     # Strip canned cold cliches
     clean = re.sub(r'\b(quick question|partnership opportunity|quick inquiry|introduction)\b', '', clean).strip()
     clean = re.sub(r'\s+', ' ', clean)
 
+    raw_town = (city or "").split(",")[0].strip().lower()
+    raw_town = re.sub(r'["\'!?:;.,]', '', raw_town)
+    skip_towns = {"", "local", "remote", "usa", "us", "united states", "nationwide", "global", "unknown", "none", "n/a", "remote / local"}
+    town = raw_town if (raw_town not in skip_towns and 3 <= len(raw_town) <= 22) else ""
+
     if len(clean) > 40:
         clean = clean[:40].rsplit(' ', 1)[0].strip()
-    
+
     # If empty or 1 short word, build a crisp 2-3 word internal subject without alarmist spam triggers
     if len(clean) < 5 or len(clean.split()) < 2:
-        co_words = [w for w in re.sub(r'[,.;:!&]+', ' ', company_name.lower()).split() if w not in ("llc", "inc", "corp", "co", "ltd")]
+        co_words = [w for w in re.sub(r'[,.;:!&]+', ' ', (company_name or "").lower()).split() if w not in ("llc", "inc", "corp", "co", "ltd")]
         co_pick = co_words[:3] if (len(co_words) >= 3 and co_words[1] in ("in", "of", "and", "&") and len(" ".join(co_words[:3])) <= 18) else co_words[:2]
         while len(co_pick) > 1 and co_pick[-1] in ("in", "of", "and", "&", "for"):
             co_pick.pop()
-        co_tag = " ".join(co_pick) if co_pick else "calls"
+        co_tag = " ".join(co_pick) if co_pick else (town or "calls")
         if len(co_tag) > 20 and co_words:
             co_tag = co_words[0]
         clean = f"{co_tag} after hours".strip()
         if len(clean) > 38:
             clean = clean[:38].rsplit(' ', 1)[0].strip()
 
-    return clean
+    if town and town not in clean:
+        base_words = [w for w in clean.split() if w]
+        cand = f"{clean} {town}".strip() if len(clean) <= 22 else f"{' '.join(base_words[:2])} {town}".strip()
+        if len(cand) > 42:
+            cand = f"quick q - {town}" if len(town) <= 20 else town[:40]
+        clean = cand
+
+    return clean.lower().strip()
 
 
 def _strip_leading_greeting(text: str) -> str:
@@ -384,10 +396,15 @@ def sanitize_body(body: str, max_words: int = 120, append_signature: bool = True
     text = spin_text((body or "").strip())
     text = text.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")
 
-    # Strip markdown links [text](url) -> text and raw URLs in Touch 1 cold emails
+    # Enforce plain text & zero links (strip HTML tags, markdown links, raw URLs, mailto, domain/path links)
+    text = re.sub(r'<img\b[^>]*>', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'<br\s*/?>', '\n', text, flags=re.IGNORECASE)
+    text = re.sub(r'</?(?:p|div|span|b|strong|i|em|u|a|html|body|table|tr|td)\b[^>]*>', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', text)
-    text = re.sub(r'https?://\S+', '', text)
-    text = re.sub(r'www\.\S+', '', text)
+    text = re.sub(r'mailto:\S+', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'https?://\S+', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'www\.\S+', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'\b[a-z0-9\-]+\.(?:com|net|org|io|co|us|ai|app)/\S+', '', text, flags=re.IGNORECASE)
 
     for phrase in BANNED_PHRASES:
         pattern = re.compile(re.escape(phrase), re.IGNORECASE)
@@ -525,14 +542,17 @@ async def generate_safe_sequence(
     angle: str = "friction",
     extra_context: Optional[Dict[str, Any]] = None,
     strategy_json: Any = None,
+    location: str = "",
 ) -> Dict[str, Any]:
     """
-    Generates a tailored 4-touch plain-text email sequence (`missed_call_restoration`, `general_b2b`, or `job_search` max 3).
+    Generates a plain-text cold email sequence:
+    1 initial email + 4 follow-ups (`max_cold_touches=5`) for B2B/restoration, or 3 for job_search.
     """
     from core.campaign_profile import resolve_campaign_profile
-    profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", strategy_json=strategy_json)
+    profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", location=location or "", strategy_json=strategy_json)
     sender_name = profile["sender_name"]
     clean_domain = website.replace("https://", "").replace("http://", "").replace("www.", "").split("/")[0]
+    city_only = (location or "").split(",")[0].strip()
 
     first_name = _safe_first_name(decision_maker, company_name=company_name)
     salutation = _safe_company_greeting(company_name, first_name)
@@ -546,11 +566,13 @@ async def generate_safe_sequence(
         mode_rules = (
             "Write sincere, concise candidate outreach from a real developer/builder (zero agency pricing, zero missed-call pitches). Highlight real product/stack fit and concrete work."
             if profile["is_job_search"]
-            else f"Focus strictly on this exact B2B offer: {profile['offer']} for ICP: {profile['icp']}. NEVER mention missed calls, homeowners, damage photos, or restoration workflows unless the offer explicitly says so."
+            else f"Focus strictly on this exact B2B offer: {profile['offer']} for ICP: {profile['icp']}. NEVER mention missed calls, homeowners, damage photos, or restoration workflows unless the offer explicitly says so. Answer their biggest onboarding/disruption fear first, mention we only work with one company per area, zero links in email #1, end with one easy question."
         )
+        max_s = profile["max_cold_touches"]
         prompt = f"""
-Write a crisp, high-reply 4-touch plain-text email sequence for:
+Write a crisp, high-reply {max_s}-touch plain-text email sequence (Touch 1 + {max_s - 1} follow-ups) for:
 - Target Company: {company_name} (Domain: {clean_domain})
+- Target City / Town: {city_only or "local"}
 - Target Audience / ICP: {profile['icp']}
 - Salutation to start Touch 1 with: "{salutation}"
 - Verified Detail / Context: {detected_pain or "Relevant growth/engineering focus"}
@@ -559,33 +581,35 @@ Write a crisp, high-reply 4-touch plain-text email sequence for:
 
 RULES:
 - {mode_rules}
-- Touch 1: 45 to 85 words, 0 external links, casual 1-question ending, signed "- {sender_name}".
-- Touches 2-4: threaded 25 to 60 words each (Touch 4 is a polite closing note), zero hype or pushy cliches ("just bumping this", "synergy", "guaranteed"), signed "- {sender_name}".
-- Subject: 2-5 lowercase words, no punctuation.
-Return ONLY valid JSON with keys: "subject", "step_1", "step_2", "step_3", "step_4".
+- Touch 1: 50 to 90 words, 0 links, plain text only, open with ONE real fact about them, answer their biggest fear first, mention 1 company per area (for B2B), end with ONE easy question, signed "- {sender_name}".
+- Follow-ups (2-{max_s}): threaded 25 to 60 words each (final touch is a polite closing note), zero links, zero hype ("just bumping this", "synergy", "guaranteed"), signed "- {sender_name}".
+- Subject: 2-5 lowercase words including their town ({city_only.lower() or "local"}) when known, no punctuation.
+Return ONLY valid JSON with keys: "subject", "step_1", "step_2", "step_3", "step_4"{', "step_5"' if max_s >= 5 else ''}.
 """
         result = await llm.generate_json(prompt, f"You write natural, concise, personalized {profile['mode']} emails signed by {sender_name}.")
         if not isinstance(result, dict):
             result = {}
-        raw_subj = str(result.get("subject") or f"{company_name[:18].lower()} quick note")
-        subject = sanitize_subject(raw_subj, company_name)
+        raw_subj = str(result.get("subject") or f"{company_name[:16].lower()} {city_only.lower()}".strip())
+        subject = sanitize_subject(raw_subj, company_name, city=city_only)
         offer_short = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", profile["offer"]).strip()[:130]
         if profile["is_job_search"]:
             fallbacks = {
                 1: f"{salutation}\n\nI've been following what {company_name} is building and wanted to reach out directly. {offer_short}.\n\nAre you open to a quick look at my work or an internship/engineering chat?\n\n- {sender_name}",
-                2: f"{salutation}\n\nWanted to follow up briefly in case this got buried - happy to send over a short GitHub/project link showing relevant systems I've built.\n\nWorth sending that over?\n\n- {sender_name}",
+                2: f"{salutation}\n\nWanted to follow up briefly in case this got buried - happy to send over a short portfolio note showing relevant systems I've built.\n\nWorth sending that over?\n\n- {sender_name}",
                 3: f"{salutation}\n\nRespect how busy the team is at {company_name}, so I won't crowd your inbox further. Feel free to reply anytime if there's an opening or project I can contribute to.\n\n- {sender_name}",
                 4: f"{salutation}\n\nWon't keep crowding your inbox at {company_name} - feel free to reply anytime if hiring opens up.\n\n- {sender_name}",
+                5: f"{salutation}\n\nWon't keep crowding your inbox at {company_name} - feel free to reply anytime if hiring opens up.\n\n- {sender_name}",
             }
         else:
+            area_label = city_only or "your area"
             fallbacks = {
-                1: f"{salutation}\n\nI noticed {company_name} fits what we work on with {profile['icp']}. {offer_short}.\n\nOpen to seeing a brief example of how we handle this, or is this already covered cleanly right now?\n\n- {sender_name}",
-                2: f"{salutation}\n\nQuick follow-up - happy to share a concise breakdown showing how teams like {company_name} put this in place with minimal lift from your staff.\n\nWant me to send that over?\n\n- {sender_name}",
-                3: f"{salutation}\n\nShould we keep exploring how {offer_short.lower()} could help {company_name}, or is this not a priority this quarter?\n\n- {sender_name}",
-                4: f"{salutation}\n\nWon't keep crowding your inbox at {company_name} - feel free to reply anytime if this moves up your list later.\n\n- {sender_name}",
+                1: f"{salutation}\n\nNoticed {company_name}'s focus around {profile['icp']} in {area_label}. {offer_short} runs alongside your existing tools so your team has zero workflow disruption, and we only work with one company per area.\n\nOpen to seeing a quick example, or already covered cleanly right now?\n\n- {sender_name}",
+                2: f"{salutation}\n\nQuick follow-up - there is nothing to migrate or disrupt for your staff, and I'm happy to send a brief example tailored to {company_name}.\n\nWant me to share that?\n\n- {sender_name}",
+                3: f"{salutation}\n\nChecking back once on {offer_short.lower()} for {company_name} - since we keep markets exclusive to one team per area around {area_label}, wanted to check your priority.\n\nWorth exploring, or hold off this quarter?\n\n- {sender_name}",
+                4: f"{salutation}\n\nChecking once more before locking in {area_label} since we only partner with one company per market - open to a quick look for {company_name}?\n\n- {sender_name}",
+                5: f"{salutation}\n\nWon't keep crowding your inbox at {company_name} - feel free to reply anytime if this moves up your list later.\n\n- {sender_name}",
             }
         steps = {"subject": subject}
-        max_s = profile["max_cold_touches"]
         for s in range(1, max_s + 1):
             key = f"step_{s}"
             raw_content = str(result.get(key) or result.get(f"day_{s}") or "").strip()
@@ -630,72 +654,62 @@ Return ONLY valid JSON with keys: "subject", "step_1", "step_2", "step_3", "step
     prompt = f"""
 You are the world's elite B2B cold outreach copywriter (25%+ reply rate, 0% spam score).
 
-Write an ideal 4-touch plain-text email sequence tailored specifically for the {ind_key.upper()} industry:
-- Target Company: {company_name} (Domain: {clean_domain})
+Write an ideal 5-touch plain-text email sequence (1 initial email + 4 follow-ups) tailored specifically for the {ind_key.upper()} industry:
+- Target Company: {company_name} (Domain: {clean_domain}, Town: {city_only or 'local'})
 - Target Industry: {ind_key.title()} (Audience: {client_noun})
 - Salutation: "{salutation}"
 - Specific Friction Discovered: {detected_pain if has_deep_data else f'Mobile {friction_noun} friction'}
 - Industry Native Solution: {solution_desc_text}
 - Industry Peer Benchmark: {peer_benchmark_text}
-- Micro-Asset Ready: {asset_name_text}
-- Verified Data Available: {"Yes (use verified details)" if (has_name or has_deep_data) else "Sparse (use clean natural observation without inventing numbers)"}
 - Our Agency Offer: {offer}
 - Target ICP: {icp or ind_key}
 - Strategic Copy Angle: {angle_instructions}
 {f"- SECOND BRAIN OPTIMIZATION DIRECTIVES:\n{second_brain_directives}" if second_brain_directives else ""}
 
 WORD COUNT & OUTCOME COPY RULES:
-1. Speak as a trusted peer in the {ind_key} space — plain everyday business English, NEVER technical jargon (NEVER say "intake log", "photo text-backs", "dispatch ticket", "capture flow", "workflow", or "our system works quietly").
-2. Talk about the REAL BUSINESS OUTCOME they achieve (catching urgent missed emergency calls with homeowner address & damage photo straight to their phone instead of losing them to voicemail or on-hold drop-offs — NEVER invent specific dollar losses).
-3. WORD COUNT BUDGET (UP TO 100 WORDS): Write naturally and genuinely without cramping sentences.
-   - Touch 1 (Day 1): 65 to 95 words max (strict ceiling 100 words). Clear outcome + simple explanation of how it runs behind their current number + easy low-friction question or live sample text offer. Zero links.
-   - Touch 2 (Day 3): 45 to 80 words max (up to 100 words). Explain what the homeowner experiences and the revenue outcome.
-   - Touch 3 (Day 7): 45 to 80 words max (up to 100 words). Local peer benchmark: {peer_benchmark_text}.
-   - Touch 4 (Day 11): 25 to 55 words max. Clean, respectful closing note leaving the door open.
-4. STRICT PROHIBITIONS (NEVER WRITE THESE):
-   - ZERO lecturing the prospect about their business (NEVER say 'studies show', 'most mobile traffic bounces').
-   - ZERO fake agency case study brags (NEVER say 'we helped a similar practice' or 'in week one we rescued').
-   - ZERO invented claims (NEVER invent '8 fields across 3 sub-pages').
-   - ZERO corporate cliches (no 'synergy', 'game-changer', 'guaranteed').
-   - ZERO links or attachments in Touch 1.
-   - ZERO personal sign-offs in template placeholders - sign naturally with casual "- Ansh" or "Thanks,\nAnsh" like a real person (never "Warm regards" or "Growth Partner").
-5. Touches 2 to 4 are threaded follow-ups (Re: {{subject}}). Never write "just bumping this" or "did you see my email".
+1. Plain text ONLY, ZERO links anywhere in Touch 1 (and follow-ups), ZERO spam words, speak in everyday business English.
+2. Touch 1 structure:
+   - Open with ONE real fact about {company_name} (from discovered site context).
+   - Answer their biggest fear FIRST upfront (nothing changes with their phone number, crew apps, or dispatcher).
+   - State calmly that we only work with ONE company per service area ({city_only or 'their area'}).
+   - End with ONE easy low-pressure question, signed "- {sender_name}" (65 to 100 words).
+3. Follow-ups (2 to 5): 25 to 60 words each (Touch 5 Day 15 is a polite final note), keep market exclusivity clear, zero links, end touches 2-4 with 1 easy question.
+4. STRICT PROHIBITIONS: ZERO lecturing, ZERO fake storm/case-study claims, ZERO clichés ('synergy', 'guaranteed', 'closing this file'), ZERO dollar figures.
 
 TOUCH REQUIREMENTS:
-- "subject": 20 to 38 characters max, strictly lowercase, no punctuation (e.g. "mobile intake on {company_name.lower()[:15]}").
-- "step_1": (Day 1 — 60 to 95 words) Modest observation + calm everyday explanation of the customer outcome + zero-pressure question with an easy out.
-- "step_2": (Day 3 — 45 to 80 words) Quiet note explaining why missed callers rarely leave voicemails and how an immediate text from their existing line protects the job.
-- "step_3": (Day 7 — 45 to 80 words) Conversational note matching peer reality without bragging ({peer_benchmark_text}).
-- "step_4": (Day 11 — 25 to 55 words) Warm, respectful closing note leaving the door open.
+- "subject": 2-4 strictly lowercase words INCLUDING their town ({city_only.lower() or 'local'}), no punctuation.
+- "step_1" (Day 1), "step_2" (Day 3), "step_3" (Day 7), "step_4" (Day 11), "step_5" (Day 15 closing note).
 
 Return a valid JSON object with keys:
-"subject", "step_1", "step_2", "step_3", "step_4"
+"subject", "step_1", "step_2", "step_3", "step_4", "step_5"
 """
 
-    system_prompt = f"You write genuine, persuasive 65-95 word plain-English emails for {ind_key} owners focused on real business outcomes (saved jobs & revenue), with zero technical jargon."
+    system_prompt = f"You write genuine, persuasive plain-text emails for {ind_key} owners with real-fact openers, fear removal first, area exclusivity, and zero spam triggers."
 
     result = await llm.generate_json(prompt, system_prompt)
     if not isinstance(result, dict):
         result = {}
 
-    # 1. Sanitize Subject Line
-    raw_subj = str(result.get("subject") or f"quick question {company_name}")
-    subject = sanitize_subject(raw_subj, company_name)
+    # 1. Lowercase subject line with their town
+    raw_subj = str(result.get("subject") or f"quick q {city_only or company_name}")
+    subject = sanitize_subject(raw_subj, company_name, city=city_only)
 
-    # 2. Clean Direct Commercial Outcome Fallbacks (tangible proof-first offer, zero mail-merge template lines)
-    concrete_open = _extract_concrete_site_fact(detected_pain, company_name, "", first_name=first_name, is_water=True)
-    open_prefix = f"{concrete_open} " if concrete_open else ""
+    # 2. Direct Commercial Fallbacks
+    concrete_open = _extract_concrete_site_fact(detected_pain, company_name, city_only, first_name=first_name, is_water=True)
+    open_prefix = f"{concrete_open} " if concrete_open else f"Checked out {company_name}'s site{f' in {city_only}' if city_only else ''}. "
+    area_nm = city_only or "your area"
     touch1_body = (
         f"{salutation}\n\n"
-        f"{open_prefix}Built a working 1-tap after-hours photo & address intake page tailored for {company_name} (goes straight to the on-call phone behind your current number).\n\n"
-        f"Want me to send the live preview link so you can try it on your own phone?"
+        f"{open_prefix}Nothing changes with your phone number or crew routine, and your techs install zero new apps - this only steps in behind your current line when a call goes unanswered to grab the homeowner's address and damage photo.\n\n"
+        f"We only work with one restoration company per area around {area_nm}. Open to a quick look, or all set with calls right now?"
     )
 
     fallbacks = {
         1: touch1_body,
-        2: f"{salutation}\n\nQuick follow-up — instead of emergency callers hanging up on voicemail or dialing another company, our missed-call text service automatically gathers their address and damage photo straight to your dispatch cell.\n\nWorth sending over a quick preview for {company_name}?",
-        3: f"{salutation}\n\nWe set this up completely done-for-you around your existing business phone line—no number changes for callers and nothing extra for your crew in the field.\n\nOpen to exploring an overflow net for busy nights, or already covered cleanly?",
-        4: f"{salutation}\n\nWon't keep crowding your inbox for {company_name}. If capturing missed after-hours calls ever becomes a priority, feel free to reply anytime.",
+        2: f"{salutation}\n\nQuick follow-up - there are no new numbers to learn or software to swap for {company_name}, yet missed callers text back their street address and damage photos straight to dispatch.\n\nWant to see how that looks for {company_name}?",
+        3: f"{salutation}\n\nWanted to clarify - callers still dial {company_name}'s exact phone number, and because we only partner with one shop in {area_nm}, we keep your territory exclusive.\n\nOpen to running a quick phone test?",
+        4: f"{salutation}\n\nChecking once more before locking in {area_nm} since we only take on one company per area - is catching missed emergency calls on the radar for {company_name}?",
+        5: f"{salutation}\n\nWon't keep crowding your inbox for {company_name}. If after-hours call coverage ever moves up your list later, feel free to reply anytime.",
     }
 
     steps = {"subject": subject}
@@ -841,9 +855,9 @@ async def generate_dynamic_touch1(
 
     if is_water:
         subj_hints = [
-            f"{co_short} after hours",
             f"quick q - {city_short}",
-            f"{co_short} missed calls",
+            f"{city_short} after hours",
+            f"{co_short} - {city_short}",
             f"{city_short} dispatch",
         ]
     elif is_job:
@@ -854,11 +868,11 @@ async def generate_dynamic_touch1(
         ]
     else:
         subj_hints = [
-            f"quick q - {co_short}",
-            f"question for {co_short}",
-            f"{co_short} quick note",
+            f"quick q - {city_short}",
+            f"{city_short} - {co_short}",
+            f"question - {city_short}",
         ]
-    default_subj_hint = sanitize_subject(subj_hints[lead_idx % len(subj_hints)], prompt_company)
+    default_subj_hint = sanitize_subject(subj_hints[lead_idx % len(subj_hints)], prompt_company, city=city_clean)
 
     target_role = icp or ("US water damage restoration business owner" if is_water else profile["icp"])
     safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer or profile["offer"]).strip()
@@ -874,42 +888,43 @@ async def generate_dynamic_touch1(
 
     if is_water:
         clarity_rule = (
-            "1. HONEST OBSERVATION + CURIOSITY: If Real Site Detail mentions hours, 24/7 dispatch, owner/family setup, or form-only intake, mention it naturally without criticizing their website "
-            "(NEVER write 'Saw {Company} handles {service} in {City}', NEVER claim you already wired their actual phone line, and NEVER say 'photo & address text path' or '1-tap intake option'). "
-            "Focus on why homeowners move on after voicemail and offer a quick working sample/preview or short question."
+            "1. REAL FACT OPENER + FEAR FIRST + AREA EXCLUSIVITY: Sentence 1 MUST state one concrete verifiable fact about them. "
+            "Sentence 2 MUST answer their biggest fear FIRST (nothing changes with their phone number or dispatcher, zero crew apps to install). "
+            f"State calmly that we only work with one restoration company per area ({city_clean or 'their service area'}). "
+            "(NEVER write 'Saw {Company} handles {service} in {City}', NEVER invent floods, NEVER claim you already wired their phone line)."
         )
         identity_rule = f'2. NEVER write "Saw {prompt_company} handles", "Noticed {prompt_company} offers", repeat "curious" twice, misspell the city ({city_clean or ""}), or say "instant chat widget", "SMS widget", "zero crew apps", "without disrupting your current workflow", "60-second look", "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", "text path", "1-tap", or "within 60 seconds".'
     elif is_job:
-        clarity_rule = f"1. AUTHENTIC CANDIDATE VOICE: Write first-person as {sender_name} reaching out directly to {prompt_company}. Tie naturally to their product/work, summarize {safe_offer} concisely with zero salesy fluff, and ask ONE simple low-friction question (e.g. open to seeing my work or a brief chat)."
+        clarity_rule = f"1. AUTHENTIC CANDIDATE VOICE: Write first-person as {sender_name} reaching out directly to {prompt_company}. Tie naturally to one real fact about their product/work, remove onboarding/ramp-up friction upfront, summarize {safe_offer} concisely with zero salesy fluff, and end with ONE easy question."
         identity_rule = f'2. NEVER write agency sales talk ("money-back guarantee", "missed-call SMS", "homeowner", "damage photo", "dispatch"), NEVER misspell {city_clean or "their city"}, and keep it humble, sharp, and genuine.'
     else:
-        clarity_rule = f"1. CLARITY + ONE EASY QUESTION: Reference {prompt_company}'s space cleanly, explain {safe_offer} in ONE grounded plain-English sentence without buzzwords, and close with ONE low-friction binary question. NEVER invent missed-call SMS / water damage pitches unless explicitly part of the offer."
+        clarity_rule = f"1. REAL FACT + FEAR FIRST + 1 PER AREA + 1 EASY QUESTION: Sentence 1 opens with ONE verifiable fact about {prompt_company}. Sentence 2 removes their biggest adoption fear upfront (no workflow overhaul or lock-in). State calmly that we only work with one company per area ({city_clean or 'your area'}), explain {safe_offer} cleanly, and end with ONE easy question. NEVER invent missed-call SMS / water damage pitches unless in the offer."
         identity_rule = f'2. NEVER repeat an adjective twice, NEVER say "plain-text walkthrough", "money-back guarantee", "missed-call recovery" (unless in offer), "intake log", or "capture flow".'
 
     prompt = f"""
-Write a clear, substantive, high-reply human first-touch email (70 to 105 words across 3 short scannable paragraphs, including greeting and "- {sender_name}" signature) from {sender_name} to a {target_role}.
+Write a clear, substantive, high-reply human first-touch plain-text email (70 to 105 words across 3 short scannable paragraphs, including greeting and "- {sender_name}" signature) from {sender_name} to a {target_role}.
 
 PROSPECT:
 - Exact greeting line to start with: "{greeting}"
 {f"- Brand: {prompt_company}" if has_real_brand else "- Address 'your team' naturally without inventing a company name."}
-- City: {city_clean or 'Remote / Local'}
+- Town / City: {city_clean or 'Remote / Local'}
 {offer_hint}{signal_hint}- Angle: {focus_angle}
-- Subject style example (exact spelling, 2-5 lowercase words, no punctuation): "{default_subj_hint}"
+- Subject requirement (2-4 strictly lowercase words INCLUDING their town '{city_short}' when known, no punctuation): "{default_subj_hint}"
 {kb_hint}{f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
 HIGH-REPLY RULES (CRITICAL):
 {clarity_rule}
 {identity_rule}
-3. Explain BOTH the operational problem (why prospects drop off or lose jobs) AND how cleanly this works behind their existing workflow without disrupting their team, before asking 1 simple low-pressure question. Always write in direct 1st/2nd person ("I" and "you"), never 3rd person ("they").
+3. Open with one real fact, diffuse their biggest fear BEFORE explaining how it works in plain 1st/2nd person ("I" and "you"), note you only partner with one company per area (for B2B/restoration), and end with ONE easy question.
 4. Sound like a real person ({sender_name}) typing carefully in Gmail - plain ASCII hyphens '-' only (zero unicode em-dashes), zero flattery ("trusted partner", "top-notch"), and zero fabricated events or concrete numbers.
-5. Zero URLs/links, zero dollar numbers, max 1 question mark '?', and ALWAYS put "- {sender_name}" or "Thanks,\n{sender_name}" on its own final signature line at the bottom (never inside the middle of the email).
+5. Plain text ONLY, ZERO URLs/links, zero dollar numbers, EXACTLY 1 question mark '?' at the end, and ALWAYS put "- {sender_name}" or "Thanks,\n{sender_name}" on its own final signature line.
 6. Return ONLY JSON with keys: "subject", "body".
 """
     if not skip_llm:
         try:
             from core.sales_qa_gate import FAKE_EVENT_REGEX
             res = await llm.generate_json(prompt, f"You write clear, natural 70-105 word human outreach emails with concrete clarity and zero fabricated events.")
-            subj = sanitize_subject(res.get("subject", "") or default_subj_hint, clean_company)
+            subj = sanitize_subject(res.get("subject", "") or default_subj_hint, clean_company, city=city_clean)
             if city_short and len(city_short) >= 4 and city_short not in subj and any(
                 abs(len(w) - len(city_short)) <= 1 and w[:2] == city_short[:2] and w != city_short
                 for w in subj.split()
@@ -1005,41 +1020,43 @@ HIGH-REPLY RULES (CRITICAL):
         ]
     elif not is_water:
         offer_bit = safe_offer[:130] if safe_offer else "a streamlined outbound and client conversion workflow"
+        area_phrase = city_clean or "your market"
         fallbacks = [
             (
                 default_subj_hint,
-                f"{greeting}\n\n{sig_hook}We help {profile['icp']} with {offer_bit} while keeping your current workflow simple and avoiding wasted inquiries.\n\nOpen to seeing a quick example for {prompt_company}?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}Nothing needs to change with your existing tools or team habits - {offer_bit} plugs right alongside what {prompt_company} already uses, and we only work with one company per area around {area_phrase}.\n\nOpen to seeing a quick example for {prompt_company}?\n\n- {sender_name}"
             ),
             (
-                f"quick note - {co_short}",
-                f"{greeting}\n\n{sig_hook}Built a practical approach around {offer_bit} specifically for {profile['icp']}{f' in {city_clean}' if city_clean else ''}.\n\nWorth sending over two quick bullets, or already covered on this?\n\n- {sender_name}"
+                f"quick note - {city_short}",
+                f"{greeting}\n\n{sig_hook}Zero migration lift or heavy contracts - we built this around {offer_bit} for {profile['icp']}{f' in {city_clean}' if city_clean else ''}, and take on one exclusive team per area.\n\nWorth sending two quick bullets, or covered cleanly right now?\n\n- {sender_name}"
             ),
         ]
     else:
         co_label = prompt_company if has_real_brand else f"your {city_clean or 'local'} crew"
         city_phrase = f" in {city_clean}" if city_clean else ""
-        peer_open = sig_hook or f"{{Checked out|Looked through}} {co_label}'s site{city_phrase} and had a {{quick operational|fast dispatch}} question. "
+        area_only = city_clean or "your service area"
+        peer_open = sig_hook or f"{{Checked out|Looked through}} {co_label}'s site{city_phrase} and noticed callers still wait on voicemail when crews are on active jobs. "
         fallbacks = [
             (
-                f"{co_short} after hours",
-                f"{greeting}\n\n{peer_open}{{When an urgent call drops to voicemail while techs are already out|If an after-hours call hits voicemail during a busy night}}, how do you get the caller's address and damage photos before morning?\n\nWe set up a lightweight text preview behind {co_label}'s current line so unanswered callers reply with both straight to your {{on-call cell|dispatch phone}}.\n\n{{Want me to text a quick test preview to your phone|Open to trying a quick sample preview on your phone}}?\n\n- {sender_name}"
+                f"{co_short} - {city_short}",
+                f"{greeting}\n\n{peer_open}Nothing changes with {co_label}'s existing phone number or dispatcher, and your crew installs zero new apps - it simply catches unanswered callers with a quick text for their street address and damage photos.\n\nWe only work with one restoration company per area around {area_only}. {{Open to a quick sample preview on your phone|Want to see a sample preview on your phone}}?\n\n- {sender_name}"
             ),
             (
                 f"quick q - {city_short}",
-                f"{greeting}\n\n{peer_open}{{When someone calls {co_label} off-hours and nobody can pick up right away|If an evening leak call hits voicemail while your crew is in the field}}, how do you currently get their address and damage photos before morning?\n\nOur setup connects cleanly behind normal call forwarding without changing your phone number and texts the caller back for both details straight to your cell.\n\n{{Already have every off-hours call answered live|Is someone already answering every call live}}, or worth seeing how that runs?\n\nThanks,\n{sender_name}"
+                f"{greeting}\n\n{peer_open}Your phone number stays the same and field techs don't touch a thing, while missed night or busy-hour calls automatically text back for address and damage photos straight to dispatch.\n\nWe only partner with one team per market in {area_only}. {{Already answering every call live, or open to a quick look}}?\n\nThanks,\n{sender_name}"
             ),
             (
                 f"{city_short} dispatch",
-                f"{greeting}\n\n{peer_open}{{Would putting an automatic text reply behind {co_label}'s current line save callbacks on busy nights|Could a missed-call SMS behind your current number help filter urgent calls}}? Instead of adding another crew app or changing phone numbers, callers text back their street address and 1-2 damage photos straight to dispatch.\n\n{{Everything runs quietly behind standard call forwarding|Setup finishes in under a day with nothing for techs to install}}.\n\n{{Fair to share a 30-second sample on your phone|Worth sending a quick phone test}}?\n\n- {sender_name}"
+                f"{greeting}\n\n{peer_open}Zero new phone numbers or extra crew apps needed - it sits behind standard call forwarding so unanswered callers reply with their address and leak photos before calling someone else.\n\nI only work with one company per area around {area_only}. {{Worth seeing a 30-second sample on your cell}}?\n\n- {sender_name}"
             ),
             (
-                f"question for {co_short}",
-                f"{greeting}\n\n{peer_open}{{Rolling a truck off a rushed voicemail wastes time when you don't yet know the street address or whether it's a small drip or active burst pipe|Most local crews tell us late-night voicemails leave no street address or photos to gauge urgency before dispatching}}.\n\nAdding one automatic text step behind {co_label}'s existing company number captures both upfront and sends them to dispatch before a homeowner dials another listing.\n\n{{Open to testing a quick sample on your own phone|Already handling every call live round the clock}}?\n\n- {sender_name}"
+                f"{city_short} after hours",
+                f"{greeting}\n\n{peer_open}There is zero contract lock-in and nothing changes with your main phone line - callers text back their street address and damage photos before trying another listing.\n\nWe keep {area_only} exclusive to one restoration team at a time. {{Open to a quick phone sample, or all set live 24/7}}?\n\n- {sender_name}"
             ),
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]
     return {
-        "subject": sanitize_subject(subj_fb, prompt_company),
+        "subject": sanitize_subject(subj_fb, prompt_company, city=city_clean),
         "body": sanitize_body(body_fb, max_words=125, sender_name=sender_name),
         "angle_tag": angle_tag,
     }
@@ -1114,15 +1131,17 @@ async def generate_touch1_batch(
                 "site_facts": fact_str[:220],
             })
 
+        area_rule = "" if is_job else "3. Answer their biggest fear FIRST upfront (nothing changes with their phone number, crew tools, or daily routine) AND tell them we only work with one company per area.\n"
         batch_prompt = (
-            f"Write {len(chunk)} distinct, genuine 1-of-1 cold first emails from {sender_name}.\n"
+            f"Write {len(chunk)} distinct, genuine 1-of-1 plain-text cold first emails from {sender_name}.\n"
             f"OFFER: {safe_offer}\nICP: {profile['icp']}\n"
             f"PROSPECTS JSON:\n{prospect_specs}\n\n"
             "STRICT RULES FOR EVERY SINGLE EMAIL:\n"
-            "1. Start with exact 'greeting'. Open Sentence 1 with ONE verifiable specific fact from that prospect's 'site_facts' so it is unmistakably written only for THAT business (never reuse an opening sentence across two prospects).\n"
-            "2. Zero lecturing ('when two lines ring', 'callers try the next listing'), zero fake claims ('I built a preview for you'), zero filler ('Hope you are doing well'), zero dollar amounts, zero URLs, max 1 question mark.\n"
-            "3. Ask 1 natural operational question or offer 1 low-friction look/example cleanly in 65-95 words total.\n"
-            "4. Subject: 2-4 lowercase words, no punctuation. End with '- " + sender_name + "'.\n"
+            "1. Start with exact 'greeting'. Open Sentence 1 with ONE verifiable real fact from that prospect's 'site_facts' so it is unmistakably written only for THAT business (never reuse an opening sentence across two prospects).\n"
+            "2. Zero lecturing ('when two lines ring', 'callers try the next listing'), zero fake claims ('I built a preview for you'), zero filler ('Hope you are doing well'), zero dollar amounts, zero HTML/links/URLs.\n"
+            f"{area_rule}"
+            "4. End cleanly with EXACTLY ONE easy question in 65-98 words total.\n"
+            "5. Subject: 2-4 strictly lowercase words INCLUDING that prospect's town/city, no punctuation. End with '- " + sender_name + "'.\n"
             'Return ONLY JSON: {"emails": [{"idx": 0, "subject": "...", "body": "..."}, ...]}'
         )
         llm_map: Dict[int, Dict[str, Any]] = {}
@@ -1150,7 +1169,7 @@ async def generate_touch1_batch(
             greet = _safe_company_greeting(c_raw, s_first)
             cand = llm_map.get(offset) or {}
             raw_b = str(cand.get("body") or "").strip()
-            raw_s = sanitize_subject(str(cand.get("subject") or ""), c_raw)
+            raw_s = sanitize_subject(str(cand.get("subject") or ""), c_raw, city=it.get("city") or "")
             accepted = None
             if raw_b and "{" not in raw_b and "}" not in raw_b:
                 stripped_b = _strip_leading_greeting(raw_b)

@@ -149,7 +149,12 @@ def resolve_campaign_profile(
     if "allow_sundays" in strat and strat.get("allow_sundays") is not None:
         allow_sundays = bool(strat.get("allow_sundays"))
     else:
-        allow_sundays = (mode == "missed_call_restoration")
+        allow_sundays = False
+
+    if "allow_weekends" in strat and strat.get("allow_weekends") is not None:
+        allow_weekends = bool(strat.get("allow_weekends"))
+    else:
+        allow_weekends = bool(allow_sundays)
 
     if "allow_career_roles" in strat and strat.get("allow_career_roles") is not None:
         allow_career_roles = bool(strat.get("allow_career_roles"))
@@ -216,9 +221,12 @@ def resolve_campaign_profile(
         "target_conversions": target_conversions,
         "handoff_policy": handoff_policy,
         "allow_sundays": allow_sundays,
+        "allow_weekends": allow_weekends,
         "allow_career_roles": allow_career_roles,
         "allow_global_tlds": allow_global_tlds,
-        "max_cold_touches": 3 if mode == "job_search" else 4,
+        "followups_per_lead": 2 if mode == "job_search" else 4,
+        "max_cold_touches": 3 if mode == "job_search" else 5,
+        "one_company_per_area": bool(strat.get("one_company_per_area", mode != "job_search")),
         "allowed_account_ids": allowed_account_ids,
         "account_tag": account_tag,
         "allow_shared_pool": bool(strat.get("allow_shared_pool", False)),

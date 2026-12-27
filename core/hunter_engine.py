@@ -269,9 +269,19 @@ def score_email_confidence(
             signals.append("High bounce risk: unprobed role prefix (contact@/admin@/support@)")
             return 42, "risky_unverified", signals
         if on_site and domain_dns.get("mx_valid") and domain_dns.get("has_spf") and domain_dns.get("has_dmarc") and not domain_dns.get("forwarding_mx"):
-            if domain_dns.get("provider") in ("Google Workspace", "Microsoft 365", "Enterprise Gateway"):
-                signals.append("On-site generic role on SPF+DMARC Workspace/M365/Gateway domain (unprobed)")
+            prov = domain_dns.get("provider")
+            if prov in ("Google Workspace", "Enterprise Gateway"):
+                signals.append("On-site generic role on SPF+DMARC Workspace/Gateway domain (unprobed)")
                 return 68, "likely_valid", signals
+            if prov == "Microsoft 365" and el.startswith(("contact@", "info@")) and not allow_career_roles:
+                signals.append("Unprobed M365 role mailbox risk (550 5.4.1 Directory Based Edge Blocking)")
+                return 48, "risky_unverified", signals
+            if prov == "Microsoft 365":
+                signals.append("On-site generic role on SPF+DMARC M365 domain (unprobed)")
+                return 66, "likely_valid", signals
+            if "Hostinger" in str(prov or ""):
+                signals.append("High bounce risk: unprobed Hostinger/Namecheap generic role without SMTP confirmation")
+                return 46, "risky_unverified", signals
             signals.append("On-site generic role on SPF+DMARC authenticated domain (unprobed)")
             return 66, "likely_valid", signals
         signals.append("High bounce risk: unprobed generic role without verified SMTP or SPF+DMARC auth")

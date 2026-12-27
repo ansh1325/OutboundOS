@@ -60,8 +60,9 @@ class Settings(BaseSettings):
     STRIPE_WEBHOOK_SECRET: str = os.getenv("STRIPE_WEBHOOK_SECRET", "")
     
     # Outbound Email Limits & Safe Settings
-    DAILY_EMAIL_LIMIT: int = int(os.getenv("DAILY_EMAIL_LIMIT", 30)) # 30 emails/day cap
-    SEND_ON_SUNDAYS: bool = os.getenv("SEND_ON_SUNDAYS", "true").lower() in ("true", "1", "yes")
+    DAILY_EMAIL_LIMIT: int = min(30, int(os.getenv("DAILY_EMAIL_LIMIT", 30))) # Hard 30 emails/day cap per inbox
+    SEND_ON_SUNDAYS: bool = os.getenv("SEND_ON_SUNDAYS", "false").lower() in ("true", "1", "yes")
+    OPEN_TRACKING_ENABLED: bool = False  # Strictly OFF: plain-text only, zero tracking pixels
     REQUIRE_OPTOUT_FOOTER: bool = os.getenv("REQUIRE_OPTOUT_FOOTER", "false").lower() in ("true", "1")
     AUTO_REPLY_ENABLED: bool = os.getenv("AUTO_REPLY_ENABLED", "true").lower() in ("true", "1")
     SMTP_HOST: str = os.getenv("SMTP_HOST", "smtp.gmail.com")

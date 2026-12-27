@@ -288,9 +288,18 @@ class SalesQAGate:
         if len(caps_words) >= 2:
             issues.append("all_caps_shouting")
             score -= 15
-        if re.search(r"https?://", txt, re.IGNORECASE):
+        if re.search(r"https?://|\bwww\.|mailto:|\b[a-z0-9\-]+\.(?:com|net|org|io|co|us|ai|app)/\S+", txt, re.IGNORECASE):
             issues.append("cold_url_in_body")
-            score -= 25
+            score -= 45
+        if re.search(r"<\s*(?:a|div|p|span|img|br|html|body|table|tracking)\b[^>]*>", txt, re.IGNORECASE):
+            issues.append("html_markup_in_cold_email")
+            score -= 45
+        if subj and subj != subj.lower():
+            issues.append("uppercase_in_subject")
+            score -= 10
+        if step in (1, 2, 3) and txt.count("?") != 1:
+            issues.append("question_count_not_one")
+            score -= 15
 
         # 5. Word count ceiling (Touch 1 allows up to 125 words for full pain+proof clarity; follow-ups <= 100 words)
         words = len(txt.split())
@@ -301,7 +310,7 @@ class SalesQAGate:
 
         score = max(0, score)
         critical = any(
-            i.startswith(("hallucination:", "unresolved_placeholder", "empty_body", "missing_subject"))
+            i.startswith(("hallucination:", "unresolved_placeholder", "empty_body", "missing_subject", "cold_url_in_body", "html_markup_in_cold_email"))
             for i in issues
         )
         passed = (score >= 70) and not critical
@@ -335,8 +344,23 @@ class SalesQAGate:
             txt,
             flags=re.IGNORECASE,
         )
-        # Remove raw URLs in cold body & normalize AI unicode dashes + exclamation marks
-        txt = re.sub(r"https?://\S+", "", txt).strip()
+        # Remove broken domain salutations BEFORE stripping www./https links in body
+        lines = txt.splitlines()
+        if lines and _find_bad_greeting(lines[0]):
+            first_line = lines[0]
+            comma_idx = first_line.find(",")
+            if comma_idx != -1:
+                lines[0] = "Hi there," + first_line[comma_idx + 1:]
+            else:
+                lines[0] = "Hi there,"
+            txt = "\n".join(lines).strip()
+
+        # Remove raw URLs/HTML tags in cold body, lowercase subject, normalize dashes & exclamation marks
+        subj = subj.lower()
+        txt = re.sub(r"<img\b[^>]*>", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"<br\s*/?>", "\n", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"</?(?:p|div|span|b|strong|i|em|u|a|html|body|table|tr|td)\b[^>]*>", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"mailto:\S+|https?://\S+|\bwww\.\S+", "", txt, flags=re.IGNORECASE).strip()
         txt = txt.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")
         txt = re.sub(r"!{2,}", ".", txt)
         # Fix smashed scraped company strings if leaked into body
@@ -351,17 +375,8 @@ class SalesQAGate:
             txt = re.sub(r"\bI help (?:›\s*)?water keep\b", "I help teams keep", txt, flags=re.IGNORECASE)
         txt = re.sub(r"\bplain[- ]text\s+(?:walk[- ]?through|example|demo)\b", "quick walkthrough", txt, flags=re.IGNORECASE)
 
-        # Clean broken scraped greetings and stray inline "- <sender>" signatures
+        # Clean any remaining stray inline "- <sender>" signatures
         txt = re.sub(rf"[ \t]+(-\s*(?:{esc_sender}|Ansh))\s*$", r"\n\n\1", txt)
-        lines = txt.splitlines()
-        if lines and _find_bad_greeting(lines[0]):
-            first_line = lines[0]
-            comma_idx = first_line.find(",")
-            if comma_idx != -1:
-                lines[0] = "Hi there," + first_line[comma_idx + 1:]
-            else:
-                lines[0] = "Hi there,"
-            txt = "\n".join(lines).strip()
         sender_first = eff_sender.split()[0].lower()
         tail_low = "\n".join(txt.splitlines()[-2:]).lower()
         if txt and eff_sender.lower() not in tail_low and sender_first not in tail_low and "ansh" not in tail_low:

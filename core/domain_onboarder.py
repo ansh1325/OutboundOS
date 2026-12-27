@@ -88,13 +88,13 @@ def get_pool_warmup_math(account_count: Optional[int] = None) -> Dict[str, Any]:
         "p2p_warmup_per_inbox_per_day": p2p_per_inbox,
         "total_p2p_warmup_per_day": n * p2p_per_inbox,
         "graduated_cold_min_per_day": n * 30,
-        "graduated_cold_max_per_day": n * 35,
+        "graduated_cold_max_per_day": n * 30,
         "schedules": {
-            "28_day_new_domain": "Days 1-7: 0 cold (pure warmup) -> Days 8-14: 12/day -> Days 15-21: 22/day -> Days 22-28+: 30-35/day",
-            "14_day_aged_domain": "Days 1-3: 10/day -> Days 4-7: 20/day -> Days 8-10: 26/day -> Days 11-14+: 30-35/day",
-            "0_day_no_warmup": "Immediate full sending at 30-35 cold emails/day",
+            "28_day_new_domain": "Days 1-21 (3 full weeks): 0 cold (pure warmup) -> Days 22-24: 15/day -> Days 25-27: 24/day -> Day 28+: max 30/day",
+            "14_day_aged_domain": "Days 1-7: 10/day -> Days 8-14: 20/day -> Days 15-18: 26/day -> Day 21+: max 30/day",
+            "0_day_no_warmup": "Immediate sending capped strictly at 30 cold emails/day/inbox (add more inboxes to scale)",
         },
-        "note": note,
+        "note": note + " Rule: NEVER push past 30/day per inbox; add more primary + standby backup inboxes to scale.",
     }
 
 
@@ -102,9 +102,10 @@ def bulk_import_accounts_from_text(
     raw_text: str,
     provider: str = "auto",
     warmup_days: int = 28,
-    max_daily_limit: int = 35,
+    max_daily_limit: int = 30,
     display_name: str = "Growth Team",
     account_tag: str = "general",
+    reserve_backup_count: int = 0,
 ) -> Dict[str, Any]:
     """
     Bulk-imports 1 to 100+ email accounts from pasted lines or CSV:
@@ -118,9 +119,9 @@ def bulk_import_accounts_from_text(
     if not text:
         return {"success": False, "error": "No email accounts provided.", "added": 0}
 
-    warmup_mode_map = {28: 1, 14: 2, 0: 0}
+    warmup_mode_map = {28: 1, 21: 1, 14: 2, 0: 0}
     is_warmup = warmup_mode_map.get(int(warmup_days), 1)
-    daily_limit = max(1, min(35, int(max_daily_limit or 35)))
+    daily_limit = max(1, min(30, int(max_daily_limit or 30)))
 
     lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     parsed_rows: List[Dict[str, Any]] = []
@@ -170,7 +171,9 @@ def bulk_import_accounts_from_text(
             parsed_rows.append({"email": em, "password": pw, "host": host, "port": port, "name": dname})
 
     added_ids: List[int] = []
-    for item in parsed_rows:
+    res_bkp = max(0, min(len(parsed_rows) // 2 if len(parsed_rows) > 1 else 0, int(reserve_backup_count or 0)))
+    primary_cut = len(parsed_rows) - res_bkp
+    for idx_r, item in enumerate(parsed_rows):
         acc_id = add_email_account(
             email=item["email"],
             smtp_user=item["email"],
@@ -181,6 +184,7 @@ def bulk_import_accounts_from_text(
             is_warmup=is_warmup,
             daily_limit=daily_limit,
             account_tag=account_tag,
+            is_backup=(idx_r >= primary_cut),
         )
         added_ids.append(acc_id)
 

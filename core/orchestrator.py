@@ -120,7 +120,7 @@ class GTMOrchestrator:
                     score_breakdown=audit_result["score_breakdown"]
                 )
 
-                # 4. Generate 4-Touch High-Converting Sequence (3 touches for job_search)
+                # 4. Generate Plain-Text Sequence (1 Initial + 4 Follow-Ups over 15 Days; 3 for job_search)
                 strat_json_str = json.dumps(strategy) if isinstance(strategy, dict) else "{}"
                 from core.campaign_profile import resolve_campaign_profile
                 camp_prof = resolve_campaign_profile(campaign_id=campaign_id, icp=icp, offer=offer, location=location, strategy_json=strategy)
@@ -134,9 +134,10 @@ class GTMOrchestrator:
                     decision_maker=lead_info.get("decision_maker", ""),
                     icp=icp,
                     strategy_json=strat_json_str,
+                    location=location,
                 )
 
-                # Save spaced sequence steps (Touch 1 to Touch 4: Days 1, 3, 7, 11; 3 for job_search)
+                # Save spaced sequence steps (Touch 1 to Touch 5: Days 1, 3, 7, 11, 15; 3 for job_search)
                 for s in range(1, camp_prof["max_cold_touches"] + 1):
                     body_text = seq.get(f"step_{s}") or seq.get(f"day_{s}", "")
                     step_subj = seq["subject"] if s == 1 else f"Re: {seq['subject']}"
