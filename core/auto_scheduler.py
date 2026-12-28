@@ -474,6 +474,15 @@ class AutoScheduler:
         async with self._cycle_lock:
             print(f"[AutoScheduler] Executing daily cycle (Trigger: {trigger_source})...")
             await self._maybe_send_yesterday_wrapup()
+            # Auto-activate today's full-day parallel burst so daily work runs automatically every day
+            try:
+                from database import get_kill_switch_status as _get_ks
+                if not _get_ks():
+                    today_pt = datetime.now(PACIFIC_TZ).date().isoformat()
+                    if get_system_state("daily_immediate_burst_pt", "") != today_pt:
+                        set_system_state("daily_immediate_burst_pt", today_pt)
+            except Exception:
+                pass
             now_local = datetime.now()
             now_str = now_local.isoformat()
 
@@ -884,7 +893,7 @@ class AutoScheduler:
                 # Non-blocking independent Social Reachout cadence (completely decoupled from 30/d Gmail rules)
                 try:
                     import time as _time
-                    from database import get_social_pause_status
+                    from database import get_social_pause_status, get_kill_switch_status
                     now_mono = _time.monotonic()
                     if not get_social_pause_status() and not get_kill_switch_status():
                         last_soc = float(getattr(self, "_last_social_wave_at", 0.0) or 0.0)
