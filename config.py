@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     # Calendar, Booking & Self-Onboarding Payment
     CALCOM_LINK: str = os.getenv("CALCOM_LINK", "https://cal.com/your-agency/15min")
     DEMO_VIDEO_URL: str = os.getenv("DEMO_VIDEO_URL", "")
+    DEMO_CALL_NUMBER: str = os.getenv("DEMO_CALL_NUMBER", "")
+    PORTAL_PREVIEW_BASE_URL: str = os.getenv("PORTAL_PREVIEW_BASE_URL", "")
+    OFFER_MONTHLY_PRICE: str = os.getenv("OFFER_MONTHLY_PRICE", "$39/mo")
     STRIPE_PAYMENT_LINK: str = os.getenv("STRIPE_PAYMENT_LINK", "")
     STRIPE_WEBHOOK_SECRET: str = os.getenv("STRIPE_WEBHOOK_SECRET", "")
     

@@ -331,12 +331,18 @@ class ProspectActionEngine:
         out_path = self._get_assets_dir() / f"{slug}_intake_preview.html"
         out_path.write_text(html_doc, encoding="utf-8")
 
+        portal_base = (getattr(settings, "PORTAL_PREVIEW_BASE_URL", "") or "").strip().rstrip("/")
         pub_base = (settings.PUBLIC_BASE_URL or "").strip().rstrip("/")
-        if _is_public_url(pub_base):
+        demo_num = (getattr(settings, "DEMO_CALL_NUMBER", "") or "").strip()
+        call_bit = f" Live test number to dial and experience it on your phone: {demo_num}." if demo_num else ""
+        if _is_public_url(portal_base):
             act_qs = urlencode({"company": company, "city": city})
-            note = f"Prepared a custom branded 1-tap intake & 7-day free trial activation link for {company} at {pub_base}/activate/{slug}?{act_qs} (plus attached interactive HTML preview)."
+            note = f"LIVE INTERACTIVE LINK FIRST — Prepared a working mobile intake system you can tap and test right now for {company}: {portal_base}/?{act_qs}.{call_bit} (Plus attached interactive HTML preview.)"
+        elif _is_public_url(pub_base):
+            act_qs = urlencode({"company": company, "city": city})
+            note = f"LIVE INTERACTIVE LINK FIRST — Prepared a custom branded 1-tap intake & trial activation link for {company} at {pub_base}/activate/{slug}?{act_qs}.{call_bit} (Plus attached interactive HTML preview.)"
         else:
-            note = f"Prepared and attached a custom interactive HTML preview built specifically for {company} ({out_path.name}) so they can open it in any browser and see what homeowners and their dispatch tech see."
+            note = f"Prepared and attached a custom interactive HTML preview built specifically for {company} ({out_path.name}) so they can open it in any browser and see what homeowners and their dispatch tech see.{call_bit}"
 
         return {
             "action": "BUILD_CUSTOM_INTAKE_MOCKUP",

@@ -3397,7 +3397,7 @@ class TestAutonomousGTMAgent(unittest.TestCase):
             self.assertNotEqual(res.get("intent"), "NEEDS_HUMAN_REVIEW")
             body = res.get("recommended_response") or ""
             self.assertIn("https://www.loom.com/share/a6b0bf21350648dd910175b672adcf8f", body)
-            self.assertIn("$97/mo", body)
+            self.assertIn("$39/mo", body)
             self.assertIn("7 days", body.lower())
         finally:
             settings.DEMO_VIDEO_URL = orig_demo
@@ -4954,6 +4954,67 @@ class TestSocialOutreachAndWorkerCluster(unittest.TestCase):
         self.assertEqual(rep["status"], "sent")
         wstat = client.get("/api/workers/status").json()
         self.assertEqual(wstat["online_workers"], 1)
+
+    def test_liam_two_email_self_serve_link_first_flow(self):
+        """Verify restoration demo replies put live interactive portal link FIRST, optional test number, short video second, and transparent self-serve pricing."""
+        from core.reply_agent import reply_agent
+
+        orig_portal = settings.PORTAL_PREVIEW_BASE_URL
+        orig_demo_num = settings.DEMO_CALL_NUMBER
+        orig_demo_url = settings.DEMO_VIDEO_URL
+        orig_price = settings.OFFER_MONTHLY_PRICE
+        orig_stripe = settings.STRIPE_PAYMENT_LINK
+
+        settings.PORTAL_PREVIEW_BASE_URL = "https://athens-plum.vercel.app"
+        settings.DEMO_CALL_NUMBER = "+17065550199"
+        settings.DEMO_VIDEO_URL = "https://www.loom.com/share/shortclip123"
+        settings.OFFER_MONTHLY_PRICE = "$39/mo"
+        settings.STRIPE_PAYMENT_LINK = "https://pay.example/39mo"
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('Restore', 'Missed-call capture', 'Water Damage', 'active')"
+            )
+            cid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, website, email, location, status) VALUES (?, 'Peach State Plumbing', 'https://peachstate.example', 'owner@peachstate.example', 'Athens, GA', 'contacted')",
+                (cid,),
+            )
+            lid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status) VALUES (?, 'email', 'peach state calls', 'hi', 1, 'sent')",
+                (lid,),
+            )
+            conn.commit()
+            conn.close()
+
+            with patch("core.llm_client.llm.generate_json", side_effect=RuntimeError("offline")):
+                res = asyncio.run(
+                    reply_agent.analyze_and_respond(
+                        lead_id=lid,
+                        reply_text="Sure, send me the demo to try.",
+                        reply_from_email="owner@peachstate.example",
+                        reply_from_name="Mike",
+                        dry_run=True,
+                    )
+                )
+
+            self.assertEqual(res["executed_actions"][0], "BUILD_CUSTOM_INTAKE_MOCKUP")
+            self.assertIn("ATTACH_DEMO_VIDEO", res["executed_actions"])
+            body = res["recommended_response"]
+            self.assertIn("https://athens-plum.vercel.app/?", body)
+            self.assertIn("+17065550199", body)
+            self.assertIn("$39/mo", body)
+            self.assertIn("https://pay.example/39mo", body)
+            self.assertLess(body.index("https://athens-plum.vercel.app/?"), body.index("https://www.loom.com/share/shortclip123"))
+            self.assertNotIn("calendly.com", body.lower())
+        finally:
+            settings.PORTAL_PREVIEW_BASE_URL = orig_portal
+            settings.DEMO_CALL_NUMBER = orig_demo_num
+            settings.DEMO_VIDEO_URL = orig_demo_url
+            settings.OFFER_MONTHLY_PRICE = orig_price
+            settings.STRIPE_PAYMENT_LINK = orig_stripe
 
 
 if __name__ == "__main__":

@@ -481,16 +481,17 @@ class ReplyAgent:
         elif asks_free_or_trial:
             pricing_guidance = "PRICING STAGE = TRIAL_OFFER:" + free_note
         elif pricing_stage == "FIRST_TIME_ASK":
+            offer_price_cfg = (getattr(settings, "OFFER_MONTHLY_PRICE", "") or "$39/mo").strip()
             pricing_guidance = (
-                "PRICING STAGE = FIRST_TIME_ASK (STRICT DO-NOT-QUOTE RULE):\n"
-                "- Do NOT state ANY dollar numbers (NEVER write $497, $99, or exact prices) in your first reply to a price question!\n"
-                "- First answer any operational/technical question clearly in plain text.\n"
-                "- Then explain that you can try it free for 7 days on your own phone first so it proves itself before committing, and walk through exact plan details once you know their setup (do NOT paste the raw calendar URL uninvited unless intent is MEETING_READY)."
+                "PRICING STAGE = FIRST_TIME_ASK (FAST SELF-SERVE 2-EMAIL CLOSE):\n"
+                "- Answer any operational/technical question clearly first in plain text.\n"
+                f"- Share the simple flat price directly ({offer_price_cfg}, free 7-day trial on your own company phone first, zero lock-in, no sales call required) and include the live test link / checkout link if available."
             )
         elif pricing_stage == "INSISTING_REPEAT_ASK":
+            offer_price_cfg = (getattr(settings, "OFFER_MONTHLY_PRICE", "") or "$39/mo").strip()
             pricing_guidance = (
                 "PRICING STAGE = INSISTING_REPEAT_ASK (Prospect asked/insisted on price before and is pushing again):\n"
-                "- Share the straightforward offer clearly: try it completely free for 7 days on your company phone, and $97/month only if you keep it (zero setup lock-in or annual contract).\n"
+                f"- Share the straightforward offer clearly: try it completely free for 7 days on your company phone, and {offer_price_cfg} flat only if you keep it (zero setup lock-in or annual contract).\n"
                 "- Keep it calm, warm, and zero-pressure without stuffing calendar links unless intent is MEETING_READY."
             )
         else:
@@ -533,10 +534,13 @@ class ReplyAgent:
             + "- Phone Number: None configured—when MEETING_READY, confirm their number and lock in one of the two exact times.\n"
         )
 
+        offer_price = (getattr(settings, "OFFER_MONTHLY_PRICE", "") or "$39/mo").strip()
+        demo_call_num = (getattr(settings, "DEMO_CALL_NUMBER", "") or "").strip()
         if is_restoration:
+            demo_num_line = f"- Live try-it phone number (dial to test the missed-call flow instantly): {demo_call_num}\n" if demo_call_num else ""
             prompt = f"""
 You are writing as {sender_name}, responding 1-on-1 to a local business owner or team member.
-Think with real commercial sense and genuine human warmth: understand what they actually meant, respect boundaries immediately on declines, NEVER ramble about backend setup or claim to be a "developer"/"software builder", and when someone is curious or open, focus clearly on helping them get the missed-call recovery service live so they capture more emergency jobs.
+Think with real commercial sense and genuine human warmth: understand what they actually meant, respect boundaries immediately on declines, NEVER ramble about backend setup or claim to be a "developer"/"software builder", and make buying FAST and zero-friction (2-email close, no forced phone calls).
 
 OUR SERVICE (Offer only when relevant—never push on declines!):
 {safe_offer}
@@ -545,8 +549,8 @@ EXACT SERVICE FACTS (never invent stats or features):
 - Done-for-you missed-call recovery & emergency job intake around your existing business number (zero number changes, nothing extra for field crews).
 - When a call goes unanswered, the homeowner receives an immediate text for their address and a damage photo, sent directly to your dispatch team ready to book.
 - Live deployment takes ~48 hours once confirmed (mention onboarding timing ONLY if they ask how fast/how setup works—do NOT dump backend setup details unasked).
-- Zero-risk trial offer: try it free on your own company phone for 7 days, and $97/mo only if you keep it (month-to-month, zero lock-in).
-- STRICT NO-UNINVITED-CALL RULE: Handle questions, objections, demos, and trial activation 100% asynchronously like a helpful human over email. NEVER suggest a call, 10-minute call, or send any scheduling link unless the prospect explicitly asks to schedule/talk!
+- Simple self-serve offer (2-email close): show their LIVE interactive link FIRST (before any video), optional short walkthrough clip second, try free for 7 days on your own company phone, and {offer_price} flat only if you keep it (zero lock-in, no sales call required).
+{demo_num_line}- STRICT NO-UNINVITED-CALL RULE: Handle questions, objections, demos, pricing, and trial activation 100% asynchronously like a helpful human over email. NEVER suggest a call, 10-minute call, or send any scheduling link unless the prospect explicitly asks to schedule/talk!
 
 {pricing_guidance}
 {timing_block}
@@ -864,16 +868,17 @@ Return ONLY JSON: "intent", "is_hot_lead", "chosen_actions", "recommended_respon
             valid_actions = []
         elif wants_preview_or_demo and intent in ("QUESTION", "OBJECTION", "MEETING_READY", "ASYNC_DEAL_READY", "ACKNOWLEDGEMENT", "NEEDS_HUMAN_REVIEW"):
             desired_actions: List[str] = []
-            if has_demo_asset and "ATTACH_DEMO_VIDEO" not in prior_actions_taken:
-                desired_actions.append("ATTACH_DEMO_VIDEO")
+            # Link FIRST, video SECOND (per US buyer feedback: immediate interactive proof beats video)
             if "BUILD_CUSTOM_INTAKE_MOCKUP" not in prior_actions_taken:
                 desired_actions.append("BUILD_CUSTOM_INTAKE_MOCKUP")
+            if has_demo_asset and "ATTACH_DEMO_VIDEO" not in prior_actions_taken:
+                desired_actions.append("ATTACH_DEMO_VIDEO")
             if desired_actions:
                 if intent == "NEEDS_HUMAN_REVIEW":
                     intent = "QUESTION"
                 is_hot = True
                 valid_actions = desired_actions[:2]
-                analysis["reasoning"] = "Prospect asked for preview/demo; sending custom branded preview + video walkthrough + zero-risk 7-day trial path."
+                analysis["reasoning"] = "Prospect asked for preview/demo; sending live interactive preview link FIRST + test number (if set) + short video + transparent self-serve pricing."
             elif intent in ("MEETING_READY", "ASYNC_DEAL_READY", "QUESTION", "ACKNOWLEDGEMENT", "OBJECTION"):
                 valid_actions = []
             else:
@@ -935,7 +940,7 @@ RULES:
 - Write like a real person ({sender_name}) replying 1-on-1 - warm, direct, grounded, NEVER introduce yourself as a "developer" or "software builder" unless this is a career campaign, never dump technical setup mechanics unasked.
 - Normalize punctuation naturally (regular hyphens '-', commas, periods - zero unicode em-dashes).
 - NEVER invent stats, client names, or phone numbers.
-- If ATTACH_DEMO_VIDEO / BUILD_CUSTOM_INTAKE_MOCKUP ran on a restoration campaign, share the branded preview file/link and the Loom walkthrough link + attached video file clearly, mention they can try it free on their own company phone for 7 days ($97/mo only if they decide to keep it), and if useful invite their cell number or best 10-minute setup slot without pushy pressure or localhost URLs.
+- If BUILD_CUSTOM_INTAKE_MOCKUP / ATTACH_DEMO_VIDEO ran on a restoration campaign, put the LIVE INTERACTIVE LINK (or attached HTML preview) FIRST before mentioning the short video walkthrough (so they tap and test it immediately), include any live test phone number from notes above, state the clear flat monthly rate ({offer_price}, free 7-day trial, zero contract, no call required{f", checkout link: {stripe_link}" if stripe_link else ""}), and avoid pushy call pressure or localhost URLs.
 - Enforce PRICING STAGE strictly (write ZERO uninvited dollar figures on bare FIRST_TIME_ASK / NOT_ASKED unless executing a trial/preview delivery, asks_free_or_trial, or ASYNC_DEAL_READY).
 - ALWAYS sign casually as {sender_name} ("Thanks,\n{sender_name}" or "- {sender_name}"; never "Warm regards" / "Growth Partner").
 
@@ -958,22 +963,29 @@ Return JSON: {{"recommended_response": string}}
         )
         if not response_draft and is_restoration and ("ATTACH_DEMO_VIDEO" in executed_actions or "BUILD_CUSTOM_INTAKE_MOCKUP" in executed_actions):
             ext_demo = str(getattr(settings, "DEMO_VIDEO_URL", "") or "").strip()
+            portal_base = (getattr(settings, "PORTAL_PREVIEW_BASE_URL", "") or "").strip().rstrip("/")
+            offer_price = (getattr(settings, "OFFER_MONTHLY_PRICE", "") or "$39/mo").strip()
+            demo_call_num = (getattr(settings, "DEMO_CALL_NUMBER", "") or "").strip()
             dm_first = ""
             raw_dm_f = (lead.get("decision_maker") or "").strip()
             if raw_dm_f and raw_dm_f.lower() not in ("owner", "team", "dispatch", "manager", "unknown"):
                 dm_first = raw_dm_f.split()[0].strip(",.")
             greet_line = f"Hi {dm_first}," if dm_first else "Hi there,"
             parts_fb = [greet_line]
-            if ext_demo.startswith("http"):
-                parts_fb.append(
-                    f"Here is the quick 1-minute walkthrough video showing how it works for a local restoration business ({ext_demo}), along with the attached clip and sample preview for {lead.get('company_name') or 'your team'}."
-                )
+            if portal_base.startswith("http") and "localhost" not in portal_base.lower():
+                co_q = lead.get("company_name") or "your team"
+                from urllib.parse import urlencode as _ue
+                live_link = f"{portal_base}/?{_ue({'company': co_q, 'city': lead.get('location') or 'Local'})}"
+                parts_fb.append(f"Here is the live interactive page built for {co_q} so you can test it on your phone right now:\n{live_link}")
             else:
-                parts_fb.append(
-                    f"Attached the short walkthrough demo and sample preview tailored for {lead.get('company_name') or 'your team'}."
-                )
+                parts_fb.append(f"Attached the live interactive sample preview tailored for {lead.get('company_name') or 'your team'} — open it on any phone or browser to try it.")
+            if demo_call_num:
+                parts_fb.append(f"You can also dial {demo_call_num} to test the missed-call flow live.")
+            if ext_demo.startswith("http"):
+                parts_fb.append(f"Short walkthrough video (if you want a quick look): {ext_demo}")
+            pay_tail = f"\nActivate anytime here: {stripe_link}" if stripe_link else ""
             parts_fb.append(
-                "You can test it free on your own company phone for 7 days first ($97/mo only if you keep it, zero contract). Want me to send a quick test link to your cell so you can try it right away?"
+                f"Simple self-serve setup: try it free on your own company phone for 7 days, then {offer_price} flat only if you keep it (zero contract, no phone call needed).{pay_tail}"
             )
             parts_fb.append(f"Thanks,\n{sender_name}")
             response_draft = "\n\n".join(parts_fb)
