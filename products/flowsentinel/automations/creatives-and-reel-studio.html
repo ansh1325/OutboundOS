@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FlowSentinel — Carousel & 9:16 Reel Creative Studio</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #e2e8f0;
+      color: #0f172a;
+      display: flex;
+      flex-direction: column;
+      gap: 32px;
+      align-items: center;
+    }
+    .slide {
+      width: 1080px;
+      height: 1350px;
+      background: #f8fafc;
+      border: 2px solid #cbd5e1;
+      border-radius: 36px;
+      padding: 72px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.08);
+    }
+    .badge {
+      display: inline-block;
+      padding: 12px 24px;
+      border-radius: 999px;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+      font-weight: 800;
+      font-size: 24px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    h1, h2 {
+      margin: 24px 0 18px;
+      font-size: 64px;
+      line-height: 1.1;
+      font-weight: 900;
+      color: #0f172a;
+    }
+    p {
+      font-size: 32px;
+      line-height: 1.45;
+      color: #334155;
+      margin: 0;
+    }
+    .card {
+      background: #ffffff;
+      border: 2px solid #e2e8f0;
+      border-radius: 28px;
+      padding: 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 28px;
+      font-weight: 700;
+      padding: 18px 24px;
+      border-radius: 16px;
+      background: #f1f5f9;
+    }
+    .ok { color: #047857; background: #ecfdf5; border: 1px solid #a7f3d0; }
+    .warn { color: #b45309; background: #fffbeb; border: 1px solid #fde68a; }
+    .crit { color: #be123c; background: #fff1f2; border: 1px solid #fecdd3; }
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-top: 2px solid #e2e8f0;
+      padding-top: 28px;
+      font-size: 26px;
+      font-weight: 800;
+      color: #475569;
+    }
+  </style>
+</head>
+<body>
+  <section class="slide" data-slide="1">
+    <div>
+      <span class="badge">Conversion Leak Teardown</span>
+      <h1>Why Uptime Monitors Say "100% Green" While Ads Burn Cash</h1>
+      <p>Servers keep returning HTTP 200 OK even when contact forms, Calendly embeds, or DMARC records silently break.</p>
+    </div>
+    <div class="card">
+      <div class="row ok"><span>HTTP Landing Ping</span><span>200 OK</span></div>
+      <div class="row crit"><span>Form Action Handler</span><span>BROKEN (#)</span></div>
+      <div class="row warn"><span>Lead Email DMARC</span><span>MISSING RECORD</span></div>
+    </div>
+    <div class="footer"><span>FlowSentinel</span><span>Slide 1 / 5</span></div>
+  </section>
+
+  <section class="slide" data-slide="2">
+    <div>
+      <span class="badge">The 4 Silent Revenue Leaks</span>
+      <h2>What Standard Ping Checks Miss</h2>
+      <p>Every deploy or plugin update can break conversion plumbing without crashing the web server.</p>
+    </div>
+    <div class="card">
+      <div class="row"><span>1. Empty form targets</span><span>Drops leads quietly</span></div>
+      <div class="row"><span>2. Missing booking embeds</span><span>Calendly / Cal.com gone</span></div>
+      <div class="row"><span>3. Missing SPF / DMARC</span><span>Receipts land in spam</span></div>
+      <div class="row"><span>4. Slow 3s+ load time</span><span>Kills mobile paid clicks</span></div>
+    </div>
+    <div class="footer"><span>FlowSentinel</span><span>Slide 2 / 5</span></div>
+  </section>
+
+  <section class="slide" data-slide="3">
+    <div>
+      <span class="badge">Cost Comparison</span>
+      <h2>Stop Paying Per-Test-Run Enterprise Markups</h2>
+      <p>Protect 10 to 40 conversion pages without YAML scripts or usage meter surprises.</p>
+    </div>
+    <div class="card">
+      <div class="row warn"><span>Datadog / Pingdom</span><span>Metered per-run bills</span></div>
+      <div class="row ok"><span>FlowSentinel Starter</span><span>$39/mo flat (10 flows)</span></div>
+      <div class="row ok"><span>FlowSentinel Growth</span><span>$79/mo flat (40 flows)</span></div>
+    </div>
+    <div class="footer"><span>FlowSentinel</span><span>Slide 3 / 5</span></div>
+  </section>
+
+  <section class="slide" data-slide="4">
+    <div>
+      <span class="badge">Zero-Human Setup</span>
+      <h2>Test Any Funnel URL Live in 20 Seconds</h2>
+      <p>Paste your pricing, checkout, or contact page — see real HTTP, TLS, form, script, and DNS proof before paying $1.</p>
+    </div>
+    <div class="card">
+      <div class="row ok"><span>No agents or scripts</span><span>Public URL only</span></div>
+      <div class="row ok"><span>GitHub Action CI Hook</span><span>Blocks bad deploys</span></div>
+      <div class="row ok"><span>Slack &amp; Telegram Alerts</span><span>Instant incident ping</span></div>
+    </div>
+    <div class="footer"><span>FlowSentinel</span><span>Slide 4 / 5</span></div>
+  </section>
+
+  <section class="slide" data-slide="5">
+    <div>
+      <span class="badge">Free Live Diagnostic</span>
+      <h2>Comment "CHECK" or Test Your URL Now</h2>
+      <p>Inspect your homepage, booking widget, checkout scripts, and SPF/DMARC delivery auth completely free.</p>
+    </div>
+    <div class="card">
+      <div class="row ok"><span>Live Unauthenticated Proof</span><span>flowsentinel.io/#proof</span></div>
+      <div class="row"><span>Free Tier Forever</span><span>1 active URL monitor</span></div>
+    </div>
+    <div class="footer"><span>FlowSentinel</span><span>Slide 5 / 5</span></div>
+  </section>
+</body>
+</html>

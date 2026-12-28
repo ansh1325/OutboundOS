@@ -400,6 +400,109 @@ def init_db():
     cursor.execute("INSERT OR IGNORE INTO system_state (key, value) VALUES ('client_checkpoint_date', '2027-02-25')")
     cursor.execute("INSERT OR IGNORE INTO system_state (key, value) VALUES ('client_checkpoint_status', 'active')")
 
+    # =========================================================================
+    # MULTI-PLATFORM SOCIAL REACHOUT POOL & DISTRIBUTED WORKER TABLES
+    # Completely decoupled from email_accounts (<= 30/inbox/day Gmail rule intact)
+    # =========================================================================
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS social_accounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        platform TEXT NOT NULL,
+        handle TEXT NOT NULL,
+        display_name TEXT DEFAULT '',
+        profile_url TEXT DEFAULT '',
+        session_dir TEXT DEFAULT '',
+        execution_mode TEXT NOT NULL DEFAULT 'assisted',
+        is_aged INTEGER NOT NULL DEFAULT 0,
+        is_backup INTEGER NOT NULL DEFAULT 0,
+        account_tag TEXT NOT NULL DEFAULT 'general',
+        status TEXT NOT NULL DEFAULT 'active',
+        daily_dm_limit INTEGER NOT NULL DEFAULT 18,
+        daily_engage_limit INTEGER NOT NULL DEFAULT 35,
+        hourly_action_limit INTEGER NOT NULL DEFAULT 6,
+        actions_in_burst INTEGER NOT NULL DEFAULT 0,
+        window_start_utc TEXT,
+        last_action_at TIMESTAMP,
+        cooldown_until TIMESTAMP,
+        break_until TIMESTAMP,
+        cooldown_reason TEXT DEFAULT '',
+        last_error_at TIMESTAMP,
+        last_error_message TEXT DEFAULT '',
+        first_active_date TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(platform, handle)
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_social_accounts_platform ON social_accounts(platform, status)")
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS social_leads (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        campaign_id INTEGER,
+        linked_lead_id INTEGER,
+        platform TEXT NOT NULL,
+        handle TEXT NOT NULL,
+        profile_url TEXT NOT NULL,
+        display_name TEXT DEFAULT '',
+        company_name TEXT DEFAULT '',
+        website TEXT DEFAULT '',
+        location TEXT DEFAULT 'United States',
+        bio_text TEXT DEFAULT '',
+        recent_post_snippet TEXT DEFAULT '',
+        recent_post_url TEXT DEFAULT '',
+        pre_audit_summary TEXT DEFAULT '',
+        intent_signal TEXT DEFAULT '',
+        lead_score INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'discovered',
+        assigned_social_account_id INTEGER,
+        is_connected INTEGER NOT NULL DEFAULT 0,
+        human_handoff INTEGER NOT NULL DEFAULT 0,
+        next_action_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(platform, handle)
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_social_leads_status ON social_leads(platform, status, lead_score DESC)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_social_leads_linked ON social_leads(linked_lead_id)")
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS social_outreach (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        social_lead_id INTEGER NOT NULL,
+        social_account_id INTEGER,
+        platform TEXT NOT NULL,
+        action_type TEXT NOT NULL,
+        sequence_step INTEGER NOT NULL DEFAULT 1,
+        message_body TEXT NOT NULL DEFAULT '',
+        target_url TEXT DEFAULT '',
+        execution_mode TEXT NOT NULL DEFAULT 'assisted',
+        status TEXT NOT NULL DEFAULT 'drafted',
+        angle_tag TEXT DEFAULT '',
+        external_thread_id TEXT DEFAULT '',
+        reply_snippet TEXT DEFAULT '',
+        error_message TEXT DEFAULT '',
+        sent_at TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(social_lead_id) REFERENCES social_leads(id) ON DELETE CASCADE,
+        FOREIGN KEY(social_account_id) REFERENCES social_accounts(id) ON DELETE SET NULL
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_social_outreach_lead ON social_outreach(social_lead_id, sequence_step)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_social_outreach_acc_dt ON social_outreach(social_account_id, status, sent_at)")
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS outreach_workers (
+        worker_id TEXT PRIMARY KEY,
+        hostname TEXT DEFAULT '',
+        platforms_csv TEXT DEFAULT 'twitter,instagram,linkedin,facebook_page,reddit,email',
+        max_concurrency INTEGER DEFAULT 2,
+        leased_count INTEGER DEFAULT 0,
+        status TEXT DEFAULT 'online',
+        last_heartbeat_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+
     conn.commit()
     conn.close()
 
@@ -1083,5 +1186,245 @@ def resolve_dot_approval(approval_id: str, status: str = "approved") -> bool:
         )
         conn.commit()
         return int(cur.rowcount or 0) > 0
+    finally:
+        conn.close()
+
+
+def get_social_pause_status() -> bool:
+    """Returns True when social outreach is paused independently of email outreach."""
+    return get_system_state("social_outreach_paused", "0") in ("1", "true", "True")
+
+
+def set_social_pause_status(paused: bool) -> None:
+    """Pauses or resumes the Mass Social Reachout Agent independently of Gmail."""
+    set_system_state("social_outreach_paused", "1" if paused else "0")
+
+
+def add_social_account(
+    platform: str,
+    handle: str,
+    display_name: str = "",
+    profile_url: str = "",
+    execution_mode: str = "assisted",
+    is_aged: bool = False,
+    is_backup: bool = False,
+    account_tag: str = "general",
+    daily_dm_limit: Optional[int] = None,
+    daily_engage_limit: Optional[int] = None,
+    hourly_action_limit: Optional[int] = None,
+) -> int:
+    """Registers or updates a social account cleanly isolated from email_accounts limits."""
+    from config import BASE_DIR
+
+    plat = (platform or "").strip().lower()
+    if plat == "x":
+        plat = "twitter"
+    if plat == "fb":
+        plat = "facebook_page"
+    clean_handle = (handle or "").strip().lstrip("@").lower()
+    if not plat or not clean_handle:
+        raise ValueError("platform and handle are required")
+
+    default_caps = {
+        "instagram": (18, 40, 6),
+        "linkedin": (20, 35, 6),
+        "twitter": (18, 40, 8),
+        "facebook_page": (0, 35, 12),
+        "reddit": (15, 25, 5),
+        "skool": (12, 20, 5),
+    }
+    def_dm, def_eng, def_hr = default_caps.get(plat, (15, 30, 6))
+    eff_dm = def_dm if daily_dm_limit is None else max(0, int(daily_dm_limit))
+    if plat == "facebook_page":
+        # Meta Pages forbid unsolicited cold DMs; restrict cold DM cap strictly to 0
+        eff_dm = 0
+    eff_eng = def_eng if daily_engage_limit is None else max(1, int(daily_engage_limit))
+    eff_hr = def_hr if hourly_action_limit is None else max(1, int(hourly_action_limit))
+
+    mode = execution_mode if execution_mode in ("browser_auto", "assisted") else "assisted"
+    status_val = "backup" if is_backup else "active"
+    safe_dir_name = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in f"{plat}_{clean_handle}")
+    sess_dir = str((BASE_DIR / "data" / "social_sessions" / safe_dir_name).resolve())
+
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO social_accounts (
+                platform, handle, display_name, profile_url, session_dir, execution_mode,
+                is_aged, is_backup, account_tag, status, daily_dm_limit, daily_engage_limit,
+                hourly_action_limit, first_active_date
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, DATE('now'))
+            ON CONFLICT(platform, handle) DO UPDATE SET
+                display_name = excluded.display_name,
+                profile_url = CASE WHEN excluded.profile_url != '' THEN excluded.profile_url ELSE social_accounts.profile_url END,
+                execution_mode = excluded.execution_mode,
+                is_aged = excluded.is_aged,
+                is_backup = excluded.is_backup,
+                account_tag = excluded.account_tag,
+                status = excluded.status,
+                daily_dm_limit = excluded.daily_dm_limit,
+                daily_engage_limit = excluded.daily_engage_limit,
+                hourly_action_limit = excluded.hourly_action_limit,
+                last_error_message = ''
+            """,
+            (
+                plat,
+                clean_handle,
+                (display_name or clean_handle).strip(),
+                (profile_url or "").strip(),
+                sess_dir,
+                mode,
+                1 if is_aged else 0,
+                1 if is_backup else 0,
+                (account_tag or "general").strip().lower() or "general",
+                status_val,
+                eff_dm,
+                eff_eng,
+                eff_hr,
+            ),
+        )
+        row = cur.execute(
+            "SELECT id FROM social_accounts WHERE platform = ? AND handle = ? LIMIT 1",
+            (plat, clean_handle),
+        ).fetchone()
+        conn.commit()
+        return int(row["id"])
+    finally:
+        conn.close()
+
+
+def get_all_social_accounts(platform: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Lists all social accounts optionally filtered by platform."""
+    conn = get_connection()
+    try:
+        if platform:
+            plat = platform.strip().lower()
+            rows = conn.execute("SELECT * FROM social_accounts WHERE platform = ? ORDER BY id ASC", (plat,)).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM social_accounts ORDER BY platform ASC, id ASC").fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def is_social_lead_suppressed(
+    profile_url: str = "",
+    handle: str = "",
+    platform: str = "",
+    linked_lead_id: Optional[int] = None,
+) -> bool:
+    """
+    Blocks social outreach if this prospect opted out on social OR if their linked email lead
+    already replied, booked, unsubscribed, or entered suppression_list.
+    """
+    conn = get_connection()
+    try:
+        if linked_lead_id:
+            lrow = conn.execute(
+                "SELECT email, status, COALESCE(human_handoff, 0) AS hh FROM leads WHERE id = ? LIMIT 1",
+                (int(linked_lead_id),),
+            ).fetchone()
+            if lrow:
+                st = (lrow["status"] or "").lower()
+                if lrow["hh"] == 1 or st in (
+                    "replied",
+                    "hot_deal_in_progress",
+                    "meeting_booked",
+                    "won",
+                    "unsubscribed",
+                    "not_interested",
+                    "trial_active",
+                ):
+                    return True
+                if lrow["email"]:
+                    sup = conn.execute(
+                        "SELECT 1 FROM suppression_list WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) LIMIT 1",
+                        (lrow["email"],),
+                    ).fetchone()
+                    if sup:
+                        return True
+
+        clean_url = (profile_url or "").strip().lower()
+        clean_handle = (handle or "").strip().lstrip("@").lower()
+        clean_plat = (platform or "").strip().lower()
+        if clean_url:
+            srow = conn.execute(
+                "SELECT status FROM social_leads WHERE LOWER(profile_url) = ? LIMIT 1",
+                (clean_url,),
+            ).fetchone()
+            if srow and srow["status"] in ("opted_out", "replied", "hot_deal_in_progress", "meeting_booked", "won"):
+                return True
+        if clean_handle and clean_plat:
+            srow2 = conn.execute(
+                "SELECT status FROM social_leads WHERE platform = ? AND handle = ? LIMIT 1",
+                (clean_plat, clean_handle),
+            ).fetchone()
+            if srow2 and srow2["status"] in ("opted_out", "replied", "hot_deal_in_progress", "meeting_booked", "won"):
+                return True
+        return False
+    finally:
+        conn.close()
+
+
+def upsert_social_lead(data: Dict[str, Any]) -> int:
+    """Inserts or updates a social-first lead cleanly without requiring an email address."""
+    plat = (data.get("platform") or "").strip().lower()
+    if plat == "x":
+        plat = "twitter"
+    if plat == "fb":
+        plat = "facebook_page"
+    handle = (data.get("handle") or "").strip().lstrip("@").lower()
+    profile_url = (data.get("profile_url") or "").strip()
+    if not plat or not handle or not profile_url:
+        raise ValueError("platform, handle, and profile_url required")
+
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO social_leads (
+                campaign_id, linked_lead_id, platform, handle, profile_url,
+                display_name, company_name, website, location, bio_text,
+                recent_post_snippet, recent_post_url, pre_audit_summary,
+                intent_signal, lead_score, status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(platform, handle) DO UPDATE SET
+                website = CASE WHEN excluded.website != '' THEN excluded.website ELSE social_leads.website END,
+                company_name = CASE WHEN excluded.company_name != '' THEN excluded.company_name ELSE social_leads.company_name END,
+                pre_audit_summary = CASE WHEN excluded.pre_audit_summary != '' THEN excluded.pre_audit_summary ELSE social_leads.pre_audit_summary END,
+                recent_post_snippet = CASE WHEN excluded.recent_post_snippet != '' THEN excluded.recent_post_snippet ELSE social_leads.recent_post_snippet END,
+                lead_score = MAX(social_leads.lead_score, excluded.lead_score),
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                data.get("campaign_id"),
+                data.get("linked_lead_id"),
+                plat,
+                handle,
+                profile_url,
+                (data.get("display_name") or "").strip()[:80],
+                (data.get("company_name") or "").strip()[:80],
+                (data.get("website") or "").strip()[:300],
+                (data.get("location") or "United States").strip()[:80],
+                (data.get("bio_text") or "").strip()[:400],
+                (data.get("recent_post_snippet") or "").strip()[:300],
+                (data.get("recent_post_url") or "").strip()[:300],
+                (data.get("pre_audit_summary") or "").strip()[:300],
+                (data.get("intent_signal") or "").strip()[:250],
+                int(data.get("lead_score") or 50),
+                data.get("status") or "discovered",
+            ),
+        )
+        row = cur.execute(
+            "SELECT id FROM social_leads WHERE platform = ? AND handle = ? LIMIT 1",
+            (plat, handle),
+        ).fetchone()
+        conn.commit()
+        return int(row["id"])
     finally:
         conn.close()

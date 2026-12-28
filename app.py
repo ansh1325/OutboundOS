@@ -1906,6 +1906,353 @@ def get_multichannel_queue(campaign_id: Optional[int] = None, limit: int = 10):
     return {"success": True, "items": get_ready_multichannel_queue(campaign_id=campaign_id, limit=limit)}
 
 
+def _verify_worker_secret(request: Request) -> None:
+    """Enforces timing-safe worker authentication when OUTBOUND_WORKER_SECRET or CRON_SECRET is set."""
+    import hmac
+    expected = (os.getenv("OUTBOUND_WORKER_SECRET") or os.getenv("CRON_SECRET") or "").strip()
+    if not expected:
+        return
+    provided = (
+        request.headers.get("x-worker-secret")
+        or request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    )
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized worker secret")
+
+
+class SocialAccountCreateRequest(BaseModel):
+    platform: str
+    handle: str
+    display_name: Optional[str] = ""
+    profile_url: Optional[str] = ""
+    execution_mode: Optional[str] = "assisted"
+    is_aged: Optional[bool] = False
+    is_backup: Optional[bool] = False
+    account_tag: Optional[str] = "general"
+    daily_dm_limit: Optional[int] = None
+    daily_engage_limit: Optional[int] = None
+    hourly_action_limit: Optional[int] = None
+
+
+class SocialModeRequest(BaseModel):
+    execution_mode: str
+
+
+class SocialHuntRequest(BaseModel):
+    keyword: str
+    location: Optional[str] = ""
+    platforms: Optional[list] = None
+    limit: Optional[int] = 25
+    campaign_id: Optional[int] = None
+    run_pre_audit: Optional[bool] = True
+
+
+class SocialSyncRequest(BaseModel):
+    limit: Optional[int] = 250
+
+
+class SocialWaveRequest(BaseModel):
+    platforms: Optional[list] = None
+    offer_mode: Optional[str] = "flowsentinel"
+    limit_per_wave: Optional[int] = 12
+    enforce_daytime: Optional[bool] = True
+
+
+class SocialMarkSentRequest(BaseModel):
+    account_id: Optional[int] = None
+
+
+class SocialPauseRequest(BaseModel):
+    paused: bool
+
+
+class SocialInboundRequest(BaseModel):
+    social_lead_id: int
+    reply_text: str
+    app_base_url: Optional[str] = "https://flowsentinel.io"
+    self_serve_only: Optional[bool] = True
+
+
+class WorkerRegisterRequest(BaseModel):
+    worker_id: str
+    hostname: Optional[str] = ""
+    platforms: Optional[list] = None
+    max_concurrency: Optional[int] = 2
+
+
+class WorkerLeaseRequest(BaseModel):
+    worker_id: str
+    platforms: Optional[list] = None
+    limit: Optional[int] = 10
+
+
+class WorkerReportRequest(BaseModel):
+    outreach_id: int
+    success: bool
+    error_message: Optional[str] = ""
+
+
+@app.get("/social", response_class=HTMLResponse)
+def social_cockpit_page():
+    html_path = TEMPLATES_DIR / "social.html"
+    if not html_path.exists():
+        raise HTTPException(status_code=404, detail="social.html not found")
+    return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/social/summary")
+def api_social_summary():
+    from database import get_social_pause_status
+    from core.social_pool import social_pool
+    conn = get_connection()
+    try:
+        leads_total = int(conn.execute("SELECT COUNT(*) FROM social_leads").fetchone()[0])
+        leads_replied = int(
+            conn.execute("SELECT COUNT(*) FROM social_leads WHERE status IN ('replied', 'hot_deal_in_progress', 'meeting_booked')").fetchone()[0]
+        )
+        queued_assisted = int(conn.execute("SELECT COUNT(*) FROM social_outreach WHERE status = 'queued_assisted'").fetchone()[0])
+    finally:
+        conn.close()
+    return {
+        "success": True,
+        "paused": get_social_pause_status(),
+        "pool": social_pool.get_pool_summary(),
+        "leads_total": leads_total,
+        "leads_replied": leads_replied,
+        "queued_assisted": queued_assisted,
+    }
+
+
+@app.get("/api/social/accounts")
+def api_get_social_accounts(platform: Optional[str] = None):
+    from core.social_pool import social_pool
+    summary = social_pool.get_pool_summary()
+    accs = summary["accounts"]
+    if platform:
+        from core.social_pool import normalize_platform
+        np = normalize_platform(platform)
+        accs = [a for a in accs if a["platform"] == np]
+    return {"success": True, "accounts": accs, "summary": summary}
+
+
+@app.post("/api/social/accounts")
+def api_add_social_account(req: SocialAccountCreateRequest):
+    from database import add_social_account
+    from core.social_pool import normalize_platform
+    plat = normalize_platform(req.platform)
+    if plat not in ("instagram", "linkedin", "twitter", "facebook_page", "reddit", "skool"):
+        raise HTTPException(status_code=400, detail="Unsupported social platform")
+    clean_handle = (req.handle or "").strip().lstrip("@")
+    if not clean_handle:
+        raise HTTPException(status_code=400, detail="Handle is required")
+    acc_id = add_social_account(
+        platform=plat,
+        handle=clean_handle,
+        display_name=req.display_name or clean_handle,
+        profile_url=req.profile_url or "",
+        execution_mode="browser_auto" if req.execution_mode == "browser_auto" else "assisted",
+        is_aged=bool(req.is_aged),
+        is_backup=bool(req.is_backup),
+        account_tag=req.account_tag or "general",
+        daily_dm_limit=req.daily_dm_limit,
+        daily_engage_limit=req.daily_engage_limit,
+        hourly_action_limit=req.hourly_action_limit,
+    )
+    return {"success": True, "id": acc_id, "platform": plat, "handle": clean_handle}
+
+
+@app.post("/api/social/accounts/{account_id}/login")
+async def api_login_social_account(account_id: int):
+    from core.human_browser import human_browser
+    from core.social_drivers import get_driver_for_platform
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM social_accounts WHERE id = ? LIMIT 1", (account_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Social account not found")
+        acc = dict(row)
+    finally:
+        conn.close()
+    session_dir = acc.get("session_dir") or str(BASE_DIR / "data" / "social_sessions" / f"{acc['platform']}_{acc['id']}")
+    start_url = get_driver_for_platform(acc["platform"]).get_login_url()
+    asyncio.create_task(human_browser.open_login_window(session_dir=session_dir, start_url=start_url))
+    return {"success": True, "account_id": account_id, "start_url": start_url, "message": "Chromium profile opened for manual login/2FA."}
+
+
+@app.post("/api/social/accounts/{account_id}/mode")
+def api_set_social_account_mode(account_id: int, req: SocialModeRequest):
+    mode = "browser_auto" if req.execution_mode == "browser_auto" else "assisted"
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE social_accounts SET execution_mode = ? WHERE id = ?", (mode, account_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"success": True, "account_id": account_id, "execution_mode": mode}
+
+
+@app.post("/api/social/accounts/{account_id}/resume")
+def api_resume_social_account(account_id: int):
+    conn = get_connection()
+    try:
+        conn.execute(
+            """
+            UPDATE social_accounts
+            SET status = 'active', cooldown_reason = NULL, cooldown_until = NULL,
+                break_until = NULL, last_error_message = NULL
+            WHERE id = ?
+            """,
+            (account_id,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"success": True, "account_id": account_id, "status": "active"}
+
+
+@app.get("/api/social/leads")
+def api_get_social_leads(platform: Optional[str] = None, status: Optional[str] = None, limit: int = 50):
+    from core.social_pool import normalize_platform
+    clauses = []
+    params: list = []
+    if platform:
+        clauses.append("platform = ?")
+        params.append(normalize_platform(platform))
+    if status:
+        clauses.append("status = ?")
+        params.append(status.strip())
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(min(200, max(1, int(limit))))
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM social_leads {where_sql} ORDER BY lead_score DESC, id DESC LIMIT ?",
+            tuple(params),
+        ).fetchall()
+        return {"success": True, "leads": [dict(r) for r in rows]}
+    finally:
+        conn.close()
+
+
+@app.post("/api/social/hunt")
+async def api_hunt_social_leads(req: SocialHuntRequest):
+    from scrapers.social_mass_hunter import hunt_social_mass_leads
+    res = await hunt_social_mass_leads(
+        keyword=req.keyword,
+        location=req.location or "",
+        platforms=req.platforms,
+        limit=max(1, min(100, int(req.limit or 25))),
+        campaign_id=req.campaign_id,
+        run_pre_audit=bool(req.run_pre_audit),
+    )
+    return {"success": True, **res}
+
+
+@app.post("/api/social/sync-from-email")
+def api_sync_social_from_email(req: SocialSyncRequest):
+    from scrapers.social_mass_hunter import sync_verified_social_from_email_leads
+    res = sync_verified_social_from_email_leads(limit=max(1, min(1000, int(req.limit or 250))))
+    return {"success": True, **res}
+
+
+@app.get("/api/social/queue")
+def api_get_social_queue(platform: Optional[str] = None, limit: int = 30):
+    from core.social_sequence_manager import social_sequence_manager
+    items = social_sequence_manager.get_assisted_queue(platform=platform or None, limit=min(100, max(1, int(limit))))
+    return {"success": True, "items": items}
+
+
+@app.post("/api/social/queue/{outreach_id}/mark-sent")
+def api_mark_social_sent(outreach_id: int, req: SocialMarkSentRequest):
+    from core.social_sequence_manager import social_sequence_manager
+    res = social_sequence_manager.mark_assisted_sent(outreach_id, account_id=req.account_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error") or "Outreach row not found")
+    return {"success": True, **res}
+
+
+@app.post("/api/social/wave")
+async def api_run_social_wave(req: SocialWaveRequest):
+    from core.social_sequence_manager import social_sequence_manager
+    res = await social_sequence_manager.run_social_wave(
+        platforms=req.platforms,
+        offer_mode=req.offer_mode or "flowsentinel",
+        limit_per_wave=max(1, min(50, int(req.limit_per_wave or 12))),
+        enforce_daytime=bool(req.enforce_daytime),
+    )
+    return {"success": True, **res}
+
+
+@app.post("/api/social/inbound")
+async def api_social_inbound(req: SocialInboundRequest):
+    from core.social_reply_poller import social_reply_poller
+    res = await social_reply_poller.handle_inbound_social_reply(
+        social_lead_id=req.social_lead_id,
+        reply_text=req.reply_text,
+        app_base_url=req.app_base_url or "https://flowsentinel.io",
+        self_serve_only=bool(req.self_serve_only),
+    )
+    return {"success": bool(res.get("ok")), **res}
+
+
+@app.post("/api/social/poll-replies")
+async def api_social_poll_replies():
+    from core.social_reply_poller import social_reply_poller
+    res = await social_reply_poller.poll_all_automated_inboxes()
+    return {"success": True, **res}
+
+
+@app.post("/api/social/pause")
+def api_social_pause(req: SocialPauseRequest):
+    from database import set_social_pause_status
+    set_social_pause_status(bool(req.paused))
+    return {"success": True, "paused": bool(req.paused)}
+
+
+@app.get("/api/workers/status")
+def api_workers_status():
+    from core.worker_cluster import worker_cluster
+    return {"success": True, **worker_cluster.get_cluster_status()}
+
+
+@app.post("/api/workers/register")
+def api_workers_register(request: Request, req: WorkerRegisterRequest):
+    _verify_worker_secret(request)
+    from core.worker_cluster import worker_cluster
+    try:
+        res = worker_cluster.register_or_heartbeat(
+            worker_id=req.worker_id,
+            hostname=req.hostname or "",
+            platforms=req.platforms,
+            max_concurrency=int(req.max_concurrency or 2),
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/workers/lease-jobs")
+def api_workers_lease_jobs(request: Request, req: WorkerLeaseRequest):
+    _verify_worker_secret(request)
+    from core.worker_cluster import worker_cluster
+    try:
+        jobs = worker_cluster.lease_social_jobs(
+            worker_id=req.worker_id,
+            platforms=req.platforms,
+            limit=max(1, min(50, int(req.limit or 10))),
+        )
+        return {"success": True, "jobs": jobs, "count": len(jobs)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/workers/report-result")
+def api_workers_report_result(request: Request, req: WorkerReportRequest):
+    _verify_worker_secret(request)
+    from core.worker_cluster import worker_cluster
+    return {"success": True, **worker_cluster.report_job_result(req.outreach_id, req.success, req.error_message or "")}
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app:app", host=settings.HOST, port=settings.PORT, reload=settings.DEBUG)

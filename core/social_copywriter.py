@@ -1,0 +1,123 @@
+import re
+from typing import Any, Dict, Tuple
+
+
+BANNED_SOCIAL_SLOP = (
+    "i hope this finds you well",
+    "just circling back",
+    "quick synergy",
+    "game-changer",
+    "revolutionize",
+    "best regards",
+    "sincerely,",
+)
+URL_IN_TEXT_RE = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
+
+
+def _clean_first_name(lead: Dict[str, Any]) -> str:
+    dm = (lead.get("display_name") or lead.get("decision_maker") or "").strip()
+    if dm and dm.lower() not in ("owner", "team", "unknown", "founder", "dispatch"):
+        part = re.split(r"[\s,|]+", dm)[0].strip(",.")
+        if 2 <= len(part) <= 18 and part.isalpha():
+            return part
+    return ""
+
+
+def _build_grounded_hook(lead: Dict[str, Any]) -> str:
+    pre_audit = (lead.get("pre_audit_summary") or "").strip()
+    post_snip = (lead.get("recent_post_snippet") or "").strip()
+    intent = (lead.get("intent_signal") or "").strip()
+    if pre_audit and not pre_audit.lower().startswith("site returned http 403"):
+        return f"checked your site and noticed {pre_audit.lower()}"
+    if post_snip:
+        clean_snip = re.sub(r"\s+", " ", post_snip)[:85].rstrip("., ")
+        return f'saw your post about "{clean_snip}"'
+    if intent and "verified site social" not in intent.lower():
+        clean_int = re.sub(r"\s+", " ", intent)[:85].rstrip("., ")
+        return f"noticed {clean_int[0].lower() + clean_int[1:]}"
+    co = (lead.get("company_name") or lead.get("handle") or "your page").strip()
+    return f"checked out {co}'s page"
+
+
+def build_social_touch_copy(
+    lead: Dict[str, Any],
+    step: int = 1,
+    offer_mode: str = "flowsentinel",
+    app_base_url: str = "https://flowsentinel.io",
+) -> Dict[str, str]:
+    """
+    Generates platform-native conversational outreach copy:
+    - Step 0: short genuine post comment (no pitch, zero links)
+    - Step 1: 2-3 line casual human DM / <=275 char LinkedIn note (ZERO links, 1 easy question)
+    - Step 2-4: concise follow-ups with low-pressure proof offer (only sent when allowed by platform)
+    """
+    platform = (lead.get("platform") or "twitter").strip().lower()
+    first = _clean_first_name(lead)
+    greet = f"hey {first.lower()}" if first else "hey"
+    hook = _build_grounded_hook(lead)
+    co = (lead.get("company_name") or lead.get("handle") or "your team").strip()
+    web = (lead.get("website") or "").strip()
+
+    if step == 0:
+        # Warm public comment on a post (no pitch, no link)
+        snip = (lead.get("recent_post_snippet") or "").strip()
+        if snip:
+            msg = "Great breakdown — keeping client lead capture working after every site edit is huge."
+        else:
+            msg = f"Clean work over at {co} — appreciate you sharing updates here."
+        return {"action_type": "post_reply", "message_body": msg[:140], "angle_tag": "social_warm_engage"}
+
+    if step == 1:
+        if offer_mode == "flowsentinel":
+            core = (
+                f"{greet} — {hook}. "
+                f"quick question: do you already get alerted if your contact form, booking embed, or email DMARC quietly drops a lead after a deploy? "
+                f"nothing changes on your site, zero scripts to install."
+            )
+            angle = "flowsentinel_hook_q"
+        else:
+            core = (
+                f"{greet} — {hook}. "
+                f"quick question: how are you catching after-hours missed calls or form inquiries when your crew is busy?"
+            )
+            angle = "general_hook_q"
+
+        # Strip any accidental links from Touch 1
+        core = URL_IN_TEXT_RE.sub("", core).strip()
+        if platform == "linkedin":
+            if len(core) > 270:
+                core = core[:267].rsplit(" ", 1)[0].strip() + "?"
+            return {"action_type": "connect_note", "message_body": core, "angle_tag": angle}
+        return {"action_type": "dm", "message_body": core[:450], "angle_tag": angle}
+
+    proof_link = f"{app_base_url.rstrip('/')}/?url={web}" if web else f"{app_base_url.rstrip('/')}/#proof"
+    if step == 2:
+        body = (
+            f"{greet} quick follow up — most ping tools still say 200 OK green even when a form or DMARC record breaks. "
+            f"want me to drop the free 20-sec check snapshot for {co}?"
+        )
+        return {"action_type": "dm", "message_body": body[:420], "angle_tag": "social_fu_2"}
+
+    if step == 3:
+        body = f"here's the direct 20s self-check if helpful anytime (no signup needed): {proof_link}"
+        return {"action_type": "dm", "message_body": body[:420], "angle_tag": "social_fu_3"}
+
+    body = f"last ping from me — keeping that check open if you ever want automatic form & checkout alerts for {co}. wishing you a strong week!"
+    return {"action_type": "dm", "message_body": body[:420], "angle_tag": "social_fu_4_close"}
+
+
+def validate_social_copy(message_body: str, step: int, platform: str) -> Tuple[bool, str]:
+    txt = (message_body or "").strip()
+    if not txt or len(txt) < 12:
+        return False, "empty_or_too_short"
+    low = txt.lower()
+    for slop in BANNED_SOCIAL_SLOP:
+        if slop in low:
+            return False, f"slop_phrase:{slop}"
+    if step in (0, 1) and URL_IN_TEXT_RE.search(txt):
+        return False, "no_links_in_touch0_or_touch1"
+    if platform == "linkedin" and step == 1 and len(txt) > 275:
+        return False, "linkedin_connect_note_over_275"
+    if len(txt) > 650:
+        return False, "too_long_for_social_dm"
+    return True, "ok"

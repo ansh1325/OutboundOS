@@ -1,0 +1,18 @@
+name: "FlowSentinel Post-Deploy Smoke Check"
+description: "Verify live conversion forms, SSL, booking embeds, and DNS mail auth after every deployment."
+inputs:
+  target_url:
+    description: "Public conversion URL to check"
+    required: true
+  sentinel_endpoint:
+    description: "Deployed FlowSentinel /api/scan URL"
+    required: true
+runs:
+  using: "composite"
+  steps:
+    - name: Verify live conversion flow
+      shell: bash
+      run: |
+        curl -fsS -X POST "${{ inputs.sentinel_endpoint }}" \
+          -H "Content-Type: application/json" \
+          -d "{\"url\":\"${{ inputs.target_url }}\"}"

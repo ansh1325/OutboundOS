@@ -1259,6 +1259,24 @@ class TelegramDotAgent:
                 self._track_task(self._run_poll_inbox_task(chat_id))
         elif low in ("/goals", "/memory"):
             await self.send_message(chat_id, self.build_goals_and_memory_text())
+        elif low == "/social":
+            await self.send_message(chat_id, self.build_social_status_text())
+        elif low in ("/socialwave", "/social_wave"):
+            from core.social_sequence_manager import social_sequence_manager
+            res = await social_sequence_manager.run_social_wave(limit_per_wave=10, enforce_daytime=False)
+            await self.send_message(chat_id, f"📱 Social Wave Complete:\n{json.dumps(res, indent=2)}")
+        elif low.startswith("/socialhunt"):
+            spec = text[len("/socialhunt"):].strip()
+            parts = [p.strip() for p in spec.split("|", 1)]
+            kw = parts[0] if parts and parts[0] else "SaaS founder checkout"
+            loc = parts[1] if len(parts) > 1 else "United States"
+            from scrapers.social_mass_hunter import hunt_social_mass_leads
+            res = await hunt_social_mass_leads(keyword=kw, location=loc, limit=20)
+            await self.send_message(chat_id, f"🎯 Social Mass Hunt ('{kw}'):\n{json.dumps(res, indent=2)}")
+        elif low == "/workers":
+            from core.worker_cluster import worker_cluster
+            st = worker_cluster.get_cluster_status()
+            await self.send_message(chat_id, f"🧩 Worker Cluster:\n• Online Nodes: {st.get('online_workers', 0)}\n• Leased Pending: {st.get('leased_pending', 0)}")
         elif low == "/apollo":
             await self.send_message(chat_id, self.build_apollo_status_text())
         elif low.startswith("/setapollo "):
@@ -1506,6 +1524,29 @@ class TelegramDotAgent:
             return sink
         finally:
             _LOCAL_CAPTURE_SINK.reset(tok)
+
+    def build_social_status_text(self) -> str:
+        from database import get_social_pause_status, get_connection
+        from core.social_pool import social_pool
+        summary = social_pool.get_pool_summary()
+        paused = get_social_pause_status()
+        conn = get_connection()
+        try:
+            q_cnt = int(conn.execute("SELECT COUNT(*) FROM social_outreach WHERE status = 'queued_assisted'").fetchone()[0])
+            l_cnt = int(conn.execute("SELECT COUNT(*) FROM social_leads").fetchone()[0])
+        finally:
+            conn.close()
+        plat_lines = []
+        for plat, st in sorted((summary.get("by_platform") or {}).items()):
+            plat_lines.append(f"  • {plat}: {st.get('dm_sent', 0)}/{st.get('dm_cap', 0)} DMs ({st.get('accounts', 0)} acc)")
+        plats_block = "\n".join(plat_lines) if plat_lines else "  • No social accounts configured yet (/social web cockpit)"
+        return (
+            f"📱 Social Reachout Status — {'⏸ PAUSED' if paused else '🟢 ACTIVE'}\n"
+            f"• Total DM Capacity Today: {summary.get('total_dm_sent_today', 0)}/{summary.get('total_dm_capacity_today', 0)} (decoupled from Gmail 30/d)\n"
+            f"• Social Leads: {l_cnt} | Assisted Queue Ready: {q_cnt}\n"
+            f"• Platforms:\n{plats_block}\n"
+            f"Commands: /social · /socialwave · /socialhunt <keyword> | <city> · /workers"
+        )
 
     def stop(self) -> None:
         """Signals polling loop and supervised goal tasks to stop cleanly."""

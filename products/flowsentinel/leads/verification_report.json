@@ -1,0 +1,13 @@
+{
+  "targetCount": 1000,
+  "verifiedCount": 1000,
+  "scannedCount": 1287,
+  "rejectedCount": 287,
+  "verificationTierBreakdown": {
+    "mx_plus_http": 1000,
+    "smtp_verified": 0
+  },
+  "missingDmarcCount": 419,
+  "missingSpfCount": 64,
+  "completedAt": "2026-12-27T23:51:27.016Z"
+}

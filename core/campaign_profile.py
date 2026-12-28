@@ -96,8 +96,12 @@ def resolve_campaign_profile(
         mode = "job_search"
     elif explicit_mode in ("missed_call_restoration", "water_damage", "restoration"):
         mode = "missed_call_restoration"
+    elif explicit_mode in ("self_serve_saas", "flowsentinel"):
+        mode = "self_serve_saas"
     elif explicit_mode in ("general_b2b", "agency", "saas", "custom"):
         mode = "general_b2b"
+    elif any(k in combined for k in ("flowsentinel", "silent checkout", "broken form", "conversion-flow sentinel")):
+        mode = "self_serve_saas"
     elif any(k in combined for k in _JOB_KEYWORDS):
         mode = "job_search"
     elif (not eff_icp and not eff_offer) or any(k in combined for k in _RESTORATION_KEYWORDS):
@@ -301,3 +305,44 @@ def resolve_profile_for_lead(
         location=loc,
         strategy_json=strat,
     )
+
+
+def create_flowsentinel_preset_campaign(app_base_url: str = "https://flowsentinel.io") -> int:
+    """
+    Idempotently provisions an OutboundOS self-serve FlowSentinel campaign
+    so email + social waves can pitch the live <25s checker with zero human calls.
+    """
+    clean_url = (app_base_url or "https://flowsentinel.io").strip().rstrip("/")
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT id FROM campaigns WHERE name LIKE 'FlowSentinel%' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row:
+            return int(row[0])
+        strategy = {
+            "campaign_mode": "self_serve_saas",
+            "conversion_goal": "free_trial",
+            "handoff_policy": "self_serve_checkout",
+            "proof_url": f"{clean_url}/?url=",
+            "trial_url": f"{clean_url}/#proof",
+            "decision_maker": "Founder / Head of Growth / Ecommerce Ops",
+            "one_company_per_area": False,
+        }
+        cur = conn.execute(
+            """
+            INSERT INTO campaigns (name, offer_description, icp_description, target_location, status, strategy_json)
+            VALUES (?, ?, ?, ?, 'active', ?)
+            """,
+            (
+                "FlowSentinel Self-Serve Growth",
+                "Silent Checkout, Lead-Form & Conversion-Flow Sentinel — flat $39/mo continuous verification with live 20s URL check and self-serve alerts",
+                "SaaS founders, Shopify Plus/WooCommerce stores, B2B lead-gen clinics and digital agencies",
+                "United States",
+                json.dumps(strategy),
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+    finally:
+        conn.close()

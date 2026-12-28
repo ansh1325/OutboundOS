@@ -1,0 +1,10 @@
+node_modules
+.next
+.pglite
+.env
+.env.*
+leads/verified_leads_*
+marketing/creatives
+trojan-horse
+coverage
+*.log

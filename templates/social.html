@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Social Reachout & Worker Cluster | OutboundOS</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Plus Jakarta Sans', sans-serif; }
+        .mono { font-family: 'JetBrains Mono', monospace; }
+        .glass { background: rgba(15, 23, 42, 0.8); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.08); }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased flex flex-col">
+    <header class="border-b border-slate-800 bg-slate-900/60 sticky top-0 z-50 backdrop-blur-md">
+        <div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
+            <div class="flex items-center space-x-3">
+                <a href="/" class="h-9 w-9 rounded-xl bg-gradient-to-tr from-fuchsia-600 to-indigo-500 flex items-center justify-center font-black text-lg text-white shadow-lg shadow-fuchsia-500/20">
+                    📱
+                </a>
+                <div>
+                    <span class="font-extrabold text-base tracking-tight text-white flex items-center gap-2">
+                        Social Reachout Engine
+                        <span id="socialStatusBadge" class="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Active</span>
+                    </span>
+                    <span class="text-xs text-slate-400 block -mt-0.5">Independent Multi-Platform Social Pool • Decoupled from 30/d Gmail Limit</span>
+                </div>
+            </div>
+
+            <div class="flex items-center flex-wrap gap-2 text-xs">
+                <button onclick="runSocialWave()" id="waveBtn" class="px-3 py-1.5 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-bold shadow-md shadow-fuchsia-600/25 transition">▶ Run Social Wave</button>
+                <button onclick="pollSocialReplies()" class="px-3 py-1.5 rounded-xl bg-indigo-600/30 hover:bg-indigo-600/45 text-indigo-200 border border-indigo-500/40 font-semibold transition">🔄 Poll Replies</button>
+                <button onclick="toggleSocialPause()" id="pauseBtn" class="px-3 py-1.5 rounded-xl bg-amber-600/25 hover:bg-amber-600/40 text-amber-200 border border-amber-500/40 font-semibold transition">⏸ Pause Social</button>
+                <a href="/dot" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 font-semibold">🤖 Dot</a>
+                <a href="/followups" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold">Follow-ups</a>
+                <a href="/" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold">Dashboard</a>
+            </div>
+        </div>
+    </header>
+
+    <main class="flex-1 max-w-7xl w-full mx-auto px-6 py-6 space-y-6">
+        <!-- Platform Compliance Banner -->
+        <section class="rounded-2xl border border-indigo-500/30 bg-indigo-950/30 px-5 py-3.5 text-xs text-slate-300 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <div>
+                <span class="font-bold text-indigo-300">Platform Safety Ceilings Active:</span>
+                X <code class="text-slate-100">≤18 DM/d</code> + replies · Instagram <code class="text-slate-100">≤18 DM/d</code> (1 msg until accept) · LinkedIn <code class="text-slate-100">≤20/d</code> · Facebook Page <code class="text-emerald-300">0 cold DM</code> (inbound/comments only) · Reddit <code class="text-slate-100">≤15/d</code> · Zero CAPTCHA/2FA bypasses.
+            </div>
+            <div class="text-slate-400">
+                <span id="toastStatus" class="text-emerald-300 font-semibold"></span>
+            </div>
+        </section>
+
+        <!-- Metrics Row -->
+        <section class="grid grid-cols-2 lg:grid-cols-5 gap-4">
+            <div class="glass p-4 rounded-2xl">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Social Accounts</div>
+                <div id="metricAccounts" class="text-2xl font-extrabold text-white mt-1">0</div>
+                <div id="metricBackups" class="text-[11px] text-slate-400 mt-0.5">0 backup ready</div>
+            </div>
+            <div class="glass p-4 rounded-2xl">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Daily DM Capacity</div>
+                <div id="metricCapacity" class="text-2xl font-extrabold text-fuchsia-400 mt-1">0</div>
+                <div id="metricSentToday" class="text-[11px] text-slate-400 mt-0.5">0 sent today</div>
+            </div>
+            <div class="glass p-4 rounded-2xl">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Social Leads</div>
+                <div id="metricLeads" class="text-2xl font-extrabold text-blue-400 mt-1">0</div>
+                <div id="metricReplied" class="text-[11px] text-slate-400 mt-0.5">0 replied / warm</div>
+            </div>
+            <div class="glass p-4 rounded-2xl">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Assisted Queue</div>
+                <div id="metricAssisted" class="text-2xl font-extrabold text-amber-400 mt-1">0</div>
+                <div class="text-[11px] text-slate-400 mt-0.5">1-click DM cockpit</div>
+            </div>
+            <div class="glass p-4 rounded-2xl col-span-2 lg:col-span-1">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Worker Nodes</div>
+                <div id="metricWorkers" class="text-2xl font-extrabold text-emerald-400 mt-1">0</div>
+                <div id="metricWorkersLeased" class="text-[11px] text-slate-400 mt-0.5">0 leased jobs</div>
+            </div>
+        </section>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <!-- Left Column: Account Pool + Mass Hunter -->
+            <div class="lg:col-span-7 space-y-6">
+                <!-- Social Account Pool Manager -->
+                <section class="glass rounded-2xl p-5 space-y-4">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-200">Social Account Pool</h2>
+                            <p class="text-xs text-slate-400">Open persistent Chrome profiles for manual 2FA login, toggle Assisted vs Playwright, or set aged/backup accounts.</p>
+                        </div>
+                        <button onclick="loadAll()" class="text-xs text-blue-400 hover:text-blue-300 font-semibold">Refresh</button>
+                    </div>
+
+                    <form onsubmit="addSocialAccount(event)" class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 bg-slate-900/60 p-3.5 rounded-xl border border-slate-800 text-xs">
+                        <select id="accPlatform" class="sm:col-span-3 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100">
+                            <option value="twitter">X (Twitter)</option>
+                            <option value="instagram">Instagram</option>
+                            <option value="linkedin">LinkedIn</option>
+                            <option value="reddit">Reddit</option>
+                            <option value="facebook_page">FB Page (Inbound Only)</option>
+                            <option value="skool">Skool</option>
+                        </select>
+                        <input id="accHandle" required placeholder="@handle (e.g. ansh_founder)" class="sm:col-span-4 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100" />
+                        <select id="accMode" class="sm:col-span-3 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100">
+                            <option value="assisted">Assisted (1-Click)</option>
+                            <option value="browser_auto">Playwright Auto</option>
+                        </select>
+                        <button type="submit" class="sm:col-span-2 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-bold px-3 py-2">Add</button>
+
+                        <div class="sm:col-span-12 flex flex-wrap items-center gap-4 pt-1 text-slate-300">
+                            <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="accAged" class="accent-fuchsia-500" /> Aged (3+ mo)</label>
+                            <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="accBackup" class="accent-fuchsia-500" /> Standby Backup</label>
+                            <input id="accDailyLimit" type="number" min="0" max="50" placeholder="Custom DM/d cap" class="w-36 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-100" />
+                        </div>
+                    </form>
+
+                    <div id="accountsList" class="space-y-2.5 text-xs">Loading social accounts...</div>
+                </section>
+
+                <!-- Social-First Mass Lead Hunter -->
+                <section class="glass rounded-2xl p-5 space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-200">Social-First Mass Lead Hunter</h2>
+                            <p class="text-xs text-slate-400">Find decision-makers directly by profile/intent (no email required) + site pre-audit hooks, or sync verified email leads.</p>
+                        </div>
+                        <button onclick="syncFromEmailLeads()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold">Sync From Email DB</button>
+                    </div>
+
+                    <form onsubmit="huntSocialLeads(event)" class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 text-xs">
+                        <input id="huntKeyword" required placeholder="ICP / Keyword (e.g. Shopify DTC, SaaS founder, Shopify checkout)" class="sm:col-span-5 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+                        <input id="huntLocation" placeholder="Region (e.g. United States)" class="sm:col-span-3 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+                        <input id="huntLimit" type="number" value="25" min="5" max="100" class="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+                        <button type="submit" id="huntBtn" class="sm:col-span-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold px-3 py-2">Hunt</button>
+                    </form>
+
+                    <div id="leadsList" class="space-y-2 max-h-96 overflow-y-auto pr-1 text-xs">Loading social leads...</div>
+                </section>
+            </div>
+
+            <!-- Right Column: Assisted Cockpit + Reply Closer + Worker Cluster -->
+            <div class="lg:col-span-5 space-y-6">
+                <!-- 1-Click Assisted Queue Cockpit -->
+                <section class="glass rounded-2xl p-5 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <h2 class="text-sm font-bold uppercase tracking-wider text-amber-300">1-Click Assisted DM Cockpit</h2>
+                            <p class="text-xs text-slate-400">Zero risk when CAPTCHA/2FA pauses auto-send: copy personalized DM, open profile, click Mark Sent.</p>
+                        </div>
+                        <select id="queuePlatformFilter" onchange="loadAssistedQueue()" class="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-200">
+                            <option value="">All Platforms</option>
+                            <option value="twitter">X</option>
+                            <option value="instagram">Instagram</option>
+                            <option value="linkedin">LinkedIn</option>
+                            <option value="reddit">Reddit</option>
+                            <option value="skool">Skool</option>
+                        </select>
+                    </div>
+                    <div id="assistedQueue" class="space-y-3 max-h-[420px] overflow-y-auto pr-1 text-xs">Loading queue...</div>
+                </section>
+
+                <!-- Self-Serve Closer Tester -->
+                <section class="glass rounded-2xl p-5 space-y-3">
+                    <h2 class="text-sm font-bold uppercase tracking-wider text-slate-200">Self-Serve Reply Closer Simulator</h2>
+                    <p class="text-xs text-slate-400">Logs an inbound DM reply, stops follow-ups immediately, and generates a zero-call self-serve FlowSentinel proof reply.</p>
+                    <form onsubmit="submitInboundReply(event)" class="space-y-2 text-xs">
+                        <div class="grid grid-cols-3 gap-2">
+                            <input id="inboundLeadId" type="number" required placeholder="Social Lead ID" class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100" />
+                            <input id="inboundBaseUrl" value="https://flowsentinel.io" placeholder="FlowSentinel URL" class="col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100" />
+                        </div>
+                        <textarea id="inboundText" rows="2" required placeholder="Prospect DM reply (e.g. looks interesting, how do I test our checkout flow?)" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100"></textarea>
+                        <button type="submit" class="w-full rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2">Generate Self-Serve Close &amp; Stop Sequence</button>
+                    </form>
+                    <div id="inboundResult" class="hidden rounded-xl bg-slate-900 border border-emerald-500/30 p-3 text-xs text-emerald-200"></div>
+                </section>
+
+                <!-- Distributed Worker Cluster Telemetry -->
+                <section class="glass rounded-2xl p-5 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <h2 class="text-sm font-bold uppercase tracking-wider text-slate-200">Worker Cluster Telemetry</h2>
+                            <p class="text-xs text-slate-400">Horizontal worker nodes leasing batches via <code class="text-slate-300">/api/workers/lease-jobs</code>.</p>
+                        </div>
+                        <button onclick="loadWorkers()" class="text-xs text-blue-400 hover:text-blue-300">Refresh</button>
+                    </div>
+                    <div id="workersList" class="space-y-2 text-xs text-slate-300">No remote workers registered yet (local daemon active).</div>
+                </section>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        function esc(s) {
+            return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+
+        function showToast(msg, isErr = false) {
+            const el = document.getElementById('toastStatus');
+            el.textContent = msg;
+            el.className = isErr ? 'text-rose-400 font-semibold' : 'text-emerald-300 font-semibold';
+        }
+
+        async function loadSummary() {
+            const res = await fetch('/api/social/summary');
+            const data = await res.json();
+            const pool = data.pool || {};
+            const paused = Boolean(data.paused);
+            const badge = document.getElementById('socialStatusBadge');
+            const pbtn = document.getElementById('pauseBtn');
+            badge.textContent = paused ? 'Paused' : 'Active';
+            badge.className = paused
+                ? 'text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                : 'text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+            pbtn.textContent = paused ? '▶ Resume Social' : '⏸ Pause Social';
+
+            document.getElementById('metricAccounts').textContent = pool.total_accounts ?? 0;
+            document.getElementById('metricBackups').textContent = `${pool.backup_accounts ?? 0} backup · ${pool.attention_accounts ?? 0} attention`;
+            document.getElementById('metricCapacity').textContent = pool.total_dm_capacity_today ?? 0;
+            document.getElementById('metricSentToday').textContent = `${pool.total_dm_sent_today ?? 0} sent today`;
+            document.getElementById('metricLeads').textContent = data.leads_total ?? 0;
+            document.getElementById('metricReplied').textContent = `${data.leads_replied ?? 0} replied`;
+            document.getElementById('metricAssisted').textContent = data.queued_assisted ?? 0;
+
+            const accList = document.getElementById('accountsList');
+            const accounts = pool.accounts || [];
+            if (!accounts.length) {
+                accList.innerHTML = '<div class="text-slate-400 py-3 text-center">No social accounts added yet. Add X, Instagram, LinkedIn, or Reddit above.</div>';
+                return;
+            }
+            accList.innerHTML = accounts.map(a => {
+                const stColor = a.status === 'needs_attention'
+                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                    : (a.status === 'backup' ? 'bg-slate-700 text-slate-300 border-slate-600' : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30');
+                const modeLabel = a.execution_mode === 'browser_auto' ? 'Playwright Auto' : 'Assisted';
+                const nextMode = a.execution_mode === 'browser_auto' ? 'assisted' : 'browser_auto';
+                const waitStr = a.wait_seconds > 0 ? `Wait ${Math.ceil(a.wait_seconds / 60)}m (${esc(a.ready_state)})` : esc(a.ready_state);
+                return `
+                <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-2">
+                            <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-200 font-bold uppercase">${esc(a.platform)}</span>
+                            <span class="font-bold text-white">@${esc(a.handle)}</span>
+                            <span class="px-2 py-0.5 rounded-full border ${stColor} text-[10px] font-bold uppercase">${esc(a.status)}</span>
+                            ${a.is_aged ? '<span class="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px]">Aged</span>' : ''}
+                            ${a.is_backup ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">Backup</span>' : ''}
+                        </div>
+                        <div class="text-slate-300 mono">${a.dm_sent_today}/${a.effective_dm_limit} DMs · ${a.engage_sent_today}/${a.effective_engage_limit} Eng · ${waitStr}</div>
+                    </div>
+                    ${a.cooldown_reason ? `<div class="text-rose-300 text-[11px]">Notice: ${esc(a.cooldown_reason)}</div>` : ''}
+                    <div class="flex flex-wrap gap-2 pt-1">
+                        <button onclick="openLogin(${a.id})" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">🔑 Open Login Browser</button>
+                        <button onclick="toggleMode(${a.id}, '${nextMode}')" class="px-2.5 py-1 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/40">Mode: ${modeLabel} ⇄</button>
+                        ${a.status !== 'active' ? `<button onclick="resumeAccount(${a.id})" class="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/40">✅ Resume Cleanly</button>` : ''}
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
+        async function loadLeads() {
+            const res = await fetch('/api/social/leads?limit=40');
+            const data = await res.json();
+            const list = document.getElementById('leadsList');
+            const rows = data.leads || [];
+            if (!rows.length) {
+                list.innerHTML = '<div class="text-slate-400 py-3 text-center">No social leads yet. Run Mass Hunt or Sync From Email DB.</div>';
+                return;
+            }
+            list.innerHTML = rows.map(l => `
+                <div class="p-2.5 rounded-xl bg-slate-900/65 border border-slate-800 flex items-start justify-between gap-3">
+                    <div class="space-y-0.5 min-w-0">
+                        <div class="flex items-center gap-2">
+                            <span class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">#${l.id} ${esc(l.platform)}</span>
+                            <a href="${esc(l.profile_url)}" target="_blank" rel="noopener" class="font-bold text-blue-400 hover:underline truncate">@${esc(l.handle)}</a>
+                            <span class="text-slate-400 truncate">${esc(l.company_name || l.display_name || '')}</span>
+                        </div>
+                        ${l.pre_audit_summary ? `<div class="text-[11px] text-amber-300 truncate">Pre-audit: ${esc(l.pre_audit_summary)}</div>` : ''}
+                        ${l.intent_signal ? `<div class="text-[11px] text-slate-400 truncate">${esc(l.intent_signal)}</div>` : ''}
+                    </div>
+                    <span class="shrink-0 px-2 py-0.5 rounded-full bg-slate-800 text-slate-200 text-[10px] font-semibold">${esc(l.status)}</span>
+                </div>`).join('');
+        }
+
+        async function loadAssistedQueue() {
+            const p = document.getElementById('queuePlatformFilter').value;
+            const res = await fetch(`/api/social/queue?limit=30${p ? '&platform=' + encodeURIComponent(p) : ''}`);
+            const data = await res.json();
+            const box = document.getElementById('assistedQueue');
+            const items = data.items || [];
+            if (!items.length) {
+                box.innerHTML = '<div class="text-slate-400 py-4 text-center">No pending Assisted DMs right now. Run a Social Wave or Hunt Leads!</div>';
+                return;
+            }
+            box.innerHTML = items.map(it => {
+                const bodyAttr = esc(it.message_body);
+                return `
+                <div class="p-3 rounded-xl bg-slate-900/80 border border-amber-500/25 space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <div class="font-bold text-white">#${it.social_lead_id} @${esc(it.handle)} <span class="text-amber-300 uppercase text-[10px] ml-1">${esc(it.platform)} · Step ${it.sequence_step}</span></div>
+                        <a href="${esc(it.target_url || it.profile_url)}" target="_blank" rel="noopener" class="px-2 py-0.5 rounded bg-blue-600/25 text-blue-300 hover:bg-blue-600/40 font-semibold">Open Profile ↗</a>
+                    </div>
+                    <pre class="whitespace-pre-wrap font-sans text-xs text-slate-200 bg-slate-950/90 p-2.5 rounded-lg border border-slate-800">${bodyAttr}</pre>
+                    <div class="flex items-center gap-2">
+                        <button data-copy="${bodyAttr}" onclick="copyText(this)" class="flex-1 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold">Copy DM</button>
+                        <button onclick="markSent(${it.id}, ${it.social_account_id || 'null'})" class="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">✓ Mark Sent</button>
+                    </div>
+                </div>`;
+            }).join('');
+        }
+
+        async function loadWorkers() {
+            const res = await fetch('/api/workers/status');
+            const data = await res.json();
+            const list = document.getElementById('workersList');
+            const workers = data.workers || [];
+            document.getElementById('metricWorkers').textContent = data.online_workers ?? workers.length;
+            document.getElementById('metricWorkersLeased').textContent = `${data.leased_pending ?? 0} leased pending`;
+            if (!workers.length) {
+                list.innerHTML = '<div class="text-slate-400">No remote workers registered yet (local scheduler handles execution cleanly).</div>';
+                return;
+            }
+            list.innerHTML = workers.map(w => `
+                <div class="p-2.5 rounded-xl bg-slate-900/70 border border-slate-800 flex items-center justify-between">
+                    <div>
+                        <span class="font-bold text-white">${esc(w.worker_id)}</span>
+                        <span class="text-slate-400 ml-1">(${esc(w.platforms_csv)})</span>
+                    </div>
+                    <span class="mono text-emerald-300">${esc(w.status)} · leased=${w.leased_count ?? 0}</span>
+                </div>`).join('');
+        }
+
+        function copyText(btn) {
+            navigator.clipboard.writeText(btn.getAttribute('data-copy') || '');
+            showToast('Copied DM to clipboard!');
+        }
+
+        async function addSocialAccount(e) {
+            e.preventDefault();
+            const limitRaw = document.getElementById('accDailyLimit').value.trim();
+            const res = await fetch('/api/social/accounts', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    platform: document.getElementById('accPlatform').value,
+                    handle: document.getElementById('accHandle').value,
+                    execution_mode: document.getElementById('accMode').value,
+                    is_aged: document.getElementById('accAged').checked,
+                    is_backup: document.getElementById('accBackup').checked,
+                    daily_dm_limit: limitRaw ? Number(limitRaw) : null,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) return showToast(data.detail || 'Failed to add account', true);
+            document.getElementById('accHandle').value = '';
+            showToast(`Added @${data.handle}`);
+            loadAll();
+        }
+
+        async function openLogin(id) {
+            showToast('Opening persistent Chrome profile window on host...');
+            const res = await fetch(`/api/social/accounts/${id}/login`, { method: 'POST' });
+            const data = await res.json();
+            showToast(data.message || 'Browser launched for manual login.');
+        }
+
+        async function toggleMode(id, mode) {
+            await fetch(`/api/social/accounts/${id}/mode`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ execution_mode: mode }),
+            });
+            showToast(`Updated account #${id} mode -> ${mode}`);
+            loadSummary();
+        }
+
+        async function resumeAccount(id) {
+            await fetch(`/api/social/accounts/${id}/resume`, { method: 'POST' });
+            showToast(`Resumed account #${id}`);
+            loadSummary();
+        }
+
+        async function huntSocialLeads(e) {
+            e.preventDefault();
+            const btn = document.getElementById('huntBtn');
+            btn.disabled = true;
+            btn.textContent = '...';
+            try {
+                const res = await fetch('/api/social/hunt', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        keyword: document.getElementById('huntKeyword').value,
+                        location: document.getElementById('huntLocation').value,
+                        limit: Number(document.getElementById('huntLimit').value || 25),
+                    }),
+                });
+                const data = await res.json();
+                showToast(`Hunted ${data.added ?? 0} social leads (${data.skipped ?? 0} skipped)`);
+                loadAll();
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Hunt';
+            }
+        }
+
+        async function syncFromEmailLeads() {
+            const res = await fetch('/api/social/sync-from-email', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ limit: 250 }),
+            });
+            const data = await res.json();
+            showToast(`Synced ${data.synced ?? 0} profiles (${data.skipped_suppressed ?? 0} suppressed)`);
+            loadAll();
+        }
+
+        async function markSent(outreachId, accountId) {
+            await fetch(`/api/social/queue/${outreachId}/mark-sent`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ account_id: accountId }),
+            });
+            showToast(`Marked DM #${outreachId} sent & started cooldown timer`);
+            loadAll();
+        }
+
+        async function runSocialWave() {
+            const btn = document.getElementById('waveBtn');
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/social/wave', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ offer_mode: 'flowsentinel', limit_per_wave: 12, enforce_daytime: false }),
+                });
+                const data = await res.json();
+                showToast(`Wave: ${data.sent ?? 0} auto sent · ${data.queued_assisted ?? 0} queued assisted`);
+                loadAll();
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function pollSocialReplies() {
+            const res = await fetch('/api/social/poll-replies', { method: 'POST' });
+            const data = await res.json();
+            showToast(`Polled ${data.accounts_polled ?? 0} accounts`);
+            loadAll();
+        }
+
+        async function toggleSocialPause() {
+            const badge = document.getElementById('socialStatusBadge').textContent.trim().toLowerCase();
+            const paused = badge !== 'paused';
+            await fetch('/api/social/pause', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ paused }),
+            });
+            showToast(paused ? 'Social outreach paused' : 'Social outreach resumed');
+            loadSummary();
+        }
+
+        async function submitInboundReply(e) {
+            e.preventDefault();
+            const res = await fetch('/api/social/inbound', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    social_lead_id: Number(document.getElementById('inboundLeadId').value),
+                    reply_text: document.getElementById('inboundText').value,
+                    app_base_url: document.getElementById('inboundBaseUrl').value,
+                    self_serve_only: true,
+                }),
+            });
+            const data = await res.json();
+            const box = document.getElementById('inboundResult');
+            box.classList.remove('hidden');
+            box.textContent = data.ok
+                ? `Intent=${data.intent} | Proof=${data.proof_url || ''} | Queued Reply: ${data.reply_draft || '(suppressed opt-out)'}`
+                : `Error: ${data.error || 'Failed'}`;
+            loadAll();
+        }
+
+        function loadAll() {
+            loadSummary();
+            loadLeads();
+            loadAssistedQueue();
+            loadWorkers();
+        }
+        loadAll();
+    </script>
+</body>
+</html>

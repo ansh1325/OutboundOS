@@ -881,6 +881,29 @@ class AutoScheduler:
                             self._run_autonomous_background_jobs(datetime.now().isoformat(), include_warmup_and_replenish=True)
                         )
 
+                # Non-blocking independent Social Reachout cadence (completely decoupled from 30/d Gmail rules)
+                try:
+                    import time as _time
+                    from database import get_social_pause_status
+                    now_mono = _time.monotonic()
+                    if not get_social_pause_status() and not get_kill_switch_status():
+                        last_soc = float(getattr(self, "_last_social_wave_at", 0.0) or 0.0)
+                        if (now_mono - last_soc) >= 720.0:
+                            if not getattr(self, "_social_cycle_task", None) or self._social_cycle_task.done():
+                                self._last_social_wave_at = now_mono
+                                from core.social_sequence_manager import social_sequence_manager
+                                self._social_cycle_task = loop.create_task(
+                                    social_sequence_manager.run_social_wave(limit_per_wave=10, enforce_daytime=True)
+                                )
+                        last_pol = float(getattr(self, "_last_social_poll_at", 0.0) or 0.0)
+                        if (now_mono - last_pol) >= 1500.0:
+                            if not getattr(self, "_social_poll_task", None) or self._social_poll_task.done():
+                                self._last_social_poll_at = now_mono
+                                from core.social_reply_poller import social_reply_poller
+                                self._social_poll_task = loop.create_task(social_reply_poller.poll_all_automated_inboxes())
+                except Exception as soc_exc:
+                    print(f"[AutoScheduler] Social loop notice: {soc_exc}")
+
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -972,8 +995,31 @@ class AutoScheduler:
             "daily_work_complete": (eff_quota > 0 and remaining_cap == 0),
             "ready_leads_buffer": ready_buf,
             "audience_send_windows": audience_windows_info,
+            "social_paused": self._get_social_paused_safe(),
+            "social_pool": self._get_social_pool_safe(),
             "client_checkpoint": self.get_client_checkpoint_state(),
             "last_cycle_summary": last_stats
         }
+
+    def _get_social_paused_safe(self) -> bool:
+        try:
+            from database import get_social_pause_status
+            return get_social_pause_status()
+        except Exception:
+            return False
+
+    def _get_social_pool_safe(self) -> Dict[str, Any]:
+        try:
+            from core.social_pool import social_pool
+            sp = social_pool.get_pool_summary()
+            return {
+                "total_accounts": sp.get("total_accounts", 0),
+                "active_accounts": sp.get("active_accounts", 0),
+                "backup_accounts": sp.get("backup_accounts", 0),
+                "total_dm_capacity_today": sp.get("total_dm_capacity_today", 0),
+                "total_dm_sent_today": sp.get("total_dm_sent_today", 0),
+            }
+        except Exception:
+            return {}
 
 auto_scheduler = AutoScheduler()

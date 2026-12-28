@@ -55,6 +55,13 @@ logs/
 *.lock
 *.flag
 
+# Node / Next.js build & local PGlite runtime artifacts
+node_modules/
+.next/
+.pglite/
+*.tsbuildinfo
+products/flowsentinel/leads/verified_leads_*
+
 # IDEs & System files
 .vscode/
 .idea/

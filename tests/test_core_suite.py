@@ -4724,5 +4724,237 @@ class TestAutonomousGTMAgent(unittest.TestCase):
         self.assertEqual(account_pool.calculate_effective_limit(bkp_now), 30)
 
 
+class TestSocialOutreachAndWorkerCluster(unittest.TestCase):
+    """End-to-end verification of Pillar 2 Mass Social Reachout, Safety Pacing & Worker Cluster."""
+
+    def setUp(self):
+        self.tmp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        self.tmp_db_path = self.tmp_db.name
+        self.tmp_db.close()
+        self.orig_db_path = settings.DATABASE_PATH
+        self.orig_tg_token = settings.TELEGRAM_BOT_TOKEN
+        self.orig_tg_chat = settings.TELEGRAM_CHAT_ID
+        settings.DATABASE_PATH = self.tmp_db_path
+        settings.TELEGRAM_BOT_TOKEN = ""
+        settings.TELEGRAM_CHAT_ID = ""
+        init_db()
+
+    def tearDown(self):
+        settings.DATABASE_PATH = self.orig_db_path
+        settings.TELEGRAM_BOT_TOKEN = self.orig_tg_token
+        settings.TELEGRAM_CHAT_ID = self.orig_tg_chat
+        if os.path.exists(self.tmp_db_path):
+            try:
+                os.unlink(self.tmp_db_path)
+            except OSError:
+                pass
+
+    def test_social_pool_ceilings_timeouts_and_backup_promotion(self):
+        from datetime import datetime, timezone
+        from database import add_email_account, add_social_account
+        from core.social_pool import social_pool
+
+        # Email inbox 30/d ceiling must remain completely untouched & independent
+        eid = add_email_account("sender@example.com", "sender@example.com", "apppass123456", is_warmup=0, daily_limit=30)
+        conn = get_connection()
+        conn.execute("UPDATE email_accounts SET status = 'active', created_at = datetime('now', '-30 days') WHERE id = ?", (eid,))
+        conn.commit()
+        conn.close()
+        account_pool.invalidate_cache()
+        self.assertEqual(account_pool.calculate_effective_limit(account_pool.get_account_by_id(eid)), 30)
+
+        # Social accounts enforce platform-specific ceilings (FB Page = 0 cold DM!)
+        ig_new = add_social_account("instagram", "ig_fresh", is_aged=False)
+        ig_aged = add_social_account("instagram", "ig_aged", is_aged=True)
+        ig_bkp = add_social_account("instagram", "ig_backup", is_aged=True, is_backup=True)
+        fb_pg = add_social_account("facebook_page", "my_page", is_aged=True)
+        li_aged = add_social_account("linkedin", "li_aged", is_aged=True)
+
+        # Day-1 aged accounts start at 65% safety ramp (IG 12/d, LI 13/d)
+        day1_summary = social_pool.get_pool_summary()
+        day1_by_id = {a["id"]: a for a in day1_summary["accounts"]}
+        self.assertEqual(day1_by_id[ig_new]["effective_dm_limit"], 0)
+        self.assertEqual(day1_by_id[ig_aged]["effective_dm_limit"], 12)
+        self.assertEqual(day1_by_id[li_aged]["effective_dm_limit"], 13)
+
+        # After 5+ active days, aged accounts unlock full platform-safe ceilings (IG 18/d, LI 20/d, FB Page still 0/d)
+        conn = get_connection()
+        conn.execute(
+            "UPDATE social_accounts SET first_active_date = date('now', '-5 days') WHERE id IN (?, ?)",
+            (ig_aged, li_aged),
+        )
+        conn.commit()
+        conn.close()
+
+        summary = social_pool.get_pool_summary()
+        by_id = {a["id"]: a for a in summary["accounts"]}
+        self.assertLessEqual(by_id[ig_new]["effective_dm_limit"], 5)
+        self.assertEqual(by_id[ig_aged]["effective_dm_limit"], 18)
+        self.assertEqual(by_id[fb_pg]["effective_dm_limit"], 0)
+        self.assertEqual(by_id[li_aged]["effective_dm_limit"], 20)
+
+        # Burst timeout schedules cooldown_until (and break_until on burst threshold)
+        t_res = social_pool.record_action_and_schedule_timeout(ig_aged)
+        self.assertGreater(t_res["cooldown_seconds"], 0)
+        refreshed = [a for a in social_pool.get_pool_summary()["accounts"] if a["id"] == ig_aged][0]
+        chk = social_pool.is_account_ready_now(refreshed, action_category="dm")
+        self.assertFalse(chk["ready"])
+        self.assertIn(chk["reason"], ("cooldown", "human_break"))
+
+        # CAPTCHA / checkpoint strictly pauses & auto-promotes backup (never attempts bypass)
+        paused = social_pool.flag_account_needs_attention(ig_aged, "security_or_limit_prompt:verify your account")
+        self.assertTrue(paused["paused"])
+        self.assertIsNotNone(paused["promoted_backup"])
+        self.assertEqual(paused["promoted_backup"]["id"], ig_bkp)
+
+    def test_cross_channel_suppression_meta_one_msg_rule_and_self_serve_reply(self):
+        from database import add_social_account, upsert_social_lead
+        from core.social_sequence_manager import social_sequence_manager
+        from core.social_reply_poller import social_reply_poller
+        from scrapers.social_mass_hunter import sync_verified_social_from_email_leads
+
+        # 1. Cross-channel dedupe: replied email leads + suppressed handles must NOT sync into social_leads
+        conn = get_connection()
+        conn.execute(
+            "INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('C1', 'Offer', 'ICP', 'active')"
+        )
+        cid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO leads (campaign_id, company_name, email, status, social_profiles)
+            VALUES (?, 'RepliedCo', 'a@replied.co', 'replied', '{"twitter":"https://x.com/repliedco"}')
+            """,
+            (cid,),
+        )
+        conn.execute(
+            """
+            INSERT INTO leads (campaign_id, company_name, email, status, social_profiles)
+            VALUES (?, 'OptOutCo', 'a@optout.co', 'discovered', '{"twitter":"https://x.com/optoutco"}')
+            """,
+            (cid,),
+        )
+        conn.execute(
+            "INSERT INTO suppression_list (email, reason) VALUES (?, ?)",
+            ("a@optout.co", "email_opt_out"),
+        )
+        conn.execute(
+            """
+            INSERT INTO leads (campaign_id, company_name, email, status, social_profiles)
+            VALUES (?, 'FreshCo', 'b@fresh.co', 'ready_for_outreach', '{"twitter":"https://x.com/freshco"}')
+            """,
+            (cid,),
+        )
+        conn.commit()
+        conn.close()
+
+        sync_res = sync_verified_social_from_email_leads(limit=50)
+        self.assertGreaterEqual(sync_res["skipped_suppressed"], 1)
+        self.assertEqual(sync_res["synced"], 1)
+        conn = get_connection()
+        replied_row = conn.execute("SELECT id FROM social_leads WHERE handle = 'repliedco'").fetchone()
+        conn.close()
+        self.assertIsNone(replied_row)
+
+        # 2. Assisted wave creates Step 1 copy with ZERO links & enforces Instagram 1-msg-before-accept + FB 0 cold DMs
+        add_social_account("instagram", "ig_ops", execution_mode="assisted", is_aged=True)
+        add_social_account("facebook_page", "fb_ops", execution_mode="assisted", is_aged=True)
+        ig_lid = upsert_social_lead({
+            "platform": "instagram",
+            "handle": "acme_store",
+            "profile_url": "https://instagram.com/acme_store",
+            "company_name": "Acme Store",
+            "website": "https://acmestore.example",
+            "pre_audit_summary": "no direct form/booking embed seen on entry page",
+            "lead_score": 88,
+        })
+        upsert_social_lead({
+            "platform": "facebook_page",
+            "handle": "fb_cold_target",
+            "profile_url": "https://facebook.com/fb_cold_target",
+            "company_name": "FB Target",
+            "lead_score": 95,
+        })
+
+        wave1 = asyncio.run(
+            social_sequence_manager.run_social_wave(
+                platforms=["instagram", "facebook_page"],
+                limit_per_wave=10,
+                enforce_daytime=False,
+            )
+        )
+        self.assertEqual(wave1["queued_assisted"], 1)
+        queue = social_sequence_manager.get_assisted_queue(limit=10)
+        self.assertEqual(len(queue), 1)
+        self.assertEqual(queue[0]["platform"], "instagram")
+        self.assertNotIn("http", queue[0]["message_body"].lower())
+
+        # Mark Step 1 sent; while is_connected == 0, Step 2 on IG must wait (one_msg_before_accept)
+        social_sequence_manager.mark_assisted_sent(queue[0]["id"])
+        conn = get_connection()
+        conn.execute("UPDATE social_leads SET next_action_at = '2020-01-01T00:00:00' WHERE id = ?", (ig_lid,))
+        conn.commit()
+        conn.close()
+        wave2 = asyncio.run(social_sequence_manager.run_social_wave(platforms=["instagram"], limit_per_wave=10, enforce_daytime=False))
+        self.assertEqual(wave2["queued_assisted"], 0)
+
+        # 3. Inbound social reply -> halts sequence cleanly and returns live proof URL (self-serve checkout)
+        rep = asyncio.run(
+            social_reply_poller.handle_inbound_social_reply(
+                ig_lid,
+                "looks useful, how can i test this on my site?",
+                app_base_url="https://flowsentinel.io",
+                self_serve_only=True,
+            )
+        )
+        self.assertTrue(rep["ok"])
+        self.assertIn("https://flowsentinel.io/?url=", rep["proof_url"])
+        self.assertIn("flowsentinel.io", rep["reply_draft"])
+
+    def test_worker_cluster_http_routes_and_flowsentinel_preset(self):
+        from fastapi.testclient import TestClient
+        import app as main_app
+        from database import add_social_account, upsert_social_lead
+        from core.social_sequence_manager import social_sequence_manager
+        from core.campaign_profile import create_flowsentinel_preset_campaign, resolve_campaign_profile
+
+        cid = create_flowsentinel_preset_campaign("https://flowsentinel.io")
+        prof = resolve_campaign_profile(campaign_id=cid)
+        self.assertEqual(prof["mode"], "self_serve_saas")
+        self.assertEqual(prof["conversion_goal"], "free_trial")
+        self.assertEqual(prof["handoff_policy"], "self_serve_checkout")
+
+        add_social_account("twitter", "x_growth_1", execution_mode="assisted", is_aged=True)
+        upsert_social_lead({
+            "platform": "twitter",
+            "handle": "founder_jane",
+            "profile_url": "https://x.com/founder_jane",
+            "company_name": "JaneSaaS",
+            "website": "https://janesaas.example",
+            "lead_score": 90,
+        })
+        asyncio.run(social_sequence_manager.run_social_wave(platforms=["twitter"], limit_per_wave=5, enforce_daytime=False))
+
+        client = TestClient(main_app.app)
+        self.assertEqual(client.get("/social").status_code, 200)
+        summary = client.get("/api/social/summary").json()
+        self.assertTrue(summary["success"])
+        self.assertEqual(summary["queued_assisted"], 1)
+
+        # Lease and report job cleanly via distributed worker HTTP API
+        lease = client.post(
+            "/api/workers/lease-jobs",
+            json={"worker_id": "worker-arm-1", "platforms": ["twitter"], "limit": 5},
+        ).json()
+        self.assertEqual(lease["count"], 1)
+        out_id = lease["jobs"][0]["id"]
+        rep = client.post(
+            "/api/workers/report-result",
+            json={"outreach_id": out_id, "success": True},
+        ).json()
+        self.assertEqual(rep["status"], "sent")
+        wstat = client.get("/api/workers/status").json()
+        self.assertEqual(wstat["online_workers"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
