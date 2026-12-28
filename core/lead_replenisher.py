@@ -1655,6 +1655,71 @@ def verify_mx_detailed(email: str) -> Dict[str, Any]:
     return {"valid": True, "state": "valid", "reason": "ok", "mx_host": primary_mx}
 
 
+DISPOSABLE_EMAIL_DOMAINS: Set[str] = {
+    "mailinator.com", "guerrillamail.com", "guerrillamail.net", "yopmail.com", "tempmail.com",
+    "temp-mail.org", "10minutemail.com", "sharklasers.com", "trashmail.com", "getnada.com",
+    "maildrop.cc", "dispostable.com", "fakeinbox.com", "throwawaymail.com", "mintemail.com",
+}
+
+TRAP_LOCAL_PREFIXES: Set[str] = {
+    "noreply", "no-reply", "donotreply", "do-not-reply", "bounce", "bounces",
+    "mailer-daemon", "postmaster", "hostmaster", "abuse", "spam", "unsubscribe",
+}
+
+
+def verify_email_before_send(
+    email: str,
+    stored_status: str = "",
+    confidence: int = 0,
+) -> Dict[str, Any]:
+    """
+    Mandatory pre-send checker ('Not valid, not sent'):
+    1. Rejects dirty syntax, typos, trap locals, and disposable domains immediately.
+    2. Blocks stored invalid / undeliverable / disposable / risky_catch_all verdicts without hitting SMTP.
+    3. Verifies live DNS MX (rejecting Null MX / parked domains) + optional SMTP RCPT TO probe.
+    4. Runs optional Hunter HTTPS API email-verifier when HUNTER_API_KEY is configured and verdict unknown.
+    """
+    clean = (email or "").strip().lower()
+    if not clean or "@" not in clean:
+        return {"valid": False, "state": "invalid", "reason": "invalid_format"}
+
+    local_part, dom = clean.split("@", 1)
+    if local_part in TRAP_LOCAL_PREFIXES:
+        return {"valid": False, "state": "invalid", "reason": f"trap_local:{local_part}"}
+    if dom in DISPOSABLE_EMAIL_DOMAINS:
+        return {"valid": False, "state": "invalid", "reason": f"disposable_domain:{dom}"}
+
+    if not is_clean_lead_email(clean, allow_career_roles=True, allow_global_tlds=True, is_restoration=False):
+        return {"valid": False, "state": "invalid", "reason": "hygiene_rejected"}
+
+    st_low = (stored_status or "").strip().lower()
+    if st_low in ("invalid", "undeliverable", "disposable", "risky_catch_all", "risky_unverified", "bounced", "failed"):
+        return {"valid": False, "state": "invalid", "reason": f"checker_rejected:{st_low}"}
+
+    mx_res = verify_mx_detailed(clean)
+    if mx_res.get("state") != "valid":
+        return mx_res
+
+    from config import settings
+    hunter_key = (getattr(settings, "HUNTER_API_KEY", "") or "").strip()
+    if hunter_key and st_low not in ("verified", "valid") and confidence < 85:
+        try:
+            with httpx.Client(timeout=3.5) as hc:
+                hr = hc.get(
+                    "https://api.hunter.io/v2/email-verifier",
+                    params={"email": clean, "api_key": hunter_key},
+                )
+                if hr.status_code == 200:
+                    data = (hr.json() or {}).get("data") or {}
+                    verdict = str(data.get("status") or "").lower()
+                    if verdict in ("invalid", "disposable") or bool(data.get("disposable")):
+                        return {"valid": False, "state": "invalid", "reason": f"hunter_{verdict or 'disposable'}"}
+        except Exception:
+            pass
+
+    return {"valid": True, "state": "valid", "reason": mx_res.get("reason") or "ok", "mx_host": mx_res.get("mx_host", "")}
+
+
 def verify_mx(email: str) -> bool:
     """Verifies live DNS MX records (rejects RFC 7505 Null MX dot '.') and probes primary MX when reachable."""
     return bool(verify_mx_detailed(email).get("valid"))

@@ -134,12 +134,16 @@ class SafeMailer:
 
         # Defense-in-depth: block sending if lead opted out/bounced, or if we already emailed them <3 mins ago
         conn_g = None
+        l_row = None
         try:
             conn_g = get_connection()
             cur_g = conn_g.cursor()
             to_clean = to_email.strip().lower()
             l_row = cur_g.execute("""
-                SELECT id, status, COALESCE(human_handoff, 0) AS human_handoff FROM leads
+                SELECT id, status, COALESCE(human_handoff, 0) AS human_handoff,
+                       COALESCE(email_verification_status, '') AS email_verification_status,
+                       COALESCE(email_confidence, 0) AS email_confidence
+                FROM leads
                 WHERE LOWER(TRIM(email)) = ?
                 ORDER BY COALESCE(human_handoff, 0) DESC, id DESC
                 LIMIT 1
@@ -147,6 +151,8 @@ class SafeMailer:
             if not l_row:
                 cand_rows = cur_g.execute("""
                     SELECT l.id, l.status, COALESCE(l.human_handoff, 0) AS human_handoff,
+                           COALESCE(l.email_verification_status, '') AS email_verification_status,
+                           COALESCE(l.email_confidence, 0) AS email_confidence,
                            COALESCE(o.reply_snippet, '') AS reply_snippet
                     FROM leads l
                     JOIN outreach o ON o.lead_id = l.id
@@ -187,53 +193,44 @@ class SafeMailer:
                 except Exception:
                     pass
 
-        # Zero-Bounce & Hygiene Pre-Flight Verification on EVERY address before touching SMTP
+        # Zero-Bounce & Strict Pre-Send Address Checker Gate ('Not valid, not sent')
         if not is_reply:
-            from core.lead_replenisher import is_clean_lead_email
-            if not is_clean_lead_email(to_email, allow_career_roles=True, allow_global_tlds=True, is_restoration=False):
-                from database import add_to_suppression_list
-                add_to_suppression_list(to_email, reason="preflight_hygiene_failed")
-                print(f"[SafeMailer] 🛑 Pre-flight address hygiene rejected {to_email} WITHOUT touching Gmail.")
-                return {
-                    "success": False,
-                    "held": False,
-                    "bounced": True,
-                    "preflight": True,
-                    "category": "recipient_hard_bounce",
-                    "error": "Pre-flight address hygiene verification failed.",
-                }
+            from core.lead_replenisher import verify_email_before_send
+            stored_vstat = str(l_row["email_verification_status"] or "") if l_row and "email_verification_status" in l_row.keys() else ""
+            stored_conf = int(l_row["email_confidence"] or 0) if l_row and "email_confidence" in l_row.keys() else 0
             try:
                 loop = asyncio.get_running_loop()
-                mx_res = await loop.run_in_executor(None, verify_mx_detailed, to_email)
-                mx_state = mx_res.get("state", "invalid")
-                if mx_state == "transient":
+                chk_res = await loop.run_in_executor(None, verify_email_before_send, to_email, stored_vstat, stored_conf)
+                chk_state = chk_res.get("state", "invalid")
+                if chk_state == "transient":
                     return {
                         "success": False,
                         "held": True,
                         "transient": True,
                         "bounced": False,
-                        "error": f"Transient DNS/network check ({mx_res.get('reason')}); holding safely.",
+                        "error": f"Transient verification check ({chk_res.get('reason')}); holding safely.",
                     }
-                if mx_state != "valid":
+                if not chk_res.get("valid") or chk_state != "valid":
                     from database import add_to_suppression_list
-                    add_to_suppression_list(to_email, reason="preflight_mx_failed")
-                    print(f"[SafeMailer] 🛑 Pre-flight verification failed for {to_email} ({mx_res.get('reason')}). Suppressed WITHOUT touching Gmail.")
+                    add_to_suppression_list(to_email, reason=f"preflight_{chk_res.get('reason', 'invalid')}")
+                    print(f"[SafeMailer] 🛑 Strict Checker blocked {to_email} ({chk_res.get('reason')}) WITHOUT touching Gmail.")
+                    reason_low = str(chk_res.get("reason") or "")
                     return {
                         "success": False,
                         "held": False,
                         "bounced": True,
                         "preflight": True,
-                        "category": "domain_dead" if "dns_" in str(mx_res.get("reason") or "") or "mx" in str(mx_res.get("reason") or "") else "recipient_hard_bounce",
-                        "error": f"Pre-flight MX verification failed ({mx_res.get('reason')}).",
+                        "category": "domain_dead" if ("dns_" in reason_low or "mx" in reason_low) else "recipient_hard_bounce",
+                        "error": f"Pre-flight address checker failed ({chk_res.get('reason')}).",
                     }
             except Exception as mx_exc:
-                print(f"[SafeMailer] ⚠️ Pre-flight MX exception for {to_email}: {mx_exc}. Holding safely.")
+                print(f"[SafeMailer] ⚠️ Pre-flight checker exception for {to_email}: {mx_exc}. Holding safely.")
                 return {
                     "success": False,
                     "held": True,
                     "transient": True,
                     "bounced": False,
-                    "error": f"Pre-flight MX check error ({mx_exc}); holding safely.",
+                    "error": f"Pre-flight checker error ({mx_exc}); holding safely.",
                 }
 
         # Natural human mode: only add opt-out line if explicitly requested in config

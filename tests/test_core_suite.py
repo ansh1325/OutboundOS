@@ -5016,6 +5016,100 @@ class TestSocialOutreachAndWorkerCluster(unittest.TestCase):
             settings.OFFER_MONTHLY_PRICE = orig_price
             settings.STRIPE_PAYMENT_LINK = orig_stripe
 
+    def test_tiered_1_2_3_5_percent_bounce_shield_and_strict_checker_gate(self):
+        """Verify 1% healthy / 2% edge / 3% domain cut to 1/day / >=5% cooked quarantine + strict pre-send checker gate."""
+        from core.lead_replenisher import verify_email_before_send
+        from core.safe_mailer import safe_mailer
+        from database import add_email_account, save_campaign, save_lead
+
+        cid = save_campaign("BounceShield", "24/7 intake", "Water Damage", "Austin, TX")
+        lid = save_lead(cid, {"company_name": "Probe Co", "email": "ok@probeco.example"})
+
+        # Shared custom domain '@shielddom.io': acc1 gets bounces while acc2 sits on same domain
+        acc1 = add_email_account("sender1@shielddom.io", "sender1@shielddom.io", "pw", daily_limit=30, is_warmup=0)
+        acc2 = add_email_account("sender2@shielddom.io", "sender2@shielddom.io", "pw", daily_limit=30, is_warmup=0)
+        acc_bkp = add_email_account("bkp@cleanpool.io", "bkp@cleanpool.io", "pw", daily_limit=30, is_warmup=0, is_backup=True)
+
+        conn = get_connection()
+        conn.execute(
+            "UPDATE email_accounts SET created_at = datetime('now', '-30 days'), health_reset_at = datetime('now', '-6 days') WHERE id IN (?, ?, ?)",
+            (acc1, acc2, acc_bkp),
+        )
+        # Seed 99 clean sends + 1 bounce = 1.0% -> Tier 'healthy' (30/d)
+        for _ in range(99):
+            conn.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'sent', datetime('now', '-1 days'))",
+                (lid, acc1),
+            )
+        conn.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'bounced', datetime('now', '-2 hours'))",
+            (lid, acc1),
+        )
+        conn.commit()
+        account_pool.invalidate_cache()
+        self.assertEqual(account_pool.calculate_effective_limit(account_pool.get_account_by_id(acc1)), 30)
+
+        # Add 2nd bounce (2/101 = 1.98% ~2% edge) -> Tier 'edge' (50% cut -> 15/d)
+        conn.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'bounced', datetime('now', '-1 hours'))",
+            (lid, acc1),
+        )
+        conn.commit()
+        account_pool.invalidate_cache()
+        g_edge = account_pool.evaluate_health_gate(account_pool.get_account_by_id(acc1))
+        self.assertEqual(g_edge["bounce_tier"], "edge")
+        self.assertEqual(account_pool.calculate_effective_limit(account_pool.get_account_by_id(acc1)), 15)
+
+        # Add 3rd bounce (3/100 via trimming 2 sent or 4 total = >=3%) -> Tier 'cut_1_per_day' (strict 1/d on WHOLE domain + backup promoted)
+        conn.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'bounced', datetime('now', '-30 minutes'))",
+            (lid, acc1),
+        )
+        conn.execute(
+            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'bounced', datetime('now', '-20 minutes'))",
+            (lid, acc1),
+        )
+        conn.commit()
+        account_pool.invalidate_cache()
+        g_cut = account_pool.evaluate_health_gate(account_pool.get_account_by_id(acc1))
+        self.assertEqual(g_cut["bounce_tier"], "cut_1_per_day")
+        self.assertEqual(account_pool.calculate_effective_limit(account_pool.get_account_by_id(acc1)), 1)
+        # Sibling inbox on the exact same '@shielddom.io' domain is ALSO cut to 1/day automatically!
+        self.assertEqual(account_pool.calculate_effective_limit(account_pool.get_account_by_id(acc2)), 1)
+        # Standby backup was auto-promoted to active!
+        self.assertEqual(account_pool.get_account_by_id(acc_bkp)["status"], "active")
+
+        # Add 2 more bounces (6/105 >= 5%) -> Tier 'cooked' (quarantined to warmup_only, effective_limit = 0)
+        for _ in range(2):
+            conn.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 's', 'b', 1, 'bounced', datetime('now', '-5 minutes'))",
+                (lid, acc1),
+            )
+        conn.commit()
+        conn.close()
+        account_pool.invalidate_cache()
+        g_cook = account_pool.evaluate_health_gate(account_pool.get_account_by_id(acc1))
+        self.assertEqual(g_cook["bounce_tier"], "cooked")
+        self.assertTrue(g_cook["critical"])
+        self.assertEqual(account_pool.calculate_effective_limit(account_pool.get_account_by_id(acc1)), 0)
+
+        # Strict Pre-Send Address Checker Gate ('Not valid, not sent')
+        self.assertFalse(verify_email_before_send("user@mailinator.com")["valid"])
+        self.assertFalse(verify_email_before_send("noreply@realcompany.com")["valid"])
+        self.assertFalse(verify_email_before_send("joe@realcompany.com", stored_status="risky_catch_all")["valid"])
+        self.assertFalse(verify_email_before_send("bad@realcompany.com", stored_status="invalid")["valid"])
+
+        # Stored 'risky_catch_all' lead is blocked pre-flight by SafeMailer BEFORE touching SMTP
+        lid_risky = save_lead(
+            cid,
+            {"company_name": "Risky Co", "email": "risky@riskyco.example", "email_verification_status": "risky_catch_all"},
+        )
+        self.assertGreater(lid_risky, 0)
+        res_sm = asyncio.run(safe_mailer.send_plain_email("risky@riskyco.example", "test", "hello"))
+        self.assertFalse(res_sm["success"])
+        self.assertTrue(res_sm.get("preflight"))
+        self.assertTrue(is_email_suppressed("risky@riskyco.example"))
+
 
 if __name__ == "__main__":
     unittest.main()

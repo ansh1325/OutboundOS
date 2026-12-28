@@ -144,8 +144,44 @@ class AccountPoolManager:
             "clean_last_7d": clean_last_7d
         }
 
+    def get_domain_health_metrics(self, email: str) -> Dict[str, Any]:
+        """Aggregates trailing 7-day cold bounce rate across all inboxes sharing a custom sending domain."""
+        em = (email or "").strip().lower()
+        dom = em.split("@", 1)[1].strip() if "@" in em else ""
+        if not dom or dom in self._FREEMAIL_DOMAINS:
+            return {"domain": dom, "shared_custom_domain": False, "total_sent_7d": 0, "bounces_7d": 0, "bounce_rate_7d": 0.0}
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN COALESCE(o.sent_at, o.created_at) >= MAX(datetime('now', '-7 days'), COALESCE(e.health_reset_at, '1970-01-01'))
+                              AND o.status IN ('sent', 'bounced', 'blocked', 'failed') THEN 1 ELSE 0 END) AS total_sent_7d,
+                    SUM(CASE WHEN COALESCE(o.sent_at, o.created_at) >= MAX(datetime('now', '-7 days'), COALESCE(e.health_reset_at, '1970-01-01'))
+                              AND o.status = 'bounced' THEN 1 ELSE 0 END) AS bounces_7d
+                FROM outreach o
+                JOIN email_accounts e ON e.id = o.account_id
+                WHERE LOWER(e.email) LIKE ?
+                  AND COALESCE(o.is_warmup, 0) = 0
+                  AND o.status IN ('sent', 'bounced', 'blocked', 'failed')
+                  AND COALESCE(o.sent_at, o.created_at) >= datetime('now', '-7 days')
+                """,
+                (f"%@{dom}",),
+            ).fetchone()
+        finally:
+            conn.close()
+        total = int((row["total_sent_7d"] if row else 0) or 0)
+        bounces = int((row["bounces_7d"] if row else 0) or 0)
+        return {
+            "domain": dom,
+            "shared_custom_domain": True,
+            "total_sent_7d": total,
+            "bounces_7d": bounces,
+            "bounce_rate_7d": (bounces / total) if total > 0 else 0.0,
+        }
+
     def get_fleet_bounce_metrics(self) -> Dict[str, Any]:
-        """Tracks 7-day fleet-wide hard bounce rate and trips strict bounce protection cleanly before 1%."""
+        """Tracks 7-day fleet-wide hard bounce rate across the 1% / 2% / 3% / 5% deliverability ladder."""
         conn = get_connection()
         try:
             row = conn.execute("""
@@ -162,12 +198,21 @@ class AccountPoolManager:
         total = int((row["total_sent_7d"] if row else 0) or 0)
         bounces = int((row["bounces_7d"] if row else 0) or 0)
         rate = (bounces / total) if total > 0 else 0.0
+        if rate >= 0.05 and bounces >= 2:
+            fleet_tier = "cooked_quarantine"
+        elif rate >= 0.03 and bounces >= 2:
+            fleet_tier = "cut_domain_1_per_day"
+        elif rate >= 0.02 and bounces >= 2:
+            fleet_tier = "edge_warning"
+        else:
+            fleet_tier = "healthy_under_1pct"
         return {
             "total_sent_7d": total,
             "bounces_7d": bounces,
             "bounce_rate_7d": round(rate, 4),
             "bounce_pct_7d": round(rate * 100.0, 2),
-            "under_one_percent": rate < 0.01,
+            "fleet_tier": fleet_tier,
+            "under_one_percent": rate <= 0.01,
             "strict_bounce_shield": (total >= 25 and rate >= 0.008),
         }
 
@@ -249,27 +294,55 @@ class AccountPoolManager:
         return promoted
 
     def evaluate_health_gate(self, account: Dict[str, Any]) -> Dict[str, Any]:
-        """Evaluates strict 1% HealthGate bounce & sender-block thresholds and auto-promotes backup inboxes on pause."""
+        """
+        Evaluates tiered bounce & sender-block protection per inbox AND custom domain:
+          - <= 1% (or <= 1 isolated bounce): healthy (full 30/d)
+          - ~2% edge (bounces >= 2 and rate >= 1.5%): degraded (50% volume cut)
+          - >= 3% domain/inbox (rate >= 3% & bounces >= 3): cut domain/inbox strictly to 1 email/day + backup failover
+          - >= 5% cooked (rate >= 5% with bounces >= 3, or >= 5 total bounces, or critical blocks): pause 72h + backup failover
+        """
         health = self.get_account_health_metrics(account["id"])
+        dom_h = self.get_domain_health_metrics(account.get("email", ""))
         total_sent = health.get("total_sent_7d", 0)
         bounces = health.get("bounces_7d", 0)
         blocks = health.get("blocks_7d", 0)
         blocks_rolling = health.get("blocks_7d_rolling", 0)
         recent_issues = (health.get("bounces_48h", 0) > 0) or (health.get("blocks_48h", 0) > 0)
 
-        critical_bounce = (bounces >= 2) if total_sent < 25 else (health["bounce_rate_7d"] >= 0.02 and bounces >= 2)
-        warning_bounce = (bounces >= 2) if total_sent < 25 else (health["bounce_rate_7d"] >= 0.01)
+        eff_bounces = bounces
+        eff_rate = health["bounce_rate_7d"]
+        eff_sent = total_sent
+        if dom_h.get("shared_custom_domain") and dom_h.get("bounces_7d", 0) >= 2 and dom_h.get("bounce_rate_7d", 0.0) > eff_rate:
+            eff_bounces = dom_h["bounces_7d"]
+            eff_rate = dom_h["bounce_rate_7d"]
+            eff_sent = dom_h["total_sent_7d"]
+
+        cooked_bounce = (eff_bounces >= 5) or (eff_rate >= 0.05 and eff_bounces >= 3) or (eff_sent < 25 and eff_bounces >= 4)
+        cut_1_per_day = (not cooked_bounce) and (eff_bounces >= 3 and eff_rate >= 0.03)
+        edge_bounce = (not cooked_bounce) and (not cut_1_per_day) and (
+            (eff_bounces >= 2 and eff_rate >= 0.015) or (eff_sent < 25 and eff_bounces >= 2)
+        )
+
+        if cooked_bounce:
+            bounce_tier = "cooked"
+        elif cut_1_per_day:
+            bounce_tier = "cut_1_per_day"
+        elif edge_bounce:
+            bounce_tier = "edge"
+        else:
+            bounce_tier = "healthy"
+
         repeat_block_offender = (blocks_rolling >= 4) and ((health.get("blocks_48h", 0) > 0) or blocks >= 1)
-        is_critical = (blocks >= 2) or critical_bounce or repeat_block_offender
-        is_warning = (not is_critical) and (warning_bounce or blocks == 1 or blocks_rolling >= 4)
+        is_critical = (blocks >= 2) or cooked_bounce or repeat_block_offender
+        is_warning = (not is_critical) and (cut_1_per_day or edge_bounce or blocks == 1 or blocks_rolling >= 4)
 
         tripped_cooldown = False
         if is_critical and account.get("status") not in ("warmup_only", "backup"):
-            cooldown_hours = 72 if repeat_block_offender else 24
+            cooldown_hours = 72 if (repeat_block_offender or cooked_bounce) else 24
             print(
-                f"[HealthGate] 🚨 Account {account['email']} in critical state "
-                f"(Blocks: {blocks}, 7d Rolling Blocks: {blocks_rolling}, Bounces: {bounces}, Total: {total_sent}). "
-                f"Auto-transitioning to {cooldown_hours}h warmup cooldown to protect domain reputation."
+                f"[HealthGate] 🚨 Account {account['email']} COOKED / critical ({bounce_tier}, "
+                f"Blocks: {blocks}, Bounces: {eff_bounces}/{eff_sent} = {round(eff_rate * 100, 2)}%). "
+                f"Quarantining to {cooldown_hours}h warmup rest."
             )
             conn = get_connection()
             try:
@@ -283,7 +356,7 @@ class AccountPoolManager:
                            last_error_at = CURRENT_TIMESTAMP 
                        WHERE id = ?""",
                     (
-                        f"Auto-rehabilitating by Health Gate: {cooldown_hours}h warmup rest to protect domain reputation",
+                        f"Auto-rehabilitating by Health Gate ({bounce_tier}): {cooldown_hours}h warmup rest to protect domain reputation",
                         account["id"],
                     ),
                 )
@@ -294,7 +367,21 @@ class AccountPoolManager:
             account["health_status"] = "degraded"
             self.invalidate_cache()
             tripped_cooldown = True
-            self.promote_backup_inbox_if_needed(failed_account_id=account["id"], reason="health_gate_cooldown")
+            self.promote_backup_inbox_if_needed(failed_account_id=account["id"], reason=f"health_gate_{bounce_tier}")
+        elif cut_1_per_day and account.get("status") == "active":
+            if account.get("health_status") != "degraded":
+                conn = get_connection()
+                try:
+                    conn.execute(
+                        "UPDATE email_accounts SET health_status = 'degraded', last_error_message = ? WHERE id = ? AND status = 'active'",
+                        (f"Bounce >= 3% ({round(eff_rate * 100, 2)}%): cut to 1 email/day", account["id"]),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                account["health_status"] = "degraded"
+                self.invalidate_cache()
+                self.promote_backup_inbox_if_needed(failed_account_id=account["id"], reason="bounce_3pct_cut_1_per_day")
         elif is_warning and recent_issues and account.get("health_status") != "degraded" and account.get("status") == "active":
             conn = get_connection()
             try:
@@ -307,7 +394,7 @@ class AccountPoolManager:
                 conn.close()
             account["health_status"] = "degraded"
             self.invalidate_cache()
-        elif (not is_critical) and (not recent_issues) and (blocks_rolling < 4) and account.get("health_status") == "degraded" and account.get("status") == "active":
+        elif (not is_critical) and (not cut_1_per_day) and (not recent_issues) and (blocks_rolling < 4) and account.get("health_status") == "degraded" and account.get("status") == "active":
             conn = get_connection()
             try:
                 conn.execute(
@@ -322,6 +409,9 @@ class AccountPoolManager:
 
         return {
             "health": health,
+            "domain_health": dom_h,
+            "bounce_tier": bounce_tier,
+            "cut_1_per_day": cut_1_per_day,
             "critical": is_critical,
             "warning": is_warning,
             "tripped_cooldown": tripped_cooldown,
@@ -436,7 +526,7 @@ class AccountPoolManager:
         if base_limit == 0:
             return 0
 
-        # 2. Health Gate: Auto-pause or throttle dynamically if account exceeds strict 1% bounce / block rate
+        # 2. Health Gate: 1% healthy / ~2% edge 50% / >=3% cut strictly to 1/day / >=5% cooked pause (0/day)
         gate = self.evaluate_health_gate(account)
         health = gate["health"]
         bounces = health.get("bounces_7d", 0)
@@ -444,14 +534,22 @@ class AccountPoolManager:
 
         if gate["critical"]:
             return 0
+        elif gate.get("cut_1_per_day"):
+            now_mono = time.monotonic()
+            acc_id = int(account.get("id") or 0)
+            last_warn = self._health_log_last.get(acc_id, 0.0)
+            if now_mono - last_warn >= 1800.0:
+                self._health_log_last[acc_id] = now_mono
+                print(f"[HealthGate] ✂️ {account['email']} hit >=3% bounce ({gate['bounce_tier']}). Cutting inbox/domain to 1 email/day.")
+            return 1
         elif gate["warning"]:
             now_mono = time.monotonic()
             acc_id = int(account.get("id") or 0)
             last_warn = self._health_log_last.get(acc_id, 0.0)
             if now_mono - last_warn >= 1800.0:
                 self._health_log_last[acc_id] = now_mono
-                print(f"[HealthGate] ⚠️ Account {account['email']} degraded (Bounces: {bounces}, Blocks: {blocks}). Dropping daily volume by 50%.")
-            base_limit = max(3, min(max_limit, base_limit // 2))
+                print(f"[HealthGate] ⚠️ Account {account['email']} on edge (~2%, Bounces: {bounces}, Blocks: {blocks}). Cutting daily volume by 50%.")
+            base_limit = max(2, min(max_limit, base_limit // 2))
 
         if warmup_mode == 0:
             return max(3, min(max_limit, base_limit))
@@ -973,6 +1071,23 @@ class AccountPoolManager:
                 total_remaining += rem
             total_sent_today += sent
 
+            health = self.get_account_health_metrics(acc["id"])
+            dom_h = self.get_domain_health_metrics(acc.get("email", ""))
+            eff_b = health.get("bounces_7d", 0)
+            eff_s = health.get("total_sent_7d", 0)
+            eff_r = health.get("bounce_rate_7d", 0.0)
+            if dom_h.get("shared_custom_domain") and dom_h.get("bounce_rate_7d", 0.0) > eff_r and dom_h.get("bounces_7d", 0) >= 2:
+                eff_b = dom_h["bounces_7d"]
+                eff_s = dom_h["total_sent_7d"]
+                eff_r = dom_h["bounce_rate_7d"]
+            if status in ("warmup_only", "paused") or (eff_b >= 5 or (eff_r >= 0.05 and eff_b >= 3)):
+                b_tier = "cooked"
+            elif limit == 1 or (eff_b >= 3 and eff_r >= 0.03):
+                b_tier = "cut_1_per_day"
+            elif acc.get("health_status") == "degraded" or (eff_b >= 2 and eff_r >= 0.015):
+                b_tier = "edge"
+            else:
+                b_tier = "healthy"
             account_summaries.append({
                 "id": acc["id"],
                 "email": acc["email"],
@@ -985,6 +1100,8 @@ class AccountPoolManager:
                 "warmup_mode": acc.get("is_warmup_enabled", 1),
                 "active_days": days_active,
                 "stage": stage_label,
+                "bounce_tier": b_tier,
+                "bounce_pct_7d": round(eff_r * 100.0, 2),
                 "account_tag": str(acc.get("account_tag") or "general"),
                 "is_backup": is_bkp,
                 "is_custom_domain": is_custom_dom,
