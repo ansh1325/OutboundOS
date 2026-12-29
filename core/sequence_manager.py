@@ -419,7 +419,7 @@ class SequenceManager:
             if not cad_wave:
                 return
 
-            smtp_sem = asyncio.Semaphore(20)
+            smtp_sem = asyncio.Semaphore(max(20, min(64, active_cnt // 8)))
 
             async def _send_cad_item(item, delay_offset: float):
                 async with smtp_sem:
@@ -805,7 +805,8 @@ class SequenceManager:
               AND c.status = 'active'
               AND COALESCE(l.human_handoff, 0) = 0
             ORDER BY l.lead_score DESC, l.id ASC
-            """)
+            LIMIT ?
+            """, (max(500, min(20000, rem_cap_now * 2 + 200)),))
             pending_new_leads = [dict(r) for r in cursor.fetchall()]
 
             bounced_domains = self._get_dead_domains(cursor)
@@ -947,7 +948,7 @@ class SequenceManager:
             if not t1_wave:
                 return
 
-            smtp_sem = asyncio.Semaphore(20)
+            smtp_sem = asyncio.Semaphore(max(20, min(64, active_cnt // 8)))
 
             async def _send_t1_item(item, delay_offset: float):
                 async with smtp_sem:

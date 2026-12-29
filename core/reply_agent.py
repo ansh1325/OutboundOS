@@ -1597,4 +1597,128 @@ Return JSON: {{"recommended_response": string}}
             except Exception as notify_err:
                 print(f"[ReplyAgent] Post-dispatch notify error: {notify_err}")
 
+    async def follow_up_stalled_warm_prospects(self, max_per_sweep: int = 15) -> Dict[str, Any]:
+        """
+        Autonomous Warm Closer Sweep:
+        Gently follows up (at +48h and +120h, max 2 nudges) with engaged prospects who
+        already replied positively ('replied' / 'hot_deal_in_progress', human_handoff=0)
+        but haven't completed booking/trial signup yet. Stops immediately if prospect
+        books, pays, opts out, or reaches human_handoff=1.
+        """
+        from core.safe_mailer import safe_mailer
+        from core.campaign_profile import resolve_profile_for_lead
+        from core.clean_copywriter import _safe_first_name, _safe_company_greeting, _normalize_company_label
+
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT l.*, c.name AS campaign_name, c.offer_description, c.icp_description, c.strategy_json,
+                       (SELECT MAX(o_s.sent_at) FROM outreach o_s WHERE o_s.lead_id = l.id AND o_s.sequence_step = 99 AND o_s.status = 'sent' AND COALESCE(o_s.is_warmup, 0) = 0) AS last_reply_out_at,
+                       (SELECT COUNT(*) FROM outreach o_n WHERE o_n.lead_id = l.id AND o_n.action_taken IN ('WARM_CLOSER_NUDGE_1', 'WARM_CLOSER_NUDGE_2')) AS nudge_count
+                FROM leads l
+                JOIN campaigns c ON c.id = l.campaign_id
+                WHERE l.status IN ('replied', 'hot_deal_in_progress')
+                  AND COALESCE(l.human_handoff, 0) = 0
+                  AND c.status = 'active'
+                  AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM processed_inbox_messages pm
+                      WHERE LOWER(TRIM(pm.sender_email)) = LOWER(TRIM(l.email))
+                        AND COALESCE(pm.detected_intent, '') IN ('AUTO_TICKET_ACK', 'AUTO_FORM_ACK', 'OUT_OF_OFFICE', 'UNSUBSCRIBE', 'NOT_INTERESTED')
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM outreach o_bad
+                      WHERE o_bad.lead_id = l.id AND o_bad.sequence_step = 99
+                        AND COALESCE(o_bad.action_taken, '') IN ('AUTO_TICKET_ACK', 'AUTO_FORM_ACK', 'OUT_OF_OFFICE', 'OPT_OUT_CONFIRMED', 'WARM_DECLINE_SILENT')
+                  )
+                ORDER BY l.id DESC
+                LIMIT ?
+                """,
+                (max(1, min(50, int(max_per_sweep or 15))),),
+            ).fetchall()
+            candidates = [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+        nudged = 0
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        for lead in candidates:
+            n_done = int(lead.get("nudge_count") or 0)
+            if n_done >= 2:
+                continue
+            last_out = lead.get("last_reply_out_at")
+            if not last_out:
+                continue
+            try:
+                dt_last = datetime.fromisoformat(str(last_out).replace("Z", "+00:00"))
+                if dt_last.tzinfo is not None:
+                    dt_last = dt_last.astimezone(timezone.utc).replace(tzinfo=None)
+            except Exception:
+                continue
+
+            hrs_wait = (now_utc - dt_last).total_seconds() / 3600.0
+            req_hrs = 48.0 if n_done == 0 else 72.0
+            if hrs_wait < req_hrs:
+                continue
+
+            prof = resolve_profile_for_lead(lead)
+            sender_name = prof["sender_name"]
+            co = _normalize_company_label(lead.get("company_name") or "") or "your team"
+            fn = _safe_first_name(lead.get("decision_maker"), company_name=co)
+            greet = _safe_company_greeting(co, fn)
+            offer_short = (prof.get("offer") or "the walkthrough").strip()[:100]
+
+            if n_done == 0:
+                if prof["is_restoration"]:
+                    preview_base = (getattr(settings, "PORTAL_PREVIEW_BASE_URL", "") or "https://athens-plum.vercel.app").strip()
+                    nudge_body = (
+                        f"{greet}\n\n"
+                        f"Wanted to check back once in case the preview got buried ({preview_base}) — did everything load clearly on your end, or want anything tweaked for {co}?\n\n"
+                        f"- {sender_name}"
+                    )
+                else:
+                    nudge_body = (
+                        f"{greet}\n\n"
+                        f"Checking back briefly on {offer_short} — happy to share a quick slot or walk through details whenever works for {co}.\n\n"
+                        f"- {sender_name}"
+                    )
+                tag = "WARM_CLOSER_NUDGE_1"
+            else:
+                nudge_body = (
+                    f"{greet}\n\n"
+                    f"Last quick check so I don't clutter your inbox — worth moving forward with {co} this week, or check back next month?\n\n"
+                    f"- {sender_name}"
+                )
+                tag = "WARM_CLOSER_NUDGE_2"
+
+            subj, orig_mid, acc_id = self._resolve_reply_thread_context(lead)
+            send_res = await safe_mailer.send_plain_email(
+                to_email=lead["email"],
+                subject=subj,
+                body=nudge_body,
+                in_reply_to=orig_mid,
+                preferred_account_id=acc_id,
+                is_reply=True,
+                allowed_account_ids=prof["allowed_account_ids"],
+                account_tag=prof["account_tag"],
+                allow_shared_fallback=not bool(prof["strategy"].get("strict_inbox_isolation")),
+            )
+            if send_res.get("success"):
+                c_w = get_connection()
+                try:
+                    c_w.execute(
+                        """
+                        INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, action_taken, message_id, sent_at)
+                        VALUES (?, ?, 'email', ?, ?, 99, 'sent', ?, ?, CURRENT_TIMESTAMP)
+                        """,
+                        (lead["id"], send_res.get("account_id") or acc_id, subj, nudge_body, tag, send_res.get("message_id")),
+                    )
+                    c_w.commit()
+                finally:
+                    c_w.close()
+                nudged += 1
+
+        return {"checked": len(candidates), "nudged": nudged}
+
 reply_agent = ReplyAgent()

@@ -77,6 +77,11 @@ class Settings(BaseSettings):
     
     PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "http://localhost:8000")
 
+    # Distributed Horizontal Worker Sharding (for 3,334+ inboxes / 100,000+ emails/day across N nodes)
+    WORKER_SHARD_INDEX: int = max(0, int(os.getenv("WORKER_SHARD_INDEX", 0) or 0))
+    WORKER_SHARD_TOTAL: int = max(1, int(os.getenv("WORKER_SHARD_TOTAL", 1) or 1))
+    SMTP_IO_MAX_WORKERS: int = max(16, min(128, int(os.getenv("SMTP_IO_MAX_WORKERS", 64) or 64)))
+
     # Mobile & Remote Real-Time Alerts ($0 Budget)
     ALERT_EMAIL: str = os.getenv("ALERT_EMAIL", "") # Personal phone email (Gmail/iCloud) for instant push alerts
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")

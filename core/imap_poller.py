@@ -1206,8 +1206,8 @@ class IMAPPoller:
             if not accounts:
                 return {"accounts_checked": 0, "new_replies_found": 0, "replies": []}
 
-            # Dynamic bounded concurrency: scales cleanly from 4 (small pools) up to 20 (100-1000+ accounts)
-            sem_limit = max(4, min(20, max(4, len(accounts) // 4)))
+            # Dynamic bounded concurrency: scales from 4 (small pools) up to 64 (3,334+ accounts / 100k+ daily fleets)
+            sem_limit = max(4, min(64, max(4, len(accounts) // 8)))
             sem = asyncio.Semaphore(sem_limit)
 
             async def sem_poll(idx: int, acc: Dict[str, Any]):

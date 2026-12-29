@@ -2,6 +2,7 @@ import asyncio
 import random
 import re
 import smtplib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from email import encoders
 from email.mime.base import MIMEBase
@@ -29,6 +30,13 @@ class SafeMailer:
         self.min_delay_seconds = 8
         self.max_delay_seconds = 18
         self._account_send_locks: Dict[int, asyncio.Lock] = {}
+        self._smtp_executor: Optional[ThreadPoolExecutor] = None
+
+    def _get_smtp_executor(self) -> ThreadPoolExecutor:
+        if self._smtp_executor is None:
+            max_w = max(16, min(128, int(getattr(settings, "SMTP_IO_MAX_WORKERS", 64) or 64)))
+            self._smtp_executor = ThreadPoolExecutor(max_workers=max_w, thread_name_prefix="smtp-io")
+        return self._smtp_executor
 
     def _get_account_lock(self, account_id: int) -> asyncio.Lock:
         lock = self._account_send_locks.get(account_id)
@@ -533,7 +541,7 @@ class SafeMailer:
                                 except Exception:
                                     pass
 
-                await asyncio.get_running_loop().run_in_executor(None, _sync_smtp_send)
+                await asyncio.get_running_loop().run_in_executor(self._get_smtp_executor(), _sync_smtp_send)
 
                 if acc_id:
                     conn = get_connection()

@@ -95,11 +95,93 @@ class WorkerClusterManager:
         finally:
             conn.close()
 
+    def lease_email_jobs(self, worker_id: str, limit: int = 50, campaign_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Atomically leases Touch 1 drafted email jobs to horizontal remote SMTP worker nodes."""
+        self.register_or_heartbeat(worker_id, platforms=["email"])
+        cap = max(1, min(200, int(limit or 50)))
+        conn = get_connection()
+        try:
+            c_filter = "AND l.campaign_id = ?" if campaign_id is not None else ""
+            params = [int(campaign_id), cap] if campaign_id is not None else [cap]
+            rows = conn.execute(
+                f"""
+                SELECT o.id AS outreach_id, o.lead_id, o.sequence_step, o.subject, o.body,
+                       l.email AS to_email, l.company_name, l.location, l.campaign_id,
+                       COALESCE(l.cc_emails, '[]') AS cc_emails,
+                       c.strategy_json
+                FROM outreach o
+                JOIN leads l ON l.id = o.lead_id
+                JOIN campaigns c ON c.id = l.campaign_id
+                WHERE o.status = 'drafted'
+                  AND o.sequence_step = 1
+                  AND c.status = 'active'
+                  AND COALESCE(l.human_handoff, 0) = 0
+                  AND LOWER(TRIM(l.email)) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
+                  {c_filter}
+                ORDER BY l.lead_score DESC, o.id ASC
+                LIMIT ?
+                """,
+                tuple(params),
+            ).fetchall()
+            jobs = [dict(r) for r in rows]
+            if jobs:
+                ids = [int(j["outreach_id"]) for j in jobs]
+                ph = ",".join("?" for _ in ids)
+                conn.execute(
+                    f"UPDATE outreach SET status = 'leased', action_taken = ? WHERE id IN ({ph})",
+                    (f"leased:{worker_id}", *ids),
+                )
+                conn.execute(
+                    "UPDATE outreach_workers SET leased_count = leased_count + ? WHERE worker_id = ?",
+                    (len(jobs), worker_id),
+                )
+                conn.commit()
+            return jobs
+        finally:
+            conn.close()
+
+    def report_email_job_result(
+        self,
+        outreach_id: int,
+        success: bool,
+        account_id: Optional[int] = None,
+        message_id: str = "",
+        error_message: str = "",
+    ) -> Dict[str, Any]:
+        """Records horizontal remote SMTP worker delivery result cleanly back into SQLite."""
+        conn = get_connection()
+        try:
+            row = conn.execute("SELECT lead_id, sequence_step FROM outreach WHERE id = ?", (int(outreach_id),)).fetchone()
+            if not row:
+                return {"ok": False, "error": "outreach_id not found"}
+            lead_id = int(row["lead_id"])
+            if success:
+                conn.execute(
+                    "UPDATE outreach SET status = 'sent', account_id = COALESCE(?, account_id), message_id = COALESCE(NULLIF(?, ''), message_id), sent_at = CURRENT_TIMESTAMP, action_taken = 'worker_sent' WHERE id = ?",
+                    (account_id, message_id or "", int(outreach_id)),
+                )
+                conn.execute(
+                    "UPDATE leads SET status = 'contacted', assigned_account_id = COALESCE(?, assigned_account_id) WHERE id = ? AND status IN ('ready_for_outreach', 'audited', 'discovered')",
+                    (account_id, lead_id),
+                )
+                if account_id:
+                    conn.execute("UPDATE email_accounts SET last_sent_at = CURRENT_TIMESTAMP WHERE id = ?", (int(account_id),))
+            else:
+                conn.execute(
+                    "UPDATE outreach SET status = 'drafted', error_message = ?, action_taken = 'worker_retry' WHERE id = ?",
+                    (error_message[:220], int(outreach_id)),
+                )
+            conn.commit()
+            return {"ok": True, "outreach_id": outreach_id, "status": "sent" if success else "drafted"}
+        finally:
+            conn.close()
+
     def get_cluster_status(self) -> Dict[str, Any]:
         conn = get_connection()
         try:
             rows = [dict(r) for r in conn.execute("SELECT * FROM outreach_workers ORDER BY last_heartbeat_at DESC").fetchall()]
             leased_pending = int(conn.execute("SELECT COUNT(*) FROM social_outreach WHERE status = 'leased'").fetchone()[0])
+            email_leased_pending = int(conn.execute("SELECT COUNT(*) FROM outreach WHERE status = 'leased'").fetchone()[0])
         finally:
             conn.close()
         return {
@@ -107,6 +189,7 @@ class WorkerClusterManager:
             "online_count": len(rows),
             "online_workers": len(rows),
             "leased_pending": leased_pending,
+            "email_leased_pending": email_leased_pending,
         }
 
 

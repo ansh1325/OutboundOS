@@ -2524,6 +2524,20 @@ class WorkerReportRequest(BaseModel):
     error_message: Optional[str] = ""
 
 
+class EmailWorkerLeaseRequest(BaseModel):
+    worker_id: str
+    limit: Optional[int] = 50
+    campaign_id: Optional[int] = None
+
+
+class EmailWorkerReportRequest(BaseModel):
+    outreach_id: int
+    success: bool
+    account_id: Optional[int] = None
+    message_id: Optional[str] = ""
+    error_message: Optional[str] = ""
+
+
 @app.get("/social", response_class=HTMLResponse)
 def social_cockpit_page():
     html_path = TEMPLATES_DIR / "social.html"
@@ -2783,6 +2797,38 @@ def api_workers_report_result(request: Request, req: WorkerReportRequest):
     _verify_worker_secret(request)
     from core.worker_cluster import worker_cluster
     return {"success": True, **worker_cluster.report_job_result(req.outreach_id, req.success, req.error_message or "")}
+
+
+@app.post("/api/workers/lease-email-jobs")
+def api_workers_lease_email_jobs(request: Request, req: EmailWorkerLeaseRequest):
+    """Leases Touch 1 cold email dispatches atomically to horizontal remote worker nodes (for 100,000+/day clusters)."""
+    _verify_worker_secret(request)
+    from core.worker_cluster import worker_cluster
+    try:
+        jobs = worker_cluster.lease_email_jobs(
+            worker_id=req.worker_id,
+            limit=max(1, min(200, int(req.limit or 50))),
+            campaign_id=req.campaign_id,
+        )
+        return {"success": True, "jobs": jobs, "count": len(jobs)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/workers/report-email-result")
+def api_workers_report_email_result(request: Request, req: EmailWorkerReportRequest):
+    _verify_worker_secret(request)
+    from core.worker_cluster import worker_cluster
+    return {
+        "success": True,
+        **worker_cluster.report_email_job_result(
+            outreach_id=req.outreach_id,
+            success=req.success,
+            account_id=req.account_id,
+            message_id=req.message_id or "",
+            error_message=req.error_message or "",
+        ),
+    }
 
 
 if __name__ == "__main__":

@@ -702,6 +702,16 @@ class AutoScheduler:
             except Exception as e:
                 print(f"[AutoScheduler] Reactivation sweep notice: {e}")
 
+        if self._hours_since_state("last_warm_closer_nudge_run", min_hours=6.0):
+            try:
+                from core.reply_agent import reply_agent
+                nudge_res = await reply_agent.follow_up_stalled_warm_prospects(max_per_sweep=15)
+                set_system_state("last_warm_closer_nudge_run", now_str)
+                if nudge_res.get("nudged", 0) > 0:
+                    print(f"[AutoScheduler] WarmCloser nudged {nudge_res['nudged']} stalled interested prospect(s).")
+            except Exception as wc_err:
+                print(f"[AutoScheduler] WarmCloser sweep notice: {wc_err}")
+
         try:
             from core.human_followup_tracker import human_followup_tracker
             hf_res = await human_followup_tracker.check_and_notify_due_followups()

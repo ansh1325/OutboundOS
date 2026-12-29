@@ -750,6 +750,171 @@ class TestCampaignsAnalyticsAndMedia(unittest.TestCase):
             self.assertFalse(sequence_manager._has_replied_company_sibling(cur, cid, tkey, jane_id))
             conn.close()
 
+    def test_100k_day_3334_inbox_scale_sharding_and_worker_email_leases(self):
+        with isolated_temp_db():
+            import time as _t
+            from database import bulk_upsert_email_accounts
+
+            # Provision 3,334 aged custom-domain accounts (3,334 * 30 = 100,020 emails/day capacity)
+            accs = [
+                {
+                    "email": f"u{i}@domain{i // 3}.io",
+                    "smtp_user": f"u{i}@domain{i // 3}.io",
+                    "smtp_password": "pw",
+                    "daily_limit": 30,
+                    "is_warmup": 0,
+                    "account_tag": "enterprise" if i < 2000 else "saas",
+                }
+                for i in range(3334)
+            ]
+            t0 = _t.perf_counter()
+            bulk_upsert_email_accounts(accs)
+            t_ins = _t.perf_counter() - t0
+            self.assertLess(t_ins, 3.0)
+
+            conn = get_connection()
+            conn.execute("UPDATE email_accounts SET created_at = '2025-01-01 00:00:00'")
+            conn.commit()
+            conn.close()
+            account_pool.invalidate_cache()
+
+            t1 = _t.perf_counter()
+            summary = account_pool.get_pool_summary(use_cache=False)
+            t_sum = _t.perf_counter() - t1
+            self.assertEqual(summary["total_accounts"], 3334)
+            self.assertGreaterEqual(summary["total_capacity_today"], 100020)
+            self.assertLess(t_sum, 3.0)
+
+            t2 = _t.perf_counter()
+            picked = account_pool.get_next_available_account()
+            t_pick = _t.perf_counter() - t2
+            self.assertIsNotNone(picked)
+            self.assertLess(t_pick, 1.0)
+
+            # Verify WORKER_SHARD_TOTAL partitions cleanly with disjoint sets summing to 3,334
+            prev_tot, prev_idx = settings.WORKER_SHARD_TOTAL, settings.WORKER_SHARD_INDEX
+            try:
+                settings.WORKER_SHARD_TOTAL = 4
+                shard_counts = []
+                for idx_s in range(4):
+                    settings.WORKER_SHARD_INDEX = idx_s
+                    account_pool.invalidate_cache()
+                    s_sh = account_pool.get_pool_summary(use_cache=False)
+                    shard_counts.append(s_sh["total_accounts"])
+                self.assertEqual(sum(shard_counts), 3334)
+            finally:
+                settings.WORKER_SHARD_TOTAL = prev_tot
+                settings.WORKER_SHARD_INDEX = prev_idx
+                account_pool.invalidate_cache()
+
+            # Verify horizontal remote email worker lease + report lifecycle
+            client = TestClient(app)
+            cid = client.post(
+                "/api/campaigns",
+                json={
+                    "name": "100k Remote Worker Campaign",
+                    "audience_type": "saas_founders",
+                    "offer_description": "Automated Revenue Engine",
+                    "icp_description": "SaaS Founders",
+                },
+            ).json()["campaign_id"]
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, email, status, lead_score) VALUES (?, 'RemoteCo', 'cto@remoteco.io', 'ready_for_outreach', 95)",
+                (cid,),
+            )
+            lid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status) VALUES (?, 'email', 'quick q', 'Hi there...', 1, 'drafted')",
+                (lid,),
+            )
+            oid = cur.lastrowid
+            conn.commit()
+            conn.close()
+
+            lease_res = client.post("/api/workers/lease-email-jobs", json={"worker_id": "vps-east-1", "limit": 10})
+            self.assertEqual(lease_res.status_code, 200)
+            self.assertEqual(lease_res.json()["count"], 1)
+            self.assertEqual(lease_res.json()["jobs"][0]["outreach_id"], oid)
+
+            rep_res = client.post(
+                "/api/workers/report-email-result",
+                json={"outreach_id": oid, "success": True, "account_id": 1, "message_id": "<worker-1@domain0.io>"},
+            )
+            self.assertEqual(rep_res.status_code, 200)
+            conn = get_connection()
+            lead_row = conn.execute("SELECT status FROM leads WHERE id = ?", (lid,)).fetchone()
+            out_row = conn.execute("SELECT status, message_id FROM outreach WHERE id = ?", (oid,)).fetchone()
+            conn.close()
+            self.assertEqual(lead_row["status"], "contacted")
+            self.assertEqual(out_row["status"], "sent")
+            self.assertEqual(out_row["message_id"], "<worker-1@domain0.io>")
+
+    def test_autonomous_warm_closer_nudges_stalled_replied_leads_and_respects_cap(self):
+        with isolated_temp_db():
+            client = TestClient(app)
+            cid = client.post(
+                "/api/campaigns",
+                json={
+                    "name": "Warm Closer Campaign",
+                    "audience_type": "saas_founders",
+                    "offer_description": "Automated SaaS Demo",
+                    "icp_description": "Founders",
+                },
+            ).json()["campaign_id"]
+
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, created_at) "
+                "VALUES ('closer@warmdom.io', 'Ansh', 'closer@warmdom.io', 'pw', 30, 0, 'active', '2025-01-01 00:00:00')"
+            )
+            acc_id = cur.lastrowid
+            # Stalled warm lead (replied + agent replied 60h ago -> due for Nudge #1!)
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, email, status, assigned_account_id, human_handoff) "
+                "VALUES (?, 'WarmSaaS', 'founder@warmsaas.io', 'replied', ?, 0)",
+                (cid, acc_id),
+            )
+            lid_warm = cur.lastrowid
+            cur.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) "
+                "VALUES (?, ?, 'email', 'Re: demo link', 'Here is the link', 99, 'sent', datetime('now', '-60 hours'))",
+                (lid_warm, acc_id),
+            )
+            # Handoff-locked lead (human_handoff=1 -> must NEVER be nudged!)
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, email, status, assigned_account_id, human_handoff) "
+                "VALUES (?, 'HandoffCo', 'ceo@handoff.io', 'hot_deal_in_progress', ?, 1)",
+                (cid, acc_id),
+            )
+            lid_hh = cur.lastrowid
+            cur.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) "
+                "VALUES (?, ?, 'email', 'Re: invoice', 'Waiting on you', 99, 'sent', datetime('now', '-60 hours'))",
+                (lid_hh, acc_id),
+            )
+            conn.commit()
+            conn.close()
+            account_pool.invalidate_cache()
+
+            sent_nudges = []
+
+            async def _fake_send(**kwargs):
+                sent_nudges.append(kwargs)
+                return {"success": True, "account_id": acc_id, "message_id": f"<nudge-{len(sent_nudges)}@warmdom.io>"}
+
+            from core.reply_agent import reply_agent
+            with patch("core.safe_mailer.safe_mailer.send_plain_email", side_effect=_fake_send):
+                r1 = asyncio.run(reply_agent.follow_up_stalled_warm_prospects(max_per_sweep=10))
+                self.assertEqual(r1["nudged"], 1)
+                self.assertEqual(len(sent_nudges), 1)
+                self.assertEqual(sent_nudges[0]["to_email"], "founder@warmsaas.io")
+                # Immediate second sweep must NOT double-nudge within cooldown window
+                r2 = asyncio.run(reply_agent.follow_up_stalled_warm_prospects(max_per_sweep=10))
+                self.assertEqual(r2["nudged"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
