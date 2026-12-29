@@ -350,9 +350,12 @@ def init_db():
         ("custom_demo_url", "TEXT DEFAULT ''"),
         ("rescue_attempted_at", "TIMESTAMP"),
         ("company_intel", "TEXT DEFAULT ''"),
+        ("cc_emails", "TEXT DEFAULT '[]'"),
+        ("thread_group_key", "TEXT DEFAULT ''"),
     ):
         if col_name not in existing_lead_cols:
             cursor.execute(f"ALTER TABLE leads ADD COLUMN {col_name} {col_def}")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_thread_group ON leads(campaign_id, thread_group_key)")
 
     cursor.execute("PRAGMA table_info(dossiers)")
     existing_dossier_cols = [r["name"] for r in cursor.fetchall()]

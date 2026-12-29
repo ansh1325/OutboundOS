@@ -1,4 +1,4 @@
-import csv
+in import csv
 import io
 import os
 import re
@@ -300,35 +300,202 @@ def save_llm_config(provider: str, api_key: str = "", cal_link: Optional[str] = 
     return {"success": True, **get_llm_config_status()}
 
 
-def check_sender_domains_dns_health() -> Dict[str, Any]:
-    """Audits every unique sending domain in email_accounts for SPF and DMARC DNS records."""
-    import dns.resolver
-    conn = get_connection()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT DISTINCT email FROM email_accounts WHERE status IN ('active', 'warmup_only')")
-        emails = [r["email"] for r in cur.fetchall()]
-    finally:
-        conn.close()
+COMMON_DKIM_SELECTORS: Tuple[str, ...] = (
+    "google",
+    "selector1",
+    "selector2",
+    "default",
+    "dkim",
+    "k1",
+    "mail",
+    "s1",
+    "s2",
+    "resend",
+    "smtp",
+)
 
-    domains = sorted({e.split("@")[-1].strip().lower() for e in emails if "@" in e})
-    results = []
-    for dom in domains:
-        has_spf = False
-        has_dmarc = False
+
+def audit_domain_dns(dom: str, dkim_selector: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Audits one domain for cold-email authentication readiness (MX, SPF, DKIM, DMARC)
+    and returns copy-paste DNS fix records for any missing or weak configuration.
+    """
+    import dns.resolver
+
+    clean_dom = (dom or "").strip().lower().removeprefix("www.")
+    mx_hosts: List[str] = []
+    spf_record = ""
+    spf_policy = ""
+    dmarc_record = ""
+    dmarc_policy = ""
+    dkim_matches: List[Dict[str, str]] = []
+
+    if clean_dom and "." in clean_dom:
+        # 1. MX Records (Null MX '.' excluded)
         try:
-            for rdata in dns.resolver.resolve(dom, "TXT", lifetime=3.0):
-                if "v=spf1" in str(rdata).lower():
-                    has_spf = True
+            mx_ans = dns.resolver.resolve(clean_dom, "MX", lifetime=3.0)
+            parsed_mx = []
+            for rdata in mx_ans:
+                ex = str(rdata.exchange).strip().rstrip(".").lower()
+                if ex and ex not in (".", "localhost", "127.0.0.1", "0.0.0.0"):
+                    parsed_mx.append((int(getattr(rdata, "preference", 10)), ex))
+            parsed_mx.sort(key=lambda x: x[0])
+            mx_hosts = [h for _, h in parsed_mx]
+        except Exception:
+            pass
+
+        # 2. SPF TXT Record
+        try:
+            for rdata in dns.resolver.resolve(clean_dom, "TXT", lifetime=3.0):
+                txt = str(rdata).strip().strip('"').replace('" "', "")
+                low = txt.lower()
+                if "v=spf1" in low:
+                    spf_record = txt
+                    if "-all" in low:
+                        spf_policy = "-all (strict)"
+                    elif "~all" in low:
+                        spf_policy = "~all (softfail)"
+                    elif "?all" in low or "+all" in low:
+                        spf_policy = "weak (+all/?all)"
+                    else:
+                        spf_policy = "configured"
                     break
         except Exception:
             pass
+
+        # 3. DKIM Selectors (TXT or CNAME on <selector>._domainkey.<dom>)
+        selectors_to_probe: List[str] = []
+        if dkim_selector and dkim_selector.strip():
+            selectors_to_probe.append(dkim_selector.strip().lower())
+        for sel in COMMON_DKIM_SELECTORS:
+            if sel not in selectors_to_probe:
+                selectors_to_probe.append(sel)
+
+        for sel in selectors_to_probe:
+            qname = f"{sel}._domainkey.{clean_dom}"
+            found_sel = False
+            try:
+                for rdata in dns.resolver.resolve(qname, "TXT", lifetime=1.8):
+                    txt = str(rdata).strip().strip('"').replace('" "', "")
+                    low = txt.lower()
+                    if "v=dkim1" in low or "p=" in low:
+                        dkim_matches.append({"selector": sel, "type": "TXT", "record": txt[:140]})
+                        found_sel = True
+                        break
+            except Exception:
+                pass
+            if not found_sel:
+                try:
+                    for rdata in dns.resolver.resolve(qname, "CNAME", lifetime=1.8):
+                        cname_tgt = str(getattr(rdata, "target", rdata)).strip().rstrip(".")
+                        if cname_tgt and "_domainkey" in cname_tgt.lower():
+                            dkim_matches.append({"selector": sel, "type": "CNAME", "record": cname_tgt[:140]})
+                            found_sel = True
+                            break
+                except Exception:
+                    pass
+            if len(dkim_matches) >= 2:
+                break
+
+        # 4. DMARC TXT Record
         try:
-            for rdata in dns.resolver.resolve(f"_dmarc.{dom}", "TXT", lifetime=3.0):
-                if "v=dmarc1" in str(rdata).lower():
-                    has_dmarc = True
+            for rdata in dns.resolver.resolve(f"_dmarc.{clean_dom}", "TXT", lifetime=3.0):
+                txt = str(rdata).strip().strip('"').replace('" "', "")
+                low = txt.lower()
+                if "v=dmarc1" in low:
+                    dmarc_record = txt
+                    m_pol = re.search(r"\bp=([a-z]+)", low)
+                    dmarc_policy = m_pol.group(1) if m_pol else "configured"
                     break
         except Exception:
             pass
-        results.append({"domain": dom, "spf": has_spf, "dmarc": has_dmarc, "ready": has_spf and has_dmarc})
-    return {"domains_checked": len(results), "results": results}
+
+    has_mx = bool(mx_hosts)
+    has_spf = bool(spf_record)
+    has_dkim = bool(dkim_matches)
+    has_dmarc = bool(dmarc_record)
+
+    # Actionable DNS fixes tailored to detected mail host
+    fixes: List[Dict[str, str]] = []
+    mx_joined = " ".join(mx_hosts)
+    if not has_mx:
+        fixes.append({
+            "record_type": "MX",
+            "host": "@",
+            "value": "ASPMX.L.GOOGLE.COM (priority 1) or your mail host MX",
+            "why": "Without valid MX records, receiving servers reject mail and cannot verify bounce return paths.",
+        })
+    if not has_spf or "weak" in spf_policy:
+        if "outlook" in mx_joined or "protection.outlook.com" in mx_joined:
+            spf_val = "v=spf1 include:spf.protection.outlook.com ~all"
+        elif "privateemail" in mx_joined:
+            spf_val = "v=spf1 include:spf.privateemail.com ~all"
+        elif "zoho" in mx_joined:
+            spf_val = "v=spf1 include:zoho.com ~all"
+        else:
+            spf_val = "v=spf1 include:_spf.google.com ~all"
+        fixes.append({
+            "record_type": "TXT (SPF)",
+            "host": "@",
+            "value": spf_val,
+            "why": "Authorizes your mail servers to send on behalf of your domain.",
+        })
+    if not has_dkim:
+        fixes.append({
+            "record_type": "TXT / CNAME (DKIM)",
+            "host": "google._domainkey (or selector1._domainkey / custom selector)",
+            "value": "Enable 2048-bit DKIM signing in Google Workspace Admin / Microsoft 365 Defender / mail host and publish the generated TXT/CNAME key.",
+            "why": "DKIM cryptographic signatures are required by Google/Yahoo/Microsoft bulk sender rules to stay out of spam.",
+        })
+    if not has_dmarc:
+        fixes.append({
+            "record_type": "TXT (DMARC)",
+            "host": "_dmarc",
+            "value": f"v=DMARC1; p=none; rua=mailto:dmarc@{clean_dom}",
+            "why": "Signals alignment protection to enterprise gateways (Adobe, Salesforce, Shopify); upgrade to p=quarantine after 2 clean weeks.",
+        })
+
+    score = (25 if has_mx else 0) + (25 if has_spf else 0) + (25 if has_dkim else 0) + (25 if has_dmarc else 0)
+    return {
+        "domain": clean_dom,
+        "mx": has_mx,
+        "mx_hosts": mx_hosts[:4],
+        "spf": has_spf,
+        "spf_record": spf_record[:180],
+        "spf_policy": spf_policy,
+        "dkim": has_dkim,
+        "dkim_selectors_found": dkim_matches,
+        "dmarc": has_dmarc,
+        "dmarc_record": dmarc_record[:180],
+        "dmarc_policy": dmarc_policy,
+        "score": score,
+        "ready": has_mx and has_spf and has_dkim and has_dmarc,
+        "basic_ready": has_mx and has_spf and has_dmarc,
+        "fixes": fixes,
+    }
+
+
+def check_sender_domains_dns_health(
+    target_domain: Optional[str] = None,
+    dkim_selector: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Audits every unique sending domain in email_accounts (or target_domain) for MX, SPF, DKIM, and DMARC."""
+    if target_domain and target_domain.strip():
+        domains = [target_domain.strip().lower().removeprefix("www.")]
+    else:
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT DISTINCT email FROM email_accounts WHERE status IN ('active', 'warmup_only')")
+            emails = [r["email"] for r in cur.fetchall()]
+        finally:
+            conn.close()
+        domains = sorted({e.split("@")[-1].strip().lower() for e in emails if "@" in e})
+
+    results = [audit_domain_dns(dom, dkim_selector=dkim_selector) for dom in domains if "." in dom]
+    all_ready = bool(results) and all(r["ready"] for r in results)
+    return {
+        "domains_checked": len(results),
+        "all_ready": all_ready,
+        "results": results,
+    }

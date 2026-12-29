@@ -1,4 +1,4 @@
-import json
+im it iport json
 import os
 import asyncio
 from pathlib import Path
@@ -136,6 +136,11 @@ class CreateCampaignRequest(BaseModel):
     send_windows: Optional[list[list[float]]] = None
     conversion_goal: Optional[str] = None
     custom_copy_rules: Optional[str] = ""
+    proof_of_work: Optional[str] = ""
+    why_now_hook: Optional[str] = ""
+    multi_thread_enabled: Optional[bool] = None
+    multi_thread_mode: Optional[str] = None
+    multi_thread_max_contacts: Optional[int] = None
     media_enabled: Optional[bool] = False
     media_mode: Optional[str] = "inline"
     media_steps: Optional[list[int]] = None
@@ -165,6 +170,11 @@ class UpdateCampaignRulesRequest(BaseModel):
     send_windows: Optional[list[list[float]]] = None
     conversion_goal: Optional[str] = None
     custom_copy_rules: Optional[str] = None
+    proof_of_work: Optional[str] = None
+    why_now_hook: Optional[str] = None
+    multi_thread_enabled: Optional[bool] = None
+    multi_thread_mode: Optional[str] = None
+    multi_thread_max_contacts: Optional[int] = None
     media_enabled: Optional[bool] = None
     media_mode: Optional[str] = None
     media_steps: Optional[list[int]] = None
@@ -200,6 +210,19 @@ class HunterDomainRequest(BaseModel):
 class HunterVerifyRequest(BaseModel):
     email: str
     website_domain: Optional[str] = ""
+
+class PermuteVerifyRequest(BaseModel):
+    domain: str
+    people: Optional[list[dict[str, Any]]] = None
+    raw_names: Optional[str] = ""
+
+class StakeholderSearchRequest(BaseModel):
+    domain: str
+    company_name: Optional[str] = ""
+    titles: Optional[list[str]] = None
+    limit: Optional[int] = 4
+    save_to_campaign_id: Optional[int] = None
+    thread_mode: Optional[str] = "separate"
 
 class KillSwitchRequest(BaseModel):
     active: Optional[bool] = None
@@ -454,10 +477,18 @@ async def get_warmup_math(count: Optional[int] = None):
     return get_pool_warmup_math(count)
 
 @app.get("/api/accounts/dns-health")
-async def get_sender_dns_health():
+async def get_sender_dns_health(domain: Optional[str] = None, dkim_selector: Optional[str] = None):
+    """Audits sender domains (or explicit target domain) for MX, SPF, DKIM, and DMARC with copy-paste DNS fixes."""
     from core.domain_onboarder import check_sender_domains_dns_health
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, check_sender_domains_dns_health)
+    return await loop.run_in_executor(None, check_sender_domains_dns_health, domain, dkim_selector)
+
+@app.get("/api/domains/dns-audit")
+async def audit_domain_dns_endpoint(domain: Optional[str] = None, dkim_selector: Optional[str] = None):
+    """Checks any sending domain (or connected pool domains) for MX, SPF, DKIM & DMARC readiness + exact DNS fixes."""
+    from core.domain_onboarder import check_sender_domains_dns_health
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, check_sender_domains_dns_health, domain, dkim_selector)
 
 @app.get("/audit/{slug}", response_class=HTMLResponse)
 async def view_audit_funnel(slug: str):
@@ -730,6 +761,11 @@ async def create_campaign_endpoint(req: CreateCampaignRequest):
         "send_windows": req.send_windows or preset["send_windows"],
         "conversion_goal": req.conversion_goal or preset["conversion_goal"],
         "custom_copy_rules": (req.custom_copy_rules or "").strip(),
+        "proof_of_work": (req.proof_of_work or "").strip(),
+        "why_now_hook": (req.why_now_hook or "").strip(),
+        "multi_thread_enabled": preset.get("multi_thread_enabled", False) if req.multi_thread_enabled is None else bool(req.multi_thread_enabled),
+        "multi_thread_mode": req.multi_thread_mode or preset.get("multi_thread_mode", "separate"),
+        "multi_thread_max_contacts": req.multi_thread_max_contacts if req.multi_thread_max_contacts is not None else preset.get("multi_thread_max_contacts", 4),
         "media_enabled": bool(req.media_enabled),
         "media_mode": req.media_mode or "inline",
         "media_steps": req.media_steps if req.media_steps is not None else [2, 3],
@@ -2239,6 +2275,127 @@ async def hunter_domain_search(req: HunterDomainRequest):
 async def hunter_verify_email(req: HunterVerifyRequest):
     from core.hunter_engine import verify_email
     return {"success": True, **(await verify_email(req.email, website_domain=req.website_domain or ""))}
+
+
+@app.post("/api/hunter/permute-verify")
+async def hunter_permute_verify(req: PermuteVerifyRequest):
+    """Generates corporate email format permutations from First/Last names and verifies them via MX/SMTP/Apollo/Hunter."""
+    from core.apollo_engine import apollo_engine
+    people_list = list(req.people or [])
+    if (not people_list) and (req.raw_names or "").strip():
+        for line in (req.raw_names or "").splitlines():
+            clean = line.strip()
+            if not clean:
+                continue
+            # Support "First Last, Title" or "First Last"
+            parts_csv = [p.strip() for p in clean.split(",", 1)]
+            name_toks = [x for x in parts_csv[0].split() if x]
+            if name_toks:
+                people_list.append({
+                    "first_name": name_toks[0],
+                    "last_name": " ".join(name_toks[1:]) if len(name_toks) > 1 else "",
+                    "title": parts_csv[1] if len(parts_csv) > 1 else "Decision Maker",
+                })
+    out = await apollo_engine.permute_and_verify_people(req.domain, people_list)
+    return {"success": True, **out}
+
+
+@app.post("/api/hunter/stakeholders")
+async def hunter_search_stakeholders(req: StakeholderSearchRequest):
+    """Finds up to 4 verified stakeholders at one target company and optionally queues them into a multi-thread campaign."""
+    from core.apollo_engine import apollo_engine
+    res = await apollo_engine.search_company_stakeholders(
+        domain=req.domain,
+        company_name=req.company_name or "",
+        titles=req.titles,
+        limit=max(1, min(6, int(req.limit or 4))),
+    )
+    saved_lead_ids: list[int] = []
+    if req.save_to_campaign_id and res.get("stakeholders"):
+        from database import resolve_campaign_id
+        from core.clean_copywriter import generate_dynamic_touch1
+        cid = resolve_campaign_id(req.save_to_campaign_id)
+        dom = res.get("domain") or req.domain.strip().lower()
+        tkey = f"cid:{cid}:domain:{dom}"
+        conn = get_connection()
+        try:
+            camp_row = conn.execute("SELECT * FROM campaigns WHERE id = ?", (cid,)).fetchone()
+            camp = dict(camp_row) if camp_row else {}
+        finally:
+            conn.close()
+
+        mode = (req.thread_mode or "separate").strip().lower()
+        stakeholders = res["stakeholders"]
+        conn = get_connection()
+        try:
+            cur = conn.cursor()
+            if mode == "cc_chain":
+                primary = stakeholders[0]
+                cc_list = [s["email"] for s in stakeholders[1:4] if s.get("email")]
+                ex = cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? AND campaign_id = ? LIMIT 1", (primary["email"].lower(), cid)).fetchone()
+                if not ex:
+                    cur.execute(
+                        """
+                        INSERT INTO leads (campaign_id, company_name, website, email, location, status, lead_score, decision_maker, email_verification_status, email_confidence, cc_emails, thread_group_key)
+                        VALUES (?, ?, ?, ?, 'United States', 'ready_for_outreach', 88, ?, ?, ?, ?, ?)
+                        """,
+                        (cid, res["company_name"], f"https://{dom}", primary["email"], f"{primary['name']} ({primary['title']})", primary.get("status", "verified"), int(primary.get("confidence") or 88), json.dumps(cc_list), tkey),
+                    )
+                    lid = cur.lastrowid
+                    saved_lead_ids.append(lid)
+                else:
+                    lid = int(ex["id"])
+                    cur.execute("UPDATE leads SET cc_emails = ?, thread_group_key = ? WHERE id = ?", (json.dumps(cc_list), tkey, lid))
+                    saved_lead_ids.append(lid)
+                conn.commit()
+            else:
+                for st in stakeholders:
+                    ex = cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? AND campaign_id = ? LIMIT 1", (st["email"].lower(), cid)).fetchone()
+                    if ex:
+                        saved_lead_ids.append(int(ex["id"]))
+                        continue
+                    cur.execute(
+                        """
+                        INSERT INTO leads (campaign_id, company_name, website, email, location, status, lead_score, decision_maker, email_verification_status, email_confidence, cc_emails, thread_group_key)
+                        VALUES (?, ?, ?, ?, 'United States', 'ready_for_outreach', 88, ?, ?, ?, '[]', ?)
+                        """,
+                        (cid, res["company_name"], f"https://{dom}", st["email"], f"{st['name']} ({st['title']})", st.get("status", "verified"), int(st.get("confidence") or 88), tkey),
+                    )
+                    saved_lead_ids.append(cur.lastrowid)
+                conn.commit()
+        finally:
+            conn.close()
+
+        # Draft personalized Touch 1 emails for newly saved leads cleanly
+        for lid in saved_lead_ids:
+            c_d = get_connection()
+            try:
+                has_o = c_d.execute("SELECT 1 FROM outreach WHERE lead_id = ? AND sequence_step = 1 LIMIT 1", (lid,)).fetchone()
+                ld_row = c_d.execute("SELECT * FROM leads WHERE id = ?", (lid,)).fetchone()
+            finally:
+                c_d.close()
+            if (not has_o) and ld_row:
+                ld_dict = dict(ld_row)
+                draft = await generate_dynamic_touch1(
+                    company_name=ld_dict["company_name"],
+                    city=ld_dict.get("location") or "",
+                    decision_maker=ld_dict.get("decision_maker"),
+                    lead_idx=lid,
+                    offer=camp.get("offer_description"),
+                    icp=camp.get("icp_description"),
+                    strategy_json=camp.get("strategy_json"),
+                )
+                c_ins = get_connection()
+                try:
+                    c_ins.execute(
+                        "INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status, angle_tag) VALUES (?, 'email', ?, ?, 1, 'drafted', ?)",
+                        (lid, draft["subject"], draft["body"], draft.get("angle_tag", "enterprise_stakeholder")),
+                    )
+                    c_ins.commit()
+                finally:
+                    c_ins.close()
+
+    return {"success": True, **res, "saved_lead_ids": saved_lead_ids}
 
 
 @app.post("/api/hunter/save-lead")

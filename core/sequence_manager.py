@@ -186,6 +186,43 @@ class SequenceManager:
         return {int(r["campaign_id"]): int(r["cnt"]) for r in rows if r["campaign_id"] is not None}
 
     @staticmethod
+    def _has_replied_company_sibling(cursor, campaign_id: Optional[int], thread_group_key: str, lead_id: int) -> bool:
+        """Stops cold outreach to colleague siblings once anyone in the same company group engages or opts out."""
+        tkey = (thread_group_key or "").strip()
+        if not tkey or campaign_id is None:
+            return False
+        hit = cursor.execute(
+            """
+            SELECT 1 FROM leads
+            WHERE campaign_id = ? AND thread_group_key = ? AND id != ?
+              AND status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'trial_active', 'won', 'unsubscribed')
+            LIMIT 1
+            """,
+            (int(campaign_id), tkey, int(lead_id)),
+        ).fetchone()
+        return bool(hit)
+
+    @staticmethod
+    def _resolve_cc_for_lead(lead_rec: Dict[str, Any], strategy_json: Any) -> Optional[List[str]]:
+        """Extracts up to 3 verified CC colleague emails strictly when campaign enables cc_chain multi-threading."""
+        from core.campaign_media import extract_campaign_rules
+        rules = extract_campaign_rules(strategy_json)
+        if not rules.get("multi_thread_enabled") or rules.get("multi_thread_mode") != "cc_chain":
+            return None
+        raw_cc = lead_rec.get("cc_emails") or "[]"
+        try:
+            parsed = json.loads(raw_cc) if isinstance(raw_cc, str) else raw_cc
+        except Exception:
+            parsed = []
+        if not isinstance(parsed, list):
+            return None
+        max_cc = max(0, min(3, int(rules.get("multi_thread_max_contacts", 4) or 4) - 1))
+        if max_cc <= 0:
+            return None
+        clean = [str(x).strip().lower() for x in parsed if isinstance(x, str) and "@" in x]
+        return clean[:max_cc] or None
+
+    @staticmethod
     def _handle_dispatch_failure(
         lead_id: int,
         outreach_id: int,
@@ -233,6 +270,7 @@ class SequenceManager:
             cursor.execute("""
             SELECT l.id, l.company_name, l.email, l.status, l.location, l.assigned_account_id, l.campaign_id,
                    l.decision_maker, COALESCE(l.site_signal, '') as site_signal, COALESCE(l.company_intel, '') as company_intel, COALESCE(l.lead_score, 0) as lead_score,
+                   COALESCE(l.cc_emails, '[]') as cc_emails, COALESCE(l.thread_group_key, '') as thread_group_key,
                    c.icp_description, c.offer_description, c.name as campaign_name, c.strategy_json,
                    o.id as outreach_id, o.sequence_step, o.subject, o.body, o.sent_at, o.message_id
             FROM leads l
@@ -409,6 +447,7 @@ class SequenceManager:
                         account_tag=l_prof["account_tag"],
                         allow_shared_fallback=l_shared,
                         attachments=att_payload or None,
+                        cc_emails=self._resolve_cc_for_lead(l_latest, l_latest.get("strategy_json")),
                     )
                     return item, res_s
 
@@ -569,7 +608,7 @@ class SequenceManager:
                         if (l_chk and l_chk["em"])
                         else None
                     )
-                    if (not l_chk) or (l_chk["status"] != "contacted") or int(l_chk["hh"] or 0) != 0 or has_inbound or has_proc_msg:
+                    if (not l_chk) or (l_chk["status"] != "contacted") or int(l_chk["hh"] or 0) != 0 or has_inbound or has_proc_msg or self._has_replied_company_sibling(cur_r, latest.get("campaign_id"), latest.get("thread_group_key") or "", lead_id):
                         cur_r.execute("UPDATE outreach SET status = 'cancelled' WHERE lead_id = ? AND status = 'drafted'", (lead_id,))
                         c_r.commit()
                         continue
@@ -750,6 +789,7 @@ class SequenceManager:
                    COALESCE(l.email_confidence, 0) as email_confidence,
                    COALESCE(l.email_verification_status, '') as email_verification_status,
                    COALESCE(l.site_signal, '') as site_signal, COALESCE(l.company_intel, '') as company_intel, COALESCE(l.lead_score, 0) as lead_score,
+                   COALESCE(l.cc_emails, '[]') as cc_emails, COALESCE(l.thread_group_key, '') as thread_group_key,
                    c.icp_description, c.offer_description, c.name as campaign_name, c.strategy_json,
                    o.id as outreach_id, o.subject, o.body, COALESCE(o.action_taken, '') as action_taken
             FROM leads l
@@ -771,6 +811,16 @@ class SequenceManager:
             bounced_domains = self._get_dead_domains(cursor)
             bounced_emails = self._get_bounced_emails(cursor)
             camp_sent_map_t1 = self._get_campaign_sent_today_map(cursor)
+            engaged_thread_groups = {
+                (int(r["campaign_id"]), str(r["thread_group_key"]).strip())
+                for r in cursor.execute("""
+                    SELECT DISTINCT campaign_id, thread_group_key
+                    FROM leads
+                    WHERE COALESCE(thread_group_key, '') != ''
+                      AND status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'trial_active', 'won', 'unsubscribed')
+                """).fetchall()
+                if r["campaign_id"] is not None
+            }
         finally:
             conn.close()
 
@@ -821,6 +871,9 @@ class SequenceManager:
                 l_city = (str(lead_rec.get("location") or "").split(",")[0].strip().lower())
                 if l_city and (lead_rec.get("campaign_id"), l_city) in taken_areas:
                     return False
+            tkey_v = (lead_rec.get("thread_group_key") or "").strip()
+            if tkey_v and (int(lead_rec.get("campaign_id") or 0), tkey_v) in engaged_thread_groups:
+                return False
             v_stat_v = (lead_rec.get("email_verification_status") or "").strip().lower()
             if v_stat_v in ("invalid", "risky_unverified", "mx_only", "risky_catch_all"):
                 return False
@@ -921,6 +974,7 @@ class SequenceManager:
                         account_tag=pr_n["account_tag"],
                         allow_shared_fallback=allow_s,
                         attachments=att_payload or None,
+                        cc_emails=self._resolve_cc_for_lead(ld, ld.get("strategy_json")),
                     )
                     return item, res_s
 
@@ -1211,7 +1265,14 @@ class SequenceManager:
         from core.campaign_profile import resolve_campaign_profile
         from core.campaign_media import extract_campaign_rules
         rules_fu = extract_campaign_rules(lead.get("strategy_json"))
-        custom_fu_rule = f"\nCAMPAIGN-SPECIFIC RULES: {rules_fu['custom_copy_rules']}" if rules_fu.get("custom_copy_rules") else ""
+        fu_rule_parts = []
+        if rules_fu.get("why_now_hook"):
+            fu_rule_parts.append(f"Why reaching out: {rules_fu['why_now_hook']}")
+        if rules_fu.get("proof_of_work"):
+            fu_rule_parts.append(f"Proof of work: {rules_fu['proof_of_work']}")
+        if rules_fu.get("custom_copy_rules"):
+            fu_rule_parts.append(rules_fu["custom_copy_rules"])
+        custom_fu_rule = f"\nCAMPAIGN-SPECIFIC RULES: {' | '.join(fu_rule_parts)}" if fu_rule_parts else ""
         profile = resolve_campaign_profile(
             campaign_id=lead.get("campaign_id"),
             icp=lead.get("icp_description") or "",

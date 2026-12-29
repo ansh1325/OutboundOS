@@ -118,6 +118,7 @@ class SafeMailer:
         account_tag: Optional[str] = None,
         allow_shared_fallback: bool = True,
         allow_human_handoff: bool = False,
+        cc_emails: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Dispatches plain-text email respecting assigned account continuity, strict 30/day limits,
@@ -480,9 +481,30 @@ class SafeMailer:
                 else:
                     msg = MIMEText(body, "plain", "utf-8")
 
+                valid_cc: List[str] = []
+                if cc_emails:
+                    from core.lead_replenisher import verify_email_before_send
+                    seen_cc = {to_email.strip().lower(), (from_email or "").strip().lower()}
+                    for raw_cc in cc_emails:
+                        cc_clean = str(raw_cc or "").strip().lower()
+                        if not cc_clean or "@" not in cc_clean or cc_clean in seen_cc:
+                            continue
+                        if is_email_suppressed(cc_clean):
+                            continue
+                        if not is_reply:
+                            cc_chk = verify_email_before_send(cc_clean, stored_status="", stored_confidence=0)
+                            if not cc_chk.get("valid") or cc_chk.get("state") != "valid":
+                                continue
+                        seen_cc.add(cc_clean)
+                        valid_cc.append(cc_clean)
+                        if len(valid_cc) >= 3:
+                            break
+
                 msg["Subject"] = subject
                 msg["From"] = f"{from_name} <{from_email}>"
                 msg["To"] = to_email
+                if valid_cc:
+                    msg["Cc"] = ", ".join(valid_cc)
                 msg["Message-ID"] = msg_id
                 if in_reply_to:
                     clean_ref = in_reply_to.strip()

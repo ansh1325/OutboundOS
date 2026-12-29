@@ -521,6 +521,235 @@ class TestCampaignsAnalyticsAndMedia(unittest.TestCase):
             self.assertEqual(del_res.status_code, 200)
             self.assertTrue(del_res.json()["deleted"])
 
+    def test_dns_auth_audit_mx_spf_dkim_dmarc_and_fixes(self):
+        with isolated_temp_db():
+            client = TestClient(app)
+
+            class _FakeRdata:
+                def __init__(self, txt="", ex="", pref=10, tgt=""):
+                    self._txt = txt
+                    self.exchange = ex
+                    self.preference = pref
+                    self.target = tgt
+                def __str__(self):
+                    return self._txt or self.exchange or self.target
+
+            def _mock_resolve(qname, rdtype="TXT", lifetime=3.0):
+                q = str(qname).lower()
+                if q == "readyco.io" and rdtype == "MX":
+                    return [_FakeRdata(ex="aspmx.l.google.com.")]
+                if q == "readyco.io" and rdtype == "TXT":
+                    return [_FakeRdata(txt='"v=spf1 include:_spf.google.com ~all"')]
+                if q == "google._domainkey.readyco.io" and rdtype == "TXT":
+                    return [_FakeRdata(txt='"v=DKIM1; k=rsa; p=MIIBIjANBgkq"')]
+                if q == "_dmarc.readyco.io" and rdtype == "TXT":
+                    return [_FakeRdata(txt='"v=DMARC1; p=quarantine; rua=mailto:dmarc@readyco.io"')]
+                if q == "partialco.io" and rdtype == "MX":
+                    return [_FakeRdata(ex="partialco-io.mail.protection.outlook.com.")]
+                if q == "partialco.io" and rdtype == "TXT":
+                    return [_FakeRdata(txt='"v=spf1 include:spf.protection.outlook.com ~all"')]
+                raise Exception("NXDOMAIN")
+
+            with patch("dns.resolver.resolve", side_effect=_mock_resolve):
+                r_ok = client.get("/api/domains/dns-audit?domain=readyco.io").json()
+                self.assertEqual(r_ok["domains_checked"], 1)
+                self.assertTrue(r_ok["all_ready"])
+                item_ok = r_ok["results"][0]
+                self.assertTrue(item_ok["mx"])
+                self.assertTrue(item_ok["spf"])
+                self.assertTrue(item_ok["dkim"])
+                self.assertTrue(item_ok["dmarc"])
+                self.assertEqual(item_ok["score"], 100)
+                self.assertEqual(item_ok["fixes"], [])
+
+                r_bad = client.get("/api/domains/dns-audit?domain=partialco.io").json()
+                self.assertFalse(r_bad["all_ready"])
+                item_bad = r_bad["results"][0]
+                self.assertTrue(item_bad["mx"])
+                self.assertTrue(item_bad["spf"])
+                self.assertFalse(item_bad["dkim"])
+                self.assertFalse(item_bad["dmarc"])
+                self.assertEqual(item_bad["score"], 50)
+                fix_types = " ".join(f["record_type"] for f in item_bad["fixes"])
+                self.assertIn("DKIM", fix_types)
+                self.assertIn("DMARC", fix_types)
+
+    def test_bulk_email_permutator_and_4_stakeholder_discovery(self):
+        with isolated_temp_db():
+            client = TestClient(app)
+            cid = client.post(
+                "/api/campaigns",
+                json={
+                    "name": "Enterprise Shopify ABM",
+                    "audience_type": "enterprise_abm",
+                    "offer_description": "Automated Checkout Ops Automation",
+                    "icp_description": "VP Growth & RevOps at Enterprise SaaS",
+                    "proof_of_work": "Built live intake routing demo tested across multi-team workflows",
+                },
+            ).json()["campaign_id"]
+
+            from core.apollo_engine import apollo_engine
+
+            async def _mock_enrich(dom, full_name="", company_name=""):
+                low = full_name.lower()
+                if "jane doe" in low:
+                    return {"email": f"jane.doe@{dom}", "decision_maker": full_name, "method": "smtp_nominative_verified"}
+                return {"email": "", "decision_maker": full_name, "method": "no_verified_email"}
+
+            async def _mock_find_dm(first, last, dom, full_name=""):
+                if first.lower() == "alex":
+                    return {"email": None, "method": "catch_all_domain"}
+                return {"email": None, "method": "no_pattern_matched"}
+
+            with patch("core.hunter_engine.inspect_domain_dns", return_value={"mx_valid": True, "mx_host": "mx.acme.com", "provider": "Google Workspace"}), \
+                 patch.object(apollo_engine, "enrich_person_email", side_effect=_mock_enrich), \
+                 patch("core.nominative_enricher.find_decision_maker_email", side_effect=_mock_find_dm):
+                perm_res = client.post(
+                    "/api/hunter/permute-verify",
+                    json={
+                        "domain": "bigcorp.com",
+                        "raw_names": "Jane Doe, VP Growth\nAlex Kim, Head of RevOps",
+                    },
+                )
+            self.assertEqual(perm_res.status_code, 200)
+            p_json = perm_res.json()
+            self.assertEqual(p_json["verified_count"], 1)
+            self.assertEqual(p_json["results"][0]["email"], "jane.doe@bigcorp.com")
+            self.assertIn("jdoe@bigcorp.com", p_json["results"][0]["candidates"])
+            self.assertEqual(p_json["results"][1]["verification_status"], "risky_catch_all")
+            self.assertEqual(p_json["results"][1]["email"], "")
+
+            fake_dom_res = {
+                "domain": "bigcorp.com",
+                "mx_valid": True,
+                "provider": "Google Workspace",
+                "owner_detected": "Jane Doe",
+                "emails": [
+                    {"email": "jane.doe@bigcorp.com", "type": "personal", "source": "website", "confidence": 95, "status": "verified"},
+                    {"email": "alex.kim@bigcorp.com", "type": "personal", "source": "website", "confidence": 92, "status": "verified"},
+                    {"email": "maya.patel@bigcorp.com", "type": "personal", "source": "pattern", "confidence": 85, "status": "likely_valid"},
+                    {"email": "chris.lee@bigcorp.com", "type": "personal", "source": "pattern", "confidence": 84, "status": "likely_valid"},
+                ],
+            }
+            with patch("core.hunter_engine.search_domain", return_value=fake_dom_res):
+                st_res = client.post(
+                    "/api/hunter/stakeholders",
+                    json={
+                        "domain": "bigcorp.com",
+                        "company_name": "BigCorp",
+                        "limit": 4,
+                        "save_to_campaign_id": cid,
+                        "thread_mode": "separate",
+                    },
+                )
+            self.assertEqual(st_res.status_code, 200)
+            st_data = st_res.json()
+            self.assertEqual(st_data["total_found"], 4)
+            self.assertEqual(len(st_data["cc_candidates"]), 3)
+            self.assertEqual(len(st_data["saved_lead_ids"]), 4)
+
+    def test_enterprise_multi_thread_cc_chain_proof_of_work_and_sibling_stop(self):
+        with isolated_temp_db():
+            client = TestClient(app)
+            cid = client.post(
+                "/api/campaigns",
+                json={
+                    "name": "Enterprise CC Test",
+                    "audience_type": "enterprise_abm",
+                    "offer_description": "Automated RevOps Intake",
+                    "icp_description": "VP RevOps at SaaS",
+                    "account_tag": "enterprise",
+                    "proof_of_work": "Shipped a 48-hour dispatch integration handling live inbound routing",
+                    "multi_thread_enabled": True,
+                    "multi_thread_mode": "cc_chain",
+                    "multi_thread_max_contacts": 4,
+                },
+            ).json()["campaign_id"]
+
+            # 1. Verify Proof of Work surfaces cleanly in generated copy
+            from core import clean_copywriter
+            t1_fb = asyncio.run(
+                clean_copywriter.generate_dynamic_touch1(
+                    company_name="Shopify Labs",
+                    city="Ottawa, ON",
+                    decision_maker="Jane Doe",
+                    offer="Automated RevOps Intake",
+                    icp="VP RevOps at SaaS",
+                    strategy_json={"proof_of_work": "Shipped a 48-hour dispatch integration"},
+                    skip_llm=True,
+                )
+            )
+            self.assertIn("Shipped a 48-hour dispatch integration", t1_fb["body"])
+
+            # 2. Verify SafeMailer sends To + verified CCs (max 3 CCs = 4 total people) while dropping suppressed CC
+            from database import add_to_suppression_list
+            add_to_suppression_list("optedout@bigcorp.com", reason="unsubscribe")
+
+            conn = get_connection()
+            conn.execute(
+                "INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, created_at) "
+                "VALUES ('rep@entmail.io', 'Ansh', 'rep@entmail.io', 'pw', 30, 0, 'active', '2025-01-01 00:00:00')"
+            )
+            conn.commit()
+            conn.close()
+            account_pool.invalidate_cache()
+
+            captured_msgs = []
+
+            class _CaptureCCSMTP:
+                def __init__(self, *args, **kwargs):
+                    pass
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+                def ehlo(self):
+                    pass
+                def starttls(self, *args, **kwargs):
+                    pass
+                def login(self, *args):
+                    pass
+                def send_message(self, msg, *args, **kwargs):
+                    captured_msgs.append(msg)
+                def quit(self):
+                    pass
+
+            with patch("core.lead_replenisher.verify_email_before_send", return_value={"valid": True, "state": "valid", "status": "verified", "reason": "mx_ok", "confidence": 95}), \
+                 patch("smtplib.SMTP", _CaptureCCSMTP):
+                cc_send = asyncio.run(
+                    safe_mailer.send_plain_email(
+                        to_email="jane.doe@bigcorp.com",
+                        subject="shopify revops workflow",
+                        body="Hi Jane,\n\nSharing our proof of work note.\n\n- Ansh",
+                        cc_emails=["alex.kim@bigcorp.com", "optedout@bigcorp.com", "maya.patel@bigcorp.com", "chris.lee@bigcorp.com"],
+                    )
+                )
+            self.assertTrue(cc_send["success"])
+            cc_header = captured_msgs[0]["Cc"] or ""
+            self.assertIn("alex.kim@bigcorp.com", cc_header)
+            self.assertIn("maya.patel@bigcorp.com", cc_header)
+            self.assertIn("chris.lee@bigcorp.com", cc_header)
+            self.assertNotIn("optedout@bigcorp.com", cc_header)
+
+            # 3. Verify sibling stop-on-reply stops other contacts in the same company group once one replies
+            conn = get_connection()
+            cur = conn.cursor()
+            tkey = f"cid:{cid}:domain:bigcorp.com"
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, email, status, thread_group_key) VALUES (?, 'BigCorp', 'jane.doe@bigcorp.com', 'replied', ?)",
+                (cid, tkey),
+            )
+            jane_id = cur.lastrowid
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, email, status, thread_group_key) VALUES (?, 'BigCorp', 'alex.kim@bigcorp.com', 'contacted', ?)",
+                (cid, tkey),
+            )
+            alex_id = cur.lastrowid
+            conn.commit()
+            self.assertTrue(sequence_manager._has_replied_company_sibling(cur, cid, tkey, alex_id))
+            self.assertFalse(sequence_manager._has_replied_company_sibling(cur, cid, tkey, jane_id))
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

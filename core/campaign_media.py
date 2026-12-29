@@ -141,7 +141,32 @@ AUDIENCE_PRESETS: Dict[str, Dict[str, Any]] = {
         "allow_career_roles": False,
         "strict_inbox_isolation": False,
         "conversion_goal": "meeting_booked",
+        "multi_thread_enabled": False,
+        "multi_thread_mode": "separate",
+        "multi_thread_max_contacts": 4,
+        "proof_of_work": "",
         "recommended_media": ["outboundos-demo.gif"],
+    },
+    "enterprise_abm": {
+        "key": "enterprise_abm",
+        "label": "Enterprise Multi-Thread (Adobe / Salesforce / Shopify)",
+        "audience_desc": "Targets up to 4 verified stakeholders per enterprise account with researched company angle + proof of work.",
+        "default_offer": "AI Workflow Automation & Pipeline Infrastructure",
+        "default_icp": "VP Growth, Head of Sales Ops, RevOps Director, CTO at Enterprise Software",
+        "campaign_mode": "general_b2b",
+        "account_tag": "enterprise",
+        "followups_per_lead": 4,
+        "send_windows": [[7.5, 11.5]],
+        "one_company_per_area": False,
+        "allow_sundays": False,
+        "allow_career_roles": False,
+        "strict_inbox_isolation": False,
+        "conversion_goal": "demo_reply",
+        "multi_thread_enabled": True,
+        "multi_thread_mode": "separate",
+        "multi_thread_max_contacts": 4,
+        "proof_of_work": "",
+        "recommended_media": ["outboundos-demo.gif", "chat-workspace.png"],
     },
 }
 
@@ -377,6 +402,14 @@ def extract_campaign_rules(strategy_json: Any) -> Dict[str, Any]:
     if isinstance(strat.get("allowed_account_ids"), list) and strat["allowed_account_ids"]:
         allowed_ids = [int(x) for x in strat["allowed_account_ids"] if str(x).isdigit()]
 
+    mt_mode = str(strat.get("multi_thread_mode") or preset.get("multi_thread_mode") or "separate").strip().lower()
+    if mt_mode not in ("separate", "cc_chain"):
+        mt_mode = "separate"
+    try:
+        mt_max = max(1, min(6, int(strat.get("multi_thread_max_contacts", preset.get("multi_thread_max_contacts", 4)) or 4)))
+    except Exception:
+        mt_max = 4
+
     return {
         "audience_type": audience_type,
         "campaign_mode": str(strat.get("campaign_mode") or preset["campaign_mode"]).strip().lower(),
@@ -393,6 +426,11 @@ def extract_campaign_rules(strategy_json: Any) -> Dict[str, Any]:
         "send_windows": send_windows,
         "conversion_goal": str(strat.get("conversion_goal") or preset["conversion_goal"]),
         "custom_copy_rules": str(strat.get("custom_copy_rules") or "").strip()[:600],
+        "proof_of_work": str(strat.get("proof_of_work") or preset.get("proof_of_work") or "").strip()[:400],
+        "why_now_hook": str(strat.get("why_now_hook") or "").strip()[:300],
+        "multi_thread_enabled": bool(strat.get("multi_thread_enabled", preset.get("multi_thread_enabled", False))),
+        "multi_thread_mode": mt_mode,
+        "multi_thread_max_contacts": mt_max,
         "media_enabled": media_enabled,
         "media_mode": media_mode,
         "media_steps": media_steps,

@@ -30,6 +30,8 @@ his <!DOCTYPE html>
 
             <div class="flex items-center flex-wrap gap-2 text-xs">
                 <button onclick="openNewCampaignModal()" class="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold shadow-md shadow-blue-600/25 transition">+ New Campaign</button>
+                <button onclick="openStakeholderModal()" class="px-3 py-1.5 rounded-xl bg-violet-600/25 hover:bg-violet-600/40 text-violet-200 border border-violet-500/40 font-semibold transition">🧑‍💼 4-Contact Finder</button>
+                <button onclick="openDnsAuditModal()" class="px-3 py-1.5 rounded-xl bg-amber-600/25 hover:bg-amber-600/40 text-amber-200 border border-amber-500/40 font-semibold transition">🔐 DNS Auth Audit</button>
                 <button onclick="openPoolModal()" class="px-3 py-1.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/40 font-semibold transition">📥 Scale Mail Pool</button>
                 <a href="/followups" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold">📨 Follow-ups</a>
                 <a href="/social" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-fuchsia-300 border border-slate-700 font-semibold">📱 Social</a>
@@ -202,6 +204,7 @@ his <!DOCTYPE html>
                                     <option value="saas_founders">SaaS &amp; Tech Founders</option>
                                     <option value="ecommerce_brands">E-Commerce &amp; DTC Brands</option>
                                     <option value="agencies_consultants">Agencies &amp; Consultants</option>
+                                    <option value="enterprise_abm">Enterprise Multi-Thread (Adobe / Salesforce / Shopify)</option>
                                     <option value="job_search">Job Search &amp; Internships</option>
                                     <option value="custom">Custom B2B Persona</option>
                                 </select>
@@ -268,6 +271,22 @@ his <!DOCTYPE html>
                         </div>
 
                         <div>
+                            <label class="block text-slate-300 font-semibold mb-1">Proof of Work &amp; Why Reaching Out Hook (Enterprise / High-Reply Structure)</label>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                                <input id="ruleWhyNow" type="text" placeholder="Why reaching out now (e.g., saw team expanding outbound ops)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                <input id="ruleProofOfWork" type="text" placeholder="Concrete proof of work (e.g., Built live intake portal athens-plum)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3 bg-slate-900/50 p-3 rounded-xl border border-slate-800">
+                                <label class="flex items-center gap-2 text-slate-200 cursor-pointer">
+                                    <input id="ruleMultiThread" type="checkbox" class="rounded bg-slate-950 border-slate-700">
+                                    <span>Enable Multi-Threading (Stop siblings on reply)</span>
+                                </label>
+                                <select id="ruleMultiMode" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white">
+                                    <option value="separate">Separate Personalized 1:1 Emails (Safer)</option>
+                                    <option value="cc_chain">Shared CC Chain (1 To + up to 3 Verified CC)</option>
+                                </select>
+                                <input id="ruleMultiMax" type="number" min="1" max="6" value="4" placeholder="Max contacts/company" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white mono">
+                            </div>
                             <label class="block text-slate-300 font-semibold mb-1">Specific AI Copy &amp; Campaign Instructions</label>
                             <textarea id="ruleCustomCopy" rows="3" placeholder="e.g., Mention our live preview link only on follow-up #2, focus strictly on Shopify checkout recovery, keep emails under 75 words." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white"></textarea>
                         </div>
@@ -461,6 +480,54 @@ his <!DOCTYPE html>
         </div>
     </div>
 
+    <!-- Domain Cold Email Auth Audit Modal (MX, SPF, DKIM, DMARC) -->
+    <div id="dnsAuditModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-2xl w-full p-6 space-y-4 shadow-2xl my-8 text-xs">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div>
+                    <h3 class="text-base font-bold text-white">🔐 Cold Email DNS Authentication Audit (MX, SPF, DKIM, DMARC)</h3>
+                    <p class="text-[11px] text-slate-400">Audit all connected sender domains or test any domain manually + get exact copy-paste DNS fixes.</p>
+                </div>
+                <button onclick="closeDnsAuditModal()" class="h-8 w-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕</button>
+            </div>
+            <div class="flex gap-2">
+                <input id="dnsDomainInput" type="text" placeholder="Leave blank for all active pool domains, or enter e.g. yourdomain.com" class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                <input id="dnsSelectorInput" type="text" placeholder="Optional DKIM selector (e.g. google)" class="w-48 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                <button onclick="runDnsAudit()" class="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold">Audit DNS</button>
+            </div>
+            <div id="dnsAuditResults" class="space-y-3 max-h-96 overflow-y-auto text-xs">
+                <div class="text-slate-400">Click Audit DNS to check MX, SPF, DKIM selectors, and DMARC records...</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 4-Contact Enterprise Stakeholder Finder & Permutator Modal -->
+    <div id="stakeholderModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-2xl w-full p-6 space-y-4 shadow-2xl my-8 text-xs">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div>
+                    <h3 class="text-base font-bold text-white">🧑‍💼 Multi-Stakeholder Discovery &amp; Email Permutator</h3>
+                    <p class="text-[11px] text-slate-400">Find up to 4 verified decision makers at one target company or batch-permute + verify First/Last names.</p>
+                </div>
+                <button onclick="closeStakeholderModal()" class="h-8 w-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕</button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input id="stDomainInput" type="text" placeholder="Target domain (e.g. shopify.com)" class="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                <select id="stThreadMode" class="bg-slate-950 border border-slate-700 rounded-xl px-2.5 py-2 text-white">
+                    <option value="separate">Save as Separate 1:1 Leads</option>
+                    <option value="cc_chain">Save as Primary + CC Chain</option>
+                </select>
+                <button onclick="runStakeholderSearch()" class="rounded-xl bg-violet-600 hover:bg-violet-500 text-white font-bold py-2">Find &amp; Save Top 4</button>
+            </div>
+            <div class="bg-slate-950/70 border border-slate-800 rounded-2xl p-3.5 space-y-2">
+                <div class="font-bold text-slate-300">Or Permute &amp; Verify First + Last Names (One per line: First Last, Title)</div>
+                <textarea id="permuteNamesInput" rows="3" placeholder="Jane Doe, VP Growth&#10;Alex Kim, Head of RevOps" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white mono text-[11px]"></textarea>
+                <button onclick="runPermuteVerify()" class="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold">Permute &amp; Verify Formats</button>
+            </div>
+            <div id="stakeholderResults" class="space-y-2 max-h-72 overflow-y-auto"></div>
+        </div>
+    </div>
+
     <script>
         let studioData = null;
         let selectedCampaignId = null;
@@ -624,6 +691,11 @@ his <!DOCTYPE html>
             document.getElementById("ruleWinStart").value = win[0];
             document.getElementById("ruleWinEnd").value = win[1];
             document.getElementById("ruleGoal").value = r.conversion_goal || "meeting_booked";
+            document.getElementById("ruleWhyNow").value = r.why_now_hook || "";
+            document.getElementById("ruleProofOfWork").value = r.proof_of_work || "";
+            document.getElementById("ruleMultiThread").checked = !!r.multi_thread_enabled;
+            document.getElementById("ruleMultiMode").value = r.multi_thread_mode || "separate";
+            document.getElementById("ruleMultiMax").value = Number(r.multi_thread_max_contacts || 4);
             document.getElementById("ruleCustomCopy").value = r.custom_copy_rules || "";
             document.getElementById("ruleStrictPool").checked = !!r.strict_inbox_isolation;
             document.getElementById("ruleOnePerArea").checked = !!r.one_company_per_area;
@@ -692,6 +764,11 @@ his <!DOCTYPE html>
                 min_lead_score: Number(document.getElementById("ruleMinScore").value || 0),
                 send_windows: [[Number(document.getElementById("ruleWinStart").value || 5), Number(document.getElementById("ruleWinEnd").value || 12)]],
                 conversion_goal: document.getElementById("ruleGoal").value,
+                why_now_hook: document.getElementById("ruleWhyNow").value,
+                proof_of_work: document.getElementById("ruleProofOfWork").value,
+                multi_thread_enabled: document.getElementById("ruleMultiThread").checked,
+                multi_thread_mode: document.getElementById("ruleMultiMode").value,
+                multi_thread_max_contacts: Number(document.getElementById("ruleMultiMax").value || 4),
                 custom_copy_rules: document.getElementById("ruleCustomCopy").value,
                 strict_inbox_isolation: document.getElementById("ruleStrictPool").checked,
                 one_company_per_area: document.getElementById("ruleOnePerArea").checked,
@@ -855,6 +932,95 @@ his <!DOCTYPE html>
 
         function openPoolModal() { document.getElementById("poolModal").classList.remove("hidden"); }
         function closePoolModal() { document.getElementById("poolModal").classList.add("hidden"); }
+
+        function openDnsAuditModal() {
+            document.getElementById("dnsAuditModal").classList.remove("hidden");
+            runDnsAudit();
+        }
+        function closeDnsAuditModal() { document.getElementById("dnsAuditModal").classList.add("hidden"); }
+
+        async function runDnsAudit() {
+            const dom = document.getElementById("dnsDomainInput").value.trim();
+            const sel = document.getElementById("dnsSelectorInput").value.trim();
+            const box = document.getElementById("dnsAuditResults");
+            box.innerHTML = `<div class="text-blue-300">Checking live MX, SPF, DKIM, and DMARC records...</div>`;
+            const q = new URLSearchParams();
+            if (dom) q.set("domain", dom);
+            if (sel) q.set("dkim_selector", sel);
+            const res = await fetch(`/api/domains/dns-audit?${q.toString()}`);
+            const data = await res.json().catch(() => ({}));
+            const rows = data.results || [];
+            if (!rows.length) {
+                box.innerHTML = `<div class="text-slate-400">No sending domains found yet. Enter a domain above to check live DNS records.</div>`;
+                return;
+            }
+            const pill = (ok, lbl) => `<span class="px-2 py-0.5 rounded font-bold ${ok ? "bg-emerald-500/20 text-emerald-300" : "bg-rose-500/20 text-rose-300"}">${ok ? "✓" : "✕"} ${esc(lbl)}</span>`;
+            box.innerHTML = rows.map(r => `
+                <div class="rounded-2xl bg-slate-950/80 border border-slate-800 p-4 space-y-2.5">
+                    <div class="flex items-center justify-between flex-wrap gap-2">
+                        <span class="font-bold text-white mono text-sm">${esc(r.domain)}</span>
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            ${pill(r.mx, "MX")}
+                            ${pill(r.spf, "SPF")}
+                            ${pill(r.dkim, "DKIM")}
+                            ${pill(r.dmarc, "DMARC")}
+                            <span class="px-2 py-0.5 rounded bg-slate-800 text-white mono">${Number(r.score || 0)}/100</span>
+                        </div>
+                    </div>
+                    ${(r.fixes || []).length ? `<div class="space-y-1.5 pt-1 border-t border-slate-800">${r.fixes.map(fx => `<div class="p-2 rounded-lg bg-slate-900 border border-slate-800"><div class="font-bold text-amber-300">${esc(fx.record_type)} • Host: <code>${esc(fx.host)}</code></div><div class="mono text-[11px] text-slate-200 mt-0.5 break-all">${esc(fx.value)}</div><div class="text-[10px] text-slate-400 mt-0.5">${esc(fx.why)}</div></div>`).join("")}</div>` : `<div class="text-emerald-300 font-semibold">All 4 cold-email DNS records verified cleanly!</div>`}
+                </div>
+            `).join("");
+        }
+
+        function openStakeholderModal() { document.getElementById("stakeholderModal").classList.remove("hidden"); }
+        function closeStakeholderModal() { document.getElementById("stakeholderModal").classList.add("hidden"); }
+
+        async function runStakeholderSearch() {
+            const dom = document.getElementById("stDomainInput").value.trim();
+            if (!dom) return;
+            const box = document.getElementById("stakeholderResults");
+            box.innerHTML = `<div class="text-blue-300">Discovering &amp; verifying up to 4 decision makers at ${esc(dom)}...</div>`;
+            const res = await fetch("/api/hunter/stakeholders", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    domain: dom,
+                    limit: 4,
+                    save_to_campaign_id: selectedCampaignId,
+                    thread_mode: document.getElementById("stThreadMode").value,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            const list = data.stakeholders || [];
+            box.innerHTML = list.length ? `<div class="text-emerald-300 font-bold mb-2">Found ${list.length} contact(s) • Saved ${(data.saved_lead_ids || []).length} to campaign</div>` + list.map(s => `
+                <div class="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
+                    <div><div class="font-bold text-white">${esc(s.name)} <span class="text-slate-400 font-normal">(${esc(s.title)})</span></div><div class="mono text-blue-300">${esc(s.email)}</div></div>
+                    <span class="px-2 py-0.5 rounded bg-slate-800 text-emerald-300 mono">${esc(s.status)} (${Number(s.confidence || 0)}%)</span>
+                </div>
+            `).join("") : `<div class="text-slate-400">No verified corporate contacts surfaced yet for ${esc(dom)}. Add APOLLO_API_KEY / HUNTER_API_KEY or paste known First/Last names below to permute &amp; verify.</div>`;
+            if ((data.saved_lead_ids || []).length) await loadStudio(selectedCampaignId);
+        }
+
+        async function runPermuteVerify() {
+            const dom = document.getElementById("stDomainInput").value.trim();
+            const raw = document.getElementById("permuteNamesInput").value.trim();
+            if (!dom || !raw) return;
+            const box = document.getElementById("stakeholderResults");
+            box.innerHTML = `<div class="text-blue-300">Generating permutations &amp; running MX/SMTP/API verification on ${esc(dom)}...</div>`;
+            const res = await fetch("/api/hunter/permute-verify", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ domain: dom, raw_names: raw }),
+            });
+            const data = await res.json().catch(() => ({}));
+            const rows = data.results || [];
+            box.innerHTML = rows.map(r => `
+                <div class="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                    <div class="flex justify-between"><span class="font-bold text-white">${esc(r.full_name)}</span><span class="mono ${r.verification_status === 'verified' ? 'text-emerald-300' : 'text-amber-300'}">${esc(r.verification_status)} (${esc(r.method)})</span></div>
+                    <div class="mono text-blue-300">${esc(r.email || 'No verified address — top format guess: ' + (r.top_pattern_guess || 'n/a'))}</div>
+                </div>
+            `).join("") || `<div class="text-slate-400">No names parsed.</div>`;
+        }
 
         async function submitBulkReTag(e) {
             e.preventDefault();

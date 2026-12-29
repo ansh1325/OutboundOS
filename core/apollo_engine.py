@@ -253,6 +253,234 @@ class ApolloEngine:
 
         return {"email": "", "decision_maker": name, "method": "no_verified_email"}
 
+    async def permute_and_verify_people(
+        self,
+        domain: str,
+        people: List[Dict[str, Any]],
+        max_people: int = 12,
+    ) -> Dict[str, Any]:
+        """
+        Automates manual first+last name permutation + multi-layer verification:
+        - Generates ranked email formats per person (first.last@, flast@, first@, etc.)
+        - Runs MX + catch-all probe + Apollo/Hunter/AnymailFinder/SMTP verification
+        - Never marks unverified catch-all guesses as verified.
+        """
+        from core.hunter_engine import inspect_domain_dns, normalize_domain
+        from core.nominative_enricher import generate_email_candidates, find_decision_maker_email
+
+        dom = normalize_domain(domain)
+        if not dom or "." not in dom:
+            return {"domain": dom, "mx_valid": False, "results": [], "error": "Invalid company domain"}
+
+        loop = asyncio.get_running_loop()
+        dns_info = await loop.run_in_executor(None, inspect_domain_dns, dom)
+        results: List[Dict[str, Any]] = []
+
+        for person in (people or [])[:max(1, min(25, int(max_people or 12)))]:
+            if not isinstance(person, dict):
+                continue
+            first = str(person.get("first_name") or "").strip()
+            last = str(person.get("last_name") or "").strip()
+            full_name = str(person.get("full_name") or person.get("name") or f"{first} {last}").strip()
+            if (not first or not last) and full_name:
+                parts = [p for p in re.split(r"\s+", full_name) if p]
+                if parts:
+                    first = first or parts[0]
+                    last = last or (parts[-1] if len(parts) >= 2 else "")
+            if not first:
+                continue
+            title = str(person.get("title") or "Decision Maker").strip()
+            candidates = generate_email_candidates(first, last, dom)
+
+            if not dns_info.get("mx_valid"):
+                results.append({
+                    "full_name": full_name,
+                    "first_name": first,
+                    "last_name": last,
+                    "title": title,
+                    "email": "",
+                    "candidates": candidates,
+                    "verification_status": "invalid_mx",
+                    "method": "invalid_or_null_mx",
+                    "confidence": 0,
+                })
+                continue
+
+            # Check Apollo/Hunter/SMTP RCPT waterfall first
+            enr = await self.enrich_person_email(dom, full_name=full_name)
+            verified_em = (enr.get("email") or "").strip().lower()
+            method = enr.get("method") or "no_verified_email"
+
+            if verified_em:
+                results.append({
+                    "full_name": full_name,
+                    "first_name": first,
+                    "last_name": last,
+                    "title": title,
+                    "email": verified_em,
+                    "candidates": candidates,
+                    "verification_status": "verified",
+                    "method": method,
+                    "confidence": 92,
+                })
+            else:
+                # Explicitly inspect nominative status so catch-all vs unverified vs rejected is clear
+                nom = await find_decision_maker_email(first, last, dom, full_name=full_name)
+                nom_method = nom.get("method") or method
+                v_status = "risky_catch_all" if nom_method == "catch_all_domain" else "unverified"
+                results.append({
+                    "full_name": full_name,
+                    "first_name": first,
+                    "last_name": last,
+                    "title": title,
+                    "email": "",
+                    "top_pattern_guess": candidates[0] if candidates else "",
+                    "candidates": candidates,
+                    "verification_status": v_status,
+                    "method": nom_method,
+                    "confidence": 35 if v_status == "risky_catch_all" else 0,
+                })
+
+        return {
+            "domain": dom,
+            "mx_valid": bool(dns_info.get("mx_valid")),
+            "mx_host": dns_info.get("mx_host"),
+            "provider": dns_info.get("provider", "None"),
+            "total_processed": len(results),
+            "verified_count": sum(1 for r in results if r["verification_status"] == "verified"),
+            "results": results,
+        }
+
+    async def search_company_stakeholders(
+        self,
+        domain: str,
+        company_name: str = "",
+        titles: Optional[List[str]] = None,
+        limit: int = 4,
+    ) -> Dict[str, Any]:
+        """
+        Discovers up to `limit` (default 4) relevant verified contacts at ONE target company
+        for enterprise multi-threading across Apollo, Hunter, website extraction & nominative verification.
+        """
+        from core.hunter_engine import normalize_domain, search_domain
+        dom = normalize_domain(domain)
+        cap = max(1, min(8, int(limit or 4)))
+        co_label = (company_name or dom.split(".")[0].title()).strip()
+        if not dom or "." not in dom:
+            return {"domain": dom, "company_name": co_label, "stakeholders": [], "total_found": 0, "error": "Invalid domain"}
+
+        seen_emails: set = set()
+        stakeholders: List[Dict[str, Any]] = []
+        enterprise_titles = titles or [
+            "VP", "Head of", "Director", "Founder", "CEO", "CRO", "CTO", "Owner", "Manager"
+        ]
+
+        # 1. Apollo Organization Domain Search (if configured)
+        if self.apollo_key and len(stakeholders) < cap:
+            try:
+                headers = {"X-Api-Key": self.apollo_key, "Content-Type": "application/json", "Accept": "application/json"}
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.post(
+                        "https://api.apollo.io/api/v1/mixed_people/api_search",
+                        headers=headers,
+                        json={
+                            "q_organization_domains": dom,
+                            "person_titles": enterprise_titles,
+                            "per_page": cap + 4,
+                            "page": 1,
+                        },
+                    )
+                    if resp.status_code == 200:
+                        for p in (resp.json() or {}).get("people") or []:
+                            em = (p.get("email") or "").strip().lower()
+                            if (not em or "not_unlocked" in em) and p.get("id"):
+                                try:
+                                    m_resp = await client.post(
+                                        "https://api.apollo.io/api/v1/people/match",
+                                        headers=headers,
+                                        json={"id": p["id"], "reveal_personal_emails": False},
+                                    )
+                                    if m_resp.status_code == 200:
+                                        em = ((m_resp.json() or {}).get("person") or {}).get("email", "").strip().lower()
+                                except Exception:
+                                    pass
+                            if em and "@" in em and "not_unlocked" not in em and em not in seen_emails:
+                                seen_emails.add(em)
+                                full_nm = (p.get("name") or f"{p.get('first_name', '')} {p.get('last_name', '')}").strip() or "Team Member"
+                                stakeholders.append({
+                                    "name": full_nm,
+                                    "title": (p.get("title") or "Executive").strip(),
+                                    "email": em,
+                                    "confidence": 94,
+                                    "status": "verified",
+                                    "source": "apollo_api",
+                                })
+                                if len(stakeholders) >= cap:
+                                    break
+            except Exception:
+                pass
+
+        # 2. Hunter.io Domain Search (if configured and more contacts needed)
+        if self.hunter_key and len(stakeholders) < cap:
+            try:
+                async with httpx.AsyncClient(timeout=12.0) as client:
+                    resp = await client.get(
+                        "https://api.hunter.io/v2/domain-search",
+                        params={"domain": dom, "api_key": self.hunter_key, "limit": cap + 6},
+                    )
+                    if resp.status_code == 200:
+                        emails = ((resp.json() or {}).get("data") or {}).get("emails") or []
+                        emails.sort(key=lambda e: (e.get("type") == "personal", int(e.get("confidence") or 0)), reverse=True)
+                        for e in emails:
+                            val = (e.get("value") or "").strip().lower()
+                            conf = int(e.get("confidence") or 0)
+                            if val and "@" in val and conf >= 70 and val not in seen_emails:
+                                seen_emails.add(val)
+                                nm = " ".join(x for x in (e.get("first_name"), e.get("last_name")) if x).strip() or "Decision Maker"
+                                stakeholders.append({
+                                    "name": nm,
+                                    "title": (e.get("position") or "Decision Maker").strip(),
+                                    "email": val,
+                                    "confidence": conf,
+                                    "status": "verified" if conf >= 85 else "likely_valid",
+                                    "source": "hunter_api",
+                                })
+                                if len(stakeholders) >= cap:
+                                    break
+            except Exception:
+                pass
+
+        # 3. Free built-in Hunter crawl + pattern verification for remaining slots
+        dom_res = await search_domain(dom, allow_global_tlds=True, allow_career_roles=False, is_restoration=False)
+        if len(stakeholders) < cap:
+            for item in dom_res.get("emails") or []:
+                val = (item.get("email") or "").strip().lower()
+                if val and val not in seen_emails and item.get("status") in ("verified", "likely_valid"):
+                    seen_emails.add(val)
+                    stakeholders.append({
+                        "name": dom_res.get("owner_detected") if (not stakeholders and dom_res.get("owner_detected")) else "Team Lead",
+                        "title": "Personal Contact" if item.get("type") == "personal" else "Team Contact",
+                        "email": val,
+                        "confidence": int(item.get("confidence") or 70),
+                        "status": item.get("status"),
+                        "source": f"web_{item.get('source', 'crawl')}",
+                    })
+                    if len(stakeholders) >= cap:
+                        break
+
+        primary = stakeholders[0] if stakeholders else None
+        cc_list = [s["email"] for s in stakeholders[1:4] if s.get("email")]
+        return {
+            "domain": dom,
+            "company_name": co_label,
+            "mx_valid": bool(dom_res.get("mx_valid")),
+            "provider": dom_res.get("provider", "None"),
+            "stakeholders": stakeholders[:cap],
+            "primary_contact": primary,
+            "cc_candidates": cc_list,
+            "total_found": len(stakeholders[:cap]),
+        }
+
     async def playwright_extract_contacts_batch(
         self,
         urls: List[str],

@@ -552,7 +552,14 @@ async def generate_safe_sequence(
     from core.campaign_media import extract_campaign_rules
     profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", location=location or "", strategy_json=strategy_json)
     rules_seq = extract_campaign_rules(strategy_json)
-    custom_rule_line = f"\n- CAMPAIGN-SPECIFIC RULES: {rules_seq['custom_copy_rules']}" if rules_seq.get("custom_copy_rules") else ""
+    custom_rule_parts = []
+    if rules_seq.get("why_now_hook"):
+        custom_rule_parts.append(f"Why reaching out: {rules_seq['why_now_hook']}")
+    if rules_seq.get("proof_of_work"):
+        custom_rule_parts.append(f"Proof of work (include concisely, zero hype): {rules_seq['proof_of_work']}")
+    if rules_seq.get("custom_copy_rules"):
+        custom_rule_parts.append(rules_seq["custom_copy_rules"])
+    custom_rule_line = f"\n- CAMPAIGN-SPECIFIC RULES: {' | '.join(custom_rule_parts)}" if custom_rule_parts else ""
     sender_name = profile["sender_name"]
     clean_domain = website.replace("https://", "").replace("http://", "").replace("www.", "").split("/")[0]
     city_only = (location or "").split(",")[0].strip()
@@ -775,7 +782,14 @@ async def generate_dynamic_touch1(
         eff_strat = {"campaign_mode": campaign_mode}
     profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", location=city or "", strategy_json=eff_strat)
     rules_t1 = extract_campaign_rules(eff_strat)
-    custom_rule_t1 = f"- CAMPAIGN-SPECIFIC RULES (MUST FOLLOW): {rules_t1['custom_copy_rules']}\n" if rules_t1.get("custom_copy_rules") else ""
+    t1_rule_parts = []
+    if rules_t1.get("why_now_hook"):
+        t1_rule_parts.append(f"Why reaching out: {rules_t1['why_now_hook']}")
+    if rules_t1.get("proof_of_work"):
+        t1_rule_parts.append(f"Proof of work to cite cleanly: {rules_t1['proof_of_work']}")
+    if rules_t1.get("custom_copy_rules"):
+        t1_rule_parts.append(rules_t1["custom_copy_rules"])
+    custom_rule_t1 = f"- CAMPAIGN-SPECIFIC RULES (MUST FOLLOW): {' | '.join(t1_rule_parts)}\n" if t1_rule_parts else ""
     is_water = profile["is_restoration"]
     is_job = profile["is_job_search"]
     sender_name = profile["sender_name"]
@@ -1027,14 +1041,16 @@ HIGH-REPLY RULES (CRITICAL):
     elif not is_water:
         offer_bit = safe_offer[:130] if safe_offer else "a streamlined outbound and client conversion workflow"
         area_phrase = city_clean or "your market"
+        pow_bit = (rules_t1.get("proof_of_work") or "").strip()[:140]
+        pow_line = f" For context, {pow_bit}." if pow_bit else ""
         fallbacks = [
             (
                 default_subj_hint,
-                f"{greeting}\n\n{sig_hook}Nothing needs to change with your existing tools or team habits - {offer_bit} plugs right alongside what {prompt_company} already uses, and we only work with one company per area around {area_phrase}.\n\nOpen to seeing a quick example for {prompt_company}?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}Nothing needs to change with your existing tools or team habits - {offer_bit} plugs right alongside what {prompt_company} already uses, and we only work with one company per area around {area_phrase}.{pow_line}\n\nOpen to seeing a quick example for {prompt_company}?\n\n- {sender_name}"
             ),
             (
                 f"quick note - {city_short}",
-                f"{greeting}\n\n{sig_hook}Zero migration lift or heavy contracts - we built this around {offer_bit} for {profile['icp']}{f' in {city_clean}' if city_clean else ''}, and take on one exclusive team per area.\n\nWorth sending two quick bullets, or covered cleanly right now?\n\n- {sender_name}"
+                f"{greeting}\n\n{sig_hook}Zero migration lift or heavy contracts - we built this around {offer_bit} for {profile['icp']}{f' in {city_clean}' if city_clean else ''}, and take on one exclusive team per area.{pow_line}\n\nWorth sending two quick bullets, or covered cleanly right now?\n\n- {sender_name}"
             ),
         ]
     else:
@@ -1111,7 +1127,14 @@ async def generate_touch1_batch(
     eff_strat = {"campaign_mode": campaign_mode} if (campaign_mode and not strategy_json) else strategy_json
     profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", strategy_json=eff_strat)
     rules_b = extract_campaign_rules(eff_strat)
-    custom_rule_b = f"CAMPAIGN RULES: {rules_b['custom_copy_rules']}\n" if rules_b.get("custom_copy_rules") else ""
+    b_parts = []
+    if rules_b.get("why_now_hook"):
+        b_parts.append(f"Why reaching out: {rules_b['why_now_hook']}")
+    if rules_b.get("proof_of_work"):
+        b_parts.append(f"Proof of work: {rules_b['proof_of_work']}")
+    if rules_b.get("custom_copy_rules"):
+        b_parts.append(rules_b["custom_copy_rules"])
+    custom_rule_b = f"CAMPAIGN RULES: {' | '.join(b_parts)}\n" if b_parts else ""
     sender_name = profile["sender_name"]
     is_water = profile["is_restoration"]
     is_job = profile["is_job_search"]
