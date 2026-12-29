@@ -549,7 +549,10 @@ async def generate_safe_sequence(
     1 initial email + 4 follow-ups (`max_cold_touches=5`) for B2B/restoration, or 3 for job_search.
     """
     from core.campaign_profile import resolve_campaign_profile
+    from core.campaign_media import extract_campaign_rules
     profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", location=location or "", strategy_json=strategy_json)
+    rules_seq = extract_campaign_rules(strategy_json)
+    custom_rule_line = f"\n- CAMPAIGN-SPECIFIC RULES: {rules_seq['custom_copy_rules']}" if rules_seq.get("custom_copy_rules") else ""
     sender_name = profile["sender_name"]
     clean_domain = website.replace("https://", "").replace("http://", "").replace("www.", "").split("/")[0]
     city_only = (location or "").split(",")[0].strip()
@@ -580,7 +583,7 @@ Write a crisp, high-reply {max_s}-touch plain-text email sequence (Touch 1 + {ma
 - Core Pitch / Background: {profile['offer']}
 
 RULES:
-- {mode_rules}
+- {mode_rules}{custom_rule_line}
 - Touch 1: 50 to 90 words, 0 links, plain text only, open with ONE real fact about them, answer their biggest fear first, mention 1 company per area (for B2B), end with ONE easy question, signed "- {sender_name}".
 - Follow-ups (2-{max_s}): threaded 25 to 60 words each (final touch is a polite closing note), zero links, zero hype ("just bumping this", "synergy", "guaranteed"), signed "- {sender_name}".
 - Subject: 2-5 lowercase words including their town ({city_only.lower() or "local"}) when known, no punctuation.
@@ -663,7 +666,7 @@ Write an ideal 5-touch plain-text email sequence (1 initial email + 4 follow-ups
 - Industry Peer Benchmark: {peer_benchmark_text}
 - Our Agency Offer: {offer}
 - Target ICP: {icp or ind_key}
-- Strategic Copy Angle: {angle_instructions}
+- Strategic Copy Angle: {angle_instructions}{custom_rule_line}
 {f"- SECOND BRAIN OPTIMIZATION DIRECTIVES:\n{second_brain_directives}" if second_brain_directives else ""}
 
 WORD COUNT & OUTCOME COPY RULES:
@@ -759,6 +762,7 @@ async def generate_dynamic_touch1(
     """
     from core.feedback_loop import second_brain
     from core.campaign_profile import resolve_campaign_profile
+    from core.campaign_media import extract_campaign_rules
 
     clean_company = _normalize_company_label(company_name) or "your team"
     safe_first = _safe_first_name(decision_maker, company_name=clean_company)
@@ -770,6 +774,8 @@ async def generate_dynamic_touch1(
     if campaign_mode and not eff_strat:
         eff_strat = {"campaign_mode": campaign_mode}
     profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", location=city or "", strategy_json=eff_strat)
+    rules_t1 = extract_campaign_rules(eff_strat)
+    custom_rule_t1 = f"- CAMPAIGN-SPECIFIC RULES (MUST FOLLOW): {rules_t1['custom_copy_rules']}\n" if rules_t1.get("custom_copy_rules") else ""
     is_water = profile["is_restoration"]
     is_job = profile["is_job_search"]
     sender_name = profile["sender_name"]
@@ -908,7 +914,7 @@ PROSPECT:
 - Exact greeting line to start with: "{greeting}"
 {f"- Brand: {prompt_company}" if has_real_brand else "- Address 'your team' naturally without inventing a company name."}
 - Town / City: {city_clean or 'Remote / Local'}
-{offer_hint}{signal_hint}- Angle: {focus_angle}
+{offer_hint}{custom_rule_t1}{signal_hint}- Angle: {focus_angle}
 - Subject requirement (2-4 strictly lowercase words INCLUDING their town '{city_short}' when known, no punctuation): "{default_subj_hint}"
 {kb_hint}{f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
@@ -1099,10 +1105,13 @@ async def generate_touch1_batch(
         return [one]
 
     from core.campaign_profile import resolve_campaign_profile
+    from core.campaign_media import extract_campaign_rules
     from core.sales_qa_gate import sales_qa_gate
 
     eff_strat = {"campaign_mode": campaign_mode} if (campaign_mode and not strategy_json) else strategy_json
     profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", strategy_json=eff_strat)
+    rules_b = extract_campaign_rules(eff_strat)
+    custom_rule_b = f"CAMPAIGN RULES: {rules_b['custom_copy_rules']}\n" if rules_b.get("custom_copy_rules") else ""
     sender_name = profile["sender_name"]
     is_water = profile["is_restoration"]
     is_job = profile["is_job_search"]
@@ -1135,6 +1144,7 @@ async def generate_touch1_batch(
         batch_prompt = (
             f"Write {len(chunk)} distinct, genuine 1-of-1 plain-text cold first emails from {sender_name}.\n"
             f"OFFER: {safe_offer}\nICP: {profile['icp']}\n"
+            f"{custom_rule_b}"
             f"PROSPECTS JSON:\n{prospect_specs}\n\n"
             "STRICT RULES FOR EVERY SINGLE EMAIL:\n"
             "1. Start with exact 'greeting'. Open Sentence 1 with ONE verifiable real fact from that prospect's 'site_facts' so it is unmistakably written only for THAT business (never reuse an opening sentence across two prospects).\n"

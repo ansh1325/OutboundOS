@@ -1,0 +1,906 @@
+his <!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Campaigns, Rules &amp; Analytics Studio | OutboundOS</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Plus Jakarta Sans', sans-serif; }
+        .mono { font-family: 'JetBrains Mono', monospace; }
+        .glass { background: rgba(15, 23, 42, 0.84); backdrop-filter: blur(12px); border: 1px solid rgba(255, 255, 255, 0.08); }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased flex flex-col">
+    <header class="border-b border-slate-800 bg-slate-900/70 sticky top-0 z-50 backdrop-blur-md">
+        <div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
+            <div class="flex items-center space-x-3">
+                <a href="/" class="h-9 w-9 rounded-xl bg-gradient-to-tr from-blue-600 to-emerald-500 flex items-center justify-center font-black text-lg text-white shadow-lg shadow-blue-500/20">
+                    🎯
+                </a>
+                <div>
+                    <span class="font-extrabold text-base tracking-tight text-white flex items-center gap-2">
+                        Campaigns, Rules &amp; Analytics
+                        <span class="text-[10px] uppercase font-bold tracking-widest px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30">Unlimited Scale</span>
+                    </span>
+                    <span class="text-xs text-slate-400 block -mt-0.5">Per-Campaign Targeting &amp; Rules • Unlimited Inbox Pools • Auto GIF / Image Follow-Ups</span>
+                </div>
+            </div>
+
+            <div class="flex items-center flex-wrap gap-2 text-xs">
+                <button onclick="openNewCampaignModal()" class="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold shadow-md shadow-blue-600/25 transition">+ New Campaign</button>
+                <button onclick="openPoolModal()" class="px-3 py-1.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/40 font-semibold transition">📥 Scale Mail Pool</button>
+                <a href="/followups" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold">📨 Follow-ups</a>
+                <a href="/social" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-fuchsia-300 border border-slate-700 font-semibold">📱 Social</a>
+                <a href="/dot" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-700 font-semibold">🤖 Dot</a>
+                <a href="/" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold">Dashboard</a>
+            </div>
+        </div>
+    </header>
+
+    <main class="flex-1 max-w-7xl w-full mx-auto px-6 py-6 space-y-6">
+        <div id="toastBanner" class="hidden rounded-2xl border border-emerald-500/40 bg-emerald-950/50 px-4 py-3 text-xs text-emerald-200 font-semibold flex items-center justify-between">
+            <span id="toastMessage"></span>
+            <button onclick="hideToast()" class="text-emerald-300 hover:text-white">✕</button>
+        </div>
+
+        <!-- Global Analytics Scorecards -->
+        <section class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
+            <div class="glass p-4 rounded-2xl">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Campaigns</div>
+                <div id="ovCampaigns" class="text-2xl font-extrabold text-white mt-1">0</div>
+                <div id="ovCampaignsSub" class="text-[11px] text-slate-400 mt-0.5">0 active • 0 leads</div>
+            </div>
+            <div class="glass p-4 rounded-2xl">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Mail Pool Scale</div>
+                <div id="ovPool" class="text-2xl font-extrabold text-emerald-400 mt-1">0</div>
+                <div id="ovPoolSub" class="text-[11px] text-slate-400 mt-0.5">0/d capacity • 0 today</div>
+            </div>
+            <div class="glass p-4 rounded-2xl">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Delivery Rate</div>
+                <div id="ovDelivery" class="text-2xl font-extrabold text-blue-400 mt-1">100%</div>
+                <div id="ovDeliverySub" class="text-[11px] text-slate-400 mt-0.5">0 sent emails</div>
+            </div>
+            <div class="glass p-4 rounded-2xl">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Human Reply Rate</div>
+                <div id="ovReply" class="text-2xl font-extrabold text-indigo-400 mt-1">0%</div>
+                <div id="ovReplySub" class="text-[11px] text-slate-400 mt-0.5">0 replies / 0 contacted</div>
+            </div>
+            <div class="glass p-4 rounded-2xl">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Conversion Rate</div>
+                <div id="ovConv" class="text-2xl font-extrabold text-amber-400 mt-1">0%</div>
+                <div id="ovConvSub" class="text-[11px] text-slate-400 mt-0.5">0 booked/won • $0</div>
+            </div>
+            <div class="glass p-4 rounded-2xl">
+                <div class="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Bounce Shield</div>
+                <div id="ovBounce" class="text-2xl font-extrabold text-emerald-400 mt-1">0%</div>
+                <div id="ovBounceSub" class="text-[11px] text-slate-400 mt-0.5">0 bounces • 0 opt-outs</div>
+            </div>
+        </section>
+
+        <!-- Inbox Tag Capacity Strip -->
+        <section class="glass rounded-2xl px-5 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="flex items-center gap-2 flex-wrap">
+                <span class="font-bold text-slate-300 uppercase tracking-wider text-[11px]">Inbox Pools by Tag:</span>
+                <div id="tagBreakdownPills" class="flex items-center gap-2 flex-wrap text-[11px]">
+                    <span class="text-slate-500">Loading pools...</span>
+                </div>
+            </div>
+            <button onclick="openPoolModal()" class="text-blue-400 hover:text-blue-300 font-semibold">Manage / Bulk-Tag Unlimited Inboxes →</button>
+        </section>
+
+        <!-- Main Studio Split: Campaign List + Detailed Analytics/Rules/Media Inspector -->
+        <section class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <!-- Left: All Campaigns + Rate Leaderboard -->
+            <div class="lg:col-span-5 glass rounded-2xl p-5 space-y-4">
+                <div class="flex items-center justify-between">
+                    <div>
+                        <h2 class="text-sm font-bold uppercase tracking-wider text-slate-200">All Campaigns</h2>
+                        <p class="text-xs text-slate-400">Select a campaign to inspect rates, rules &amp; auto GIF/image vault.</p>
+                    </div>
+                    <button onclick="loadStudio(selectedCampaignId)" class="text-xs text-blue-400 hover:text-blue-300 font-semibold">↻ Refresh</button>
+                </div>
+                <div id="campaignsList" class="space-y-3">
+                    <div class="text-xs text-slate-500 py-8 text-center">Loading campaign analytics...</div>
+                </div>
+            </div>
+
+            <!-- Right: Selected Campaign Analytics + Rules + Auto GIF/Image Studio -->
+            <div class="lg:col-span-7 space-y-6">
+                <div id="inspectorEmpty" class="glass rounded-2xl p-10 text-center text-sm text-slate-400">
+                    Select a campaign on the left or click <strong class="text-white">+ New Campaign</strong> to configure audience rules, analytics, and GIF/image automation.
+                </div>
+
+                <div id="inspectorPane" class="hidden space-y-6">
+                    <!-- Campaign Header + Tabs -->
+                    <div class="glass rounded-2xl p-5 space-y-4">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div>
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <h2 id="insTitle" class="text-lg font-extrabold text-white">Campaign</h2>
+                                    <span id="insStatusBadge" class="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">ACTIVE</span>
+                                    <span id="insHealthBadge" class="text-[10px] uppercase font-bold px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30">HEALTHY</span>
+                                </div>
+                                <p id="insSubtitle" class="text-xs text-slate-400 mt-1"></p>
+                            </div>
+                            <div class="flex items-center gap-2 text-xs">
+                                <button id="insToggleStatusBtn" onclick="toggleSelectedCampaignStatus()" class="px-3 py-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/35 text-amber-300 border border-amber-500/40 font-semibold">Pause</button>
+                                <button onclick="switchTab('analytics')" id="tabBtnAnalytics" class="px-3 py-1.5 rounded-xl bg-blue-600 text-white font-bold">📊 Analytics</button>
+                                <button onclick="switchTab('rules')" id="tabBtnRules" class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 font-semibold">⚙️ Rules</button>
+                                <button onclick="switchTab('media')" id="tabBtnMedia" class="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 font-semibold">🎞️ GIF &amp; Images</button>
+                            </div>
+                        </div>
+
+                        <!-- Quick KPI Strip -->
+                        <div class="grid grid-cols-3 sm:grid-cols-6 gap-2.5 text-center">
+                            <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5">
+                                <div class="text-[10px] text-slate-400 uppercase">Delivery</div>
+                                <div id="insDeliv" class="text-base font-extrabold text-blue-400">100%</div>
+                            </div>
+                            <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5">
+                                <div class="text-[10px] text-slate-400 uppercase">Reply Rate</div>
+                                <div id="insReplyRate" class="text-base font-extrabold text-indigo-400">0%</div>
+                            </div>
+                            <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5">
+                                <div class="text-[10px] text-slate-400 uppercase">Positive %</div>
+                                <div id="insPosRate" class="text-base font-extrabold text-emerald-400">0%</div>
+                            </div>
+                            <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5">
+                                <div class="text-[10px] text-slate-400 uppercase">Booked / Won %</div>
+                                <div id="insConvRate" class="text-base font-extrabold text-amber-400">0%</div>
+                            </div>
+                            <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5">
+                                <div class="text-[10px] text-slate-400 uppercase">Bounce %</div>
+                                <div id="insBounceRate" class="text-base font-extrabold text-rose-400">0%</div>
+                            </div>
+                            <div class="bg-slate-900/70 border border-slate-800 rounded-xl p-2.5">
+                                <div class="text-[10px] text-slate-400 uppercase">Pool Today</div>
+                                <div id="insPoolToday" class="text-base font-extrabold text-white">0 / 0</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- TAB 1: Analytics & Funnel -->
+                    <div id="tabAnalytics" class="space-y-5">
+                        <div class="glass rounded-2xl p-5 space-y-4">
+                            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Pipeline Funnel &amp; Success Rates</h3>
+                            <div id="insFunnelBars" class="space-y-2.5 text-xs"></div>
+                        </div>
+
+                        <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+                            <div class="glass rounded-2xl p-5 space-y-3">
+                                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Step-by-Step Touch Funnel</h3>
+                                <div id="insStepTable" class="text-xs"></div>
+                            </div>
+                            <div class="glass rounded-2xl p-5 space-y-3">
+                                <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Top Angles &amp; Subjects</h3>
+                                <div id="insAnglesList" class="text-xs space-y-2"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- TAB 2: Specific Campaign Rules -->
+                    <form id="tabRules" onsubmit="saveCampaignRules(event)" class="hidden glass rounded-2xl p-5 space-y-4 text-xs">
+                        <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                            <div>
+                                <h3 class="text-sm font-bold text-white">Campaign Rules &amp; Audience Targeting</h3>
+                                <p class="text-[11px] text-slate-400">Every rule below enforces isolation across prompt writing, timing, pool selection, and follow-ups.</p>
+                            </div>
+                            <button type="submit" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold">💾 Save Rules</button>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Campaign Name</label>
+                                <input id="ruleName" type="text" required class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                            </div>
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Buyer Persona Type</label>
+                                <select id="ruleAudienceType" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                    <option value="local_trades">Home Services &amp; Local Trades</option>
+                                    <option value="saas_founders">SaaS &amp; Tech Founders</option>
+                                    <option value="ecommerce_brands">E-Commerce &amp; DTC Brands</option>
+                                    <option value="agencies_consultants">Agencies &amp; Consultants</option>
+                                    <option value="job_search">Job Search &amp; Internships</option>
+                                    <option value="custom">Custom B2B Persona</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">What Are We Offering?</label>
+                                <input id="ruleOffer" type="text" required class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                            </div>
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Target ICP (Type of People)</label>
+                                <input id="ruleIcp" type="text" required class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Target Geography</label>
+                                <input id="ruleLocation" type="text" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                            </div>
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Inbox Pool Tag</label>
+                                <input id="ruleAccountTag" type="text" placeholder="general / saas / career" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                            </div>
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Follow-Ups (1-4)</label>
+                                <select id="ruleFollowups" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                    <option value="1">1 Follow-up (2 touches)</option>
+                                    <option value="2">2 Follow-ups (3 touches)</option>
+                                    <option value="3">3 Follow-ups (4 touches)</option>
+                                    <option value="4">4 Follow-ups (5 touches)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Campaign Daily Cap</label>
+                                <input id="ruleDailyCap" type="number" min="0" max="50000" placeholder="0 = unlimited" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Min Lead Score (0-100)</label>
+                                <input id="ruleMinScore" type="number" min="0" max="100" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                            </div>
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Window Start Hour</label>
+                                <input id="ruleWinStart" type="number" step="0.5" min="0" max="23" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                            </div>
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Window End Hour</label>
+                                <input id="ruleWinEnd" type="number" step="0.5" min="1" max="24" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                            </div>
+                            <div>
+                                <label class="block text-slate-300 font-semibold mb-1">Conversion Goal</label>
+                                <select id="ruleGoal" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                                    <option value="meeting_booked">Meeting Booked</option>
+                                    <option value="self_serve_trial">Self-Serve Trial / Link</option>
+                                    <option value="demo_reply">Demo / Walkthrough Reply</option>
+                                    <option value="interview_booked">Interview / Role Reply</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-slate-300 font-semibold mb-1">Specific AI Copy &amp; Campaign Instructions</label>
+                            <textarea id="ruleCustomCopy" rows="3" placeholder="e.g., Mention our live preview link only on follow-up #2, focus strictly on Shopify checkout recovery, keep emails under 75 words." class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white"></textarea>
+                        </div>
+
+                        <div class="flex flex-wrap gap-5 pt-1">
+                            <label class="flex items-center gap-2 text-slate-300 cursor-pointer">
+                                <input id="ruleStrictPool" type="checkbox" class="rounded bg-slate-900 border-slate-700">
+                                <span>Strict Inbox Pool Isolation (never spill into untagged accounts)</span>
+                            </label>
+                            <label class="flex items-center gap-2 text-slate-300 cursor-pointer">
+                                <input id="ruleOnePerArea" type="checkbox" class="rounded bg-slate-900 border-slate-700">
+                                <span>One Company Per Area Exclusivity</span>
+                            </label>
+                            <label class="flex items-center gap-2 text-slate-300 cursor-pointer">
+                                <input id="ruleSundays" type="checkbox" class="rounded bg-slate-900 border-slate-700">
+                                <span>Allow Sunday Dispatch</span>
+                            </label>
+                        </div>
+                    </form>
+
+                    <!-- TAB 3: Automatic GIF & Image Vault -->
+                    <div id="tabMedia" class="hidden glass rounded-2xl p-5 space-y-5 text-xs">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                            <div>
+                                <h3 class="text-sm font-bold text-white">Automatic GIF &amp; Image Delivery</h3>
+                                <p class="text-[11px] text-slate-400">Automatically embeds or attaches selected GIFs/images in outbound emails (zero tracking pixels). Best deliverability: Touch 2 &amp; 3 follow-ups.</p>
+                            </div>
+                            <button onclick="saveMediaSettings()" class="px-4 py-2 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-bold">💾 Save Media Rules</button>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-slate-900/60 p-4 rounded-xl border border-slate-800">
+                            <div class="flex items-center gap-2.5">
+                                <input id="mediaEnabledCheck" type="checkbox" class="h-4 w-4 rounded bg-slate-950 border-slate-700">
+                                <label for="mediaEnabledCheck" class="font-bold text-white cursor-pointer">Enable Auto GIF/Image Sending</label>
+                            </div>
+                            <div>
+                                <label class="block text-slate-400 font-semibold mb-1">MIME Delivery Mode</label>
+                                <select id="mediaModeSelect" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white">
+                                    <option value="inline">Inline GIF / Image (CID in Email Body)</option>
+                                    <option value="attachment">File Attachment (Standard)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-slate-400 font-semibold mb-1">Image Alt / Caption</label>
+                                <input id="mediaCaptionInput" type="text" placeholder="Live workflow walkthrough GIF" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white">
+                            </div>
+                        </div>
+
+                        <div>
+                            <label class="block text-slate-300 font-semibold mb-2">Which Sequence Touches Include GIF / Image Automatically?</label>
+                            <div class="flex flex-wrap gap-3">
+                                <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer"><input type="checkbox" class="mediaStepChk" value="1"> Touch 1 (First Email)</label>
+                                <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer"><input type="checkbox" class="mediaStepChk" value="2"> Touch 2 (Recommended)</label>
+                                <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer"><input type="checkbox" class="mediaStepChk" value="3"> Touch 3</label>
+                                <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer"><input type="checkbox" class="mediaStepChk" value="4"> Touch 4</label>
+                                <label class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer"><input type="checkbox" class="mediaStepChk" value="5"> Touch 5</label>
+                            </div>
+                        </div>
+
+                        <!-- Upload Custom GIF/Image -->
+                        <form onsubmit="uploadCampaignMedia(event)" class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 bg-slate-900/60 p-3.5 rounded-xl border border-slate-800">
+                            <input id="mediaFileInput" type="file" accept=".gif,.png,.jpg,.jpeg,.webp,image/gif,image/png,image/jpeg,image/webp" required class="flex-1 text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-blue-600 file:text-white file:font-semibold">
+                            <button type="submit" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold">⬆️ Upload GIF / Image (≤ 4 MB)</button>
+                        </form>
+
+                        <!-- Active Campaign Media Gallery -->
+                        <div class="space-y-2">
+                            <h4 class="font-bold text-slate-300 uppercase tracking-wider text-[11px]">Attached Media for This Campaign</h4>
+                            <div id="campaignMediaGallery" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div class="text-slate-500">No media attached yet.</div>
+                            </div>
+                        </div>
+
+                        <!-- 1-Click Built-in Demo Media Library -->
+                        <div class="space-y-2 pt-2 border-t border-slate-800">
+                            <h4 class="font-bold text-slate-300 uppercase tracking-wider text-[11px]">1-Click Attach Built-In Demo GIF &amp; Images</h4>
+                            <div id="builtinMediaGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-3"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- New Campaign Modal -->
+    <div id="newCampaignModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-2xl w-full p-6 space-y-4 shadow-2xl my-8 text-xs">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                <h3 class="text-base font-bold text-white">🎯 Create Specialized Campaign</h3>
+                <button onclick="closeNewCampaignModal()" class="h-8 w-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕</button>
+            </div>
+            <form onsubmit="submitNewCampaign(event)" class="space-y-3.5">
+                <div>
+                    <label class="block text-slate-300 font-semibold mb-1.5">1. Pick Target Audience Type (Auto-Fills Best Defaults)</label>
+                    <div id="presetPickerGrid" class="grid grid-cols-2 sm:grid-cols-3 gap-2"></div>
+                    <input type="hidden" id="newAudienceType" value="saas_founders">
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                        <label class="block text-slate-300 font-semibold mb-1">Campaign Name</label>
+                        <input id="newCampName" type="text" required class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                    </div>
+                    <div>
+                        <label class="block text-slate-300 font-semibold mb-1">Target Location</label>
+                        <input id="newCampLoc" type="text" value="United States" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-slate-300 font-semibold mb-1">Offer Description</label>
+                    <input id="newCampOffer" type="text" required class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                </div>
+                <div>
+                    <label class="block text-slate-300 font-semibold mb-1">Ideal Buyer / People Profile (ICP)</label>
+                    <input id="newCampIcp" type="text" required class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white">
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div>
+                        <label class="block text-slate-300 font-semibold mb-1">Inbox Tag Pool</label>
+                        <input id="newCampTag" type="text" value="general" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                    </div>
+                    <div>
+                        <label class="block text-slate-300 font-semibold mb-1">Follow-ups (1-4)</label>
+                        <input id="newCampFollowups" type="number" min="1" max="4" value="4" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                    </div>
+                    <div>
+                        <label class="block text-slate-300 font-semibold mb-1">Daily Cap (0=Max)</label>
+                        <input id="newCampCap" type="number" min="0" value="0" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                    </div>
+                    <div>
+                        <label class="block text-slate-300 font-semibold mb-1">Min Lead Score</label>
+                        <input id="newCampMinScore" type="number" min="0" max="100" value="0" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-slate-300 font-semibold mb-1">Campaign Specific Copy / AI Rules</label>
+                    <textarea id="newCampRules" rows="2" placeholder="Optional custom writing guidelines or positioning rules for this audience..." class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-white"></textarea>
+                </div>
+                <div class="flex flex-wrap items-center gap-4 pt-1">
+                    <label class="flex items-center gap-2 text-slate-200 cursor-pointer">
+                        <input id="newCampMediaOn" type="checkbox" class="rounded">
+                        <span>Attach Built-In Demo GIF (`outboundos-demo.gif`) on Touch 2 &amp; 3</span>
+                    </label>
+                    <label class="flex items-center gap-2 text-slate-200 cursor-pointer">
+                        <input id="newCampHunt" type="checkbox" class="rounded">
+                        <span>Start Lead Discovery Immediately</span>
+                    </label>
+                </div>
+                <div class="pt-3 border-t border-slate-800 flex justify-end gap-2">
+                    <button type="button" onclick="closeNewCampaignModal()" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-300">Cancel</button>
+                    <button type="submit" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 font-bold text-white">Create Campaign</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Unlimited Mail Pool Scale & Bulk Tag Modal -->
+    <div id="poolModal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm overflow-y-auto">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-2xl w-full p-6 space-y-5 shadow-2xl my-8 text-xs">
+            <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div>
+                    <h3 class="text-base font-bold text-white">📥 Scale Unlimited Email Accounts &amp; Pool Tags</h3>
+                    <p class="text-[11px] text-slate-400">Import hundreds of inboxes in one transaction or route whole inbox groups onto specific campaign tags.</p>
+                </div>
+                <button onclick="closePoolModal()" class="h-8 w-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕</button>
+            </div>
+
+            <!-- Bulk Re-Tag by Pool -->
+            <form onsubmit="submitBulkReTag(event)" class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-3">
+                <div class="font-bold text-slate-200">Move Entire Tag Pool → Another Campaign Tag</div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <input id="retagFrom" type="text" required placeholder="From tag (e.g. general)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                    <input id="retagTo" type="text" required placeholder="New tag (e.g. saas)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                    <button type="submit" class="rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-2">Bulk Move Tag</button>
+                </div>
+            </form>
+
+            <!-- Bulk Import Inboxes directly to a Campaign Tag -->
+            <form onsubmit="submitBulkImportPool(event)" class="bg-slate-950/80 border border-slate-800 rounded-2xl p-4 space-y-3">
+                <div class="font-bold text-slate-200">Bulk Import New Accounts (Single Fast Transaction)</div>
+                <textarea id="poolImportRaw" rows="4" required placeholder="sender1@domain.com,app_password_1,Ansh&#10;sender2@domain.com,app_password_2,Ansh" class="w-full bg-slate-900 border border-slate-700 rounded-xl p-3 text-white mono text-[11px]"></textarea>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <input id="poolImportTag" type="text" value="general" placeholder="tag (general/saas/ecom)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                    <select id="poolImportWarmup" class="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-white">
+                        <option value="0">Aged (Full 30/d)</option>
+                        <option value="28" selected>Fresh Warmup Ramp</option>
+                    </select>
+                    <input id="poolImportBackup" type="number" min="0" value="0" placeholder="Reserve backups" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white mono">
+                    <button type="submit" class="rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2">Import Inboxes</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        let studioData = null;
+        let selectedCampaignId = null;
+
+        function esc(s) {
+            return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+        }
+        function showToast(msg, isError = false) {
+            const b = document.getElementById("toastBanner");
+            const m = document.getElementById("toastMessage");
+            b.className = `rounded-2xl border px-4 py-3 text-xs font-semibold flex items-center justify-between ${isError ? "border-rose-500/40 bg-rose-950/60 text-rose-200" : "border-emerald-500/40 bg-emerald-950/50 text-emerald-200"}`;
+            m.innerText = msg;
+            b.classList.remove("hidden");
+        }
+        function hideToast() { document.getElementById("toastBanner").classList.add("hidden"); }
+
+        async function loadStudio(keepCid = null) {
+            const res = await fetch("/api/campaigns/analytics");
+            studioData = await res.json();
+            renderOverview(studioData.overview || {});
+            renderCampaignList(studioData.campaigns || []);
+            const targetCid = keepCid || selectedCampaignId || (studioData.campaigns && studioData.campaigns[0] ? studioData.campaigns[0].id : null);
+            if (targetCid) await selectCampaign(targetCid);
+        }
+
+        function renderOverview(ov) {
+            document.getElementById("ovCampaigns").innerText = Number(ov.total_campaigns || 0);
+            document.getElementById("ovCampaignsSub").innerText = `${Number(ov.active_campaigns || 0)} active • ${Number(ov.total_leads || 0)} leads`;
+            document.getElementById("ovPool").innerText = Number(ov.pool_total_accounts || 0);
+            document.getElementById("ovPoolSub").innerText = `${Number(ov.pool_daily_capacity || 0)}/d cap • ${Number(ov.pool_sent_today || 0)} sent today`;
+            document.getElementById("ovDelivery").innerText = `${Number(ov.overall_delivery_rate_pct ?? 100)}%`;
+            document.getElementById("ovDeliverySub").innerText = `${Number(ov.total_emails_sent || 0)} emails delivered`;
+            document.getElementById("ovReply").innerText = `${Number(ov.overall_reply_rate_pct || 0)}%`;
+            document.getElementById("ovReplySub").innerText = `${Number(ov.total_replied || 0)} human / ${Number(ov.total_contacted || 0)} contacted`;
+            document.getElementById("ovConv").innerText = `${Number(ov.overall_conversion_rate_pct || 0)}%`;
+            document.getElementById("ovConvSub").innerText = `${Number(ov.total_conversions || 0)} booked/won • $${Number(ov.total_revenue_usd || 0)}`;
+            document.getElementById("ovBounce").innerText = `${Number(ov.overall_bounce_rate_pct || 0)}%`;
+            document.getElementById("ovBounceSub").innerText = `${Number(ov.total_bounced_leads || 0)} bounced • ${Number(ov.total_unsubscribed || 0)} opt-out`;
+
+            const pills = document.getElementById("tagBreakdownPills");
+            const tb = ov.tag_breakdown || {};
+            const keys = Object.keys(tb);
+            pills.innerHTML = keys.length ? keys.map(tag => {
+                const st = tb[tag];
+                return `<span class="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 mono text-slate-200">${esc(tag)}: <strong class="text-emerald-400">${Number(st.active || 0)}</strong> active (${Number(st.capacity_today || 0)}/d)</span>`;
+            }).join("") : `<span class="text-slate-500">No SMTP accounts connected yet.</span>`;
+        }
+
+        function renderCampaignList(list) {
+            const box = document.getElementById("campaignsList");
+            if (!list.length) {
+                box.innerHTML = `<div class="text-xs text-slate-500 py-6 text-center">No campaigns yet. Click + New Campaign.</div>`;
+                return;
+            }
+            box.innerHTML = list.map(c => {
+                const selected = Number(c.id) === Number(selectedCampaignId);
+                const r = c.rules || {};
+                const rates = c.rates || {};
+                const f = c.funnel || {};
+                const mediaBadge = r.media_enabled ? `<span class="px-1.5 py-0.5 rounded bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-500/30">🎞️ ${(c.media_files || []).length || 0}</span>` : "";
+                return `<div onclick="selectCampaign(${Number(c.id)})" class="cursor-pointer rounded-2xl p-4 border transition space-y-2 ${selected ? "bg-slate-800/80 border-blue-500/60 shadow-lg shadow-blue-950/30" : "bg-slate-900/60 border-slate-800 hover:border-slate-700"}">
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="font-bold text-white text-sm truncate">#${Number(c.id)} ${esc(c.name)}</span>
+                        <div class="flex items-center gap-1.5 text-[10px] shrink-0">
+                            ${mediaBadge}
+                            <span class="px-2 py-0.5 rounded uppercase font-bold ${c.status === 'active' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'}">${esc(c.status)}</span>
+                        </div>
+                    </div>
+                    <div class="text-[11px] text-slate-400 truncate">${esc(c.icp_description)} • ${esc(c.target_location)}</div>
+                    <div class="flex items-center justify-between text-[11px] pt-1 border-t border-slate-800/80">
+                        <span class="mono text-slate-300">tag:${esc(r.account_tag)} • ${Number(c.pool?.inboxes_assigned || 0)} inboxes</span>
+                        <span class="text-slate-200 font-semibold">${Number(f.contacted || 0)} reached • <span class="text-indigo-300">${Number(rates.reply_rate_pct || 0)}% reply</span> • <span class="text-amber-300">${Number(rates.conversion_rate_pct || 0)}% conv</span></span>
+                    </div>
+                </div>`;
+            }).join("");
+        }
+
+        async function selectCampaign(cid) {
+            selectedCampaignId = Number(cid);
+            renderCampaignList((studioData && studioData.campaigns) || []);
+            const res = await fetch(`/api/campaigns/${selectedCampaignId}/analytics`);
+            if (!res.ok) return;
+            const detail = await res.json();
+            const c = detail.campaign;
+            document.getElementById("inspectorEmpty").classList.add("hidden");
+            document.getElementById("inspectorPane").classList.remove("hidden");
+
+            document.getElementById("insTitle").innerText = `#${Number(c.id)} ${c.name}`;
+            document.getElementById("insSubtitle").innerText = `${c.offer_description} — ICP: ${c.icp_description} (${c.target_location || "Global"})`;
+            const stBadge = document.getElementById("insStatusBadge");
+            stBadge.innerText = String(c.status || "active").toUpperCase();
+            stBadge.className = `text-[10px] uppercase font-bold px-2 py-0.5 rounded-full border ${c.status === 'active' ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-amber-500/15 text-amber-300 border-amber-500/30'}`;
+            document.getElementById("insHealthBadge").innerText = String(c.health_flag || "healthy").toUpperCase();
+            document.getElementById("insToggleStatusBtn").innerText = c.status === "active" ? "⏸ Pause" : "▶ Activate";
+
+            const rt = c.rates || {};
+            document.getElementById("insDeliv").innerText = `${Number(rt.delivery_rate_pct ?? 100)}%`;
+            document.getElementById("insReplyRate").innerText = `${Number(rt.reply_rate_pct || 0)}%`;
+            document.getElementById("insPosRate").innerText = `${Number(rt.positive_rate_pct || 0)}%`;
+            document.getElementById("insConvRate").innerText = `${Number(rt.conversion_rate_pct || 0)}%`;
+            document.getElementById("insBounceRate").innerText = `${Number(rt.bounce_rate_pct || 0)}%`;
+            document.getElementById("insPoolToday").innerText = `${Number(c.pool?.sent_today || 0)} / ${Number(c.pool?.effective_daily_cap || 0)}`;
+
+            // Funnel bars
+            const f = c.funnel || {};
+            const baseDen = Math.max(1, Number(f.total_leads || 0));
+            const stages = [
+                ["Total Leads in Campaign", f.total_leads, "bg-slate-500"],
+                ["Ready Queue (Verified)", f.ready_queue, "bg-sky-500"],
+                ["Contacted (Unique Leads)", f.contacted, "bg-blue-500"],
+                ["Human Replies (Excl. Auto-Acks)", f.replied, "bg-indigo-500"],
+                ["Positive / Hot Interest", f.positive_interested, "bg-emerald-500"],
+                ["Conversions (Booked / Won / Trial)", f.conversions, "bg-amber-500"],
+            ];
+            document.getElementById("insFunnelBars").innerHTML = stages.map(([lbl, val, cls]) => {
+                const n = Number(val || 0);
+                const w = Math.min(100, Math.max(n > 0 ? 4 : 0, Math.round((n / baseDen) * 100)));
+                return `<div>
+                    <div class="flex justify-between mb-1"><span class="text-slate-300">${esc(lbl)}</span><span class="mono font-bold text-white">${n}</span></div>
+                    <div class="w-full h-2 bg-slate-900 rounded-full overflow-hidden"><div class="h-full ${cls}" style="width:${w}%"></div></div>
+                </div>`;
+            }).join("");
+
+            // Step table
+            const sf = c.step_funnel || [];
+            document.getElementById("insStepTable").innerHTML = `<table class="w-full text-left">
+                <thead><tr class="border-b border-slate-800 text-slate-400">
+                    <th class="py-1.5">Step</th><th class="py-1.5">Sent</th><th class="py-1.5">Bounces</th><th class="py-1.5">Replies</th><th class="py-1.5 text-right">Rate</th>
+                </tr></thead>
+                <tbody class="divide-y divide-slate-800/70">
+                    ${sf.map(s => `<tr>
+                        <td class="py-2 font-semibold text-white">Touch ${Number(s.step)}</td>
+                        <td class="py-2 mono">${Number(s.sent)}</td>
+                        <td class="py-2 mono text-rose-300">${Number(s.bounces)}</td>
+                        <td class="py-2 mono text-emerald-300">${Number(s.replies)}</td>
+                        <td class="py-2 mono text-right text-indigo-300 font-bold">${Number(s.reply_rate_pct)}%</td>
+                    </tr>`).join("")}
+                </tbody>
+            </table>`;
+
+            // Angles + Subjects
+            const angs = c.top_angles || [];
+            const subjs = detail.top_subjects || [];
+            document.getElementById("insAnglesList").innerHTML = [
+                ...(angs.map(a => `<div class="p-2 rounded-lg bg-slate-900/70 border border-slate-800 flex justify-between"><span>Angle: <strong class="text-white">${esc(a.angle_tag)}</strong></span><span class="mono text-emerald-300">${Number(a.replies)}/${Number(a.sends)} (${Number(a.reply_rate_pct)}%)</span></div>`)),
+                ...(subjs.slice(0, 3).map(s => `<div class="p-2 rounded-lg bg-slate-900/50 border border-slate-800/80 flex justify-between"><span class="truncate mr-2 text-slate-300">Subj: "${esc(s.subject)}"</span><span class="mono text-indigo-300 shrink-0">${Number(s.replies)}/${Number(s.sends)} (${Number(s.reply_rate_pct)}%)</span></div>`))
+            ].join("") || `<div class="text-slate-500">No outbound attribution data yet.</div>`;
+
+            // Populate Rules Editor
+            const r = c.rules || {};
+            document.getElementById("ruleName").value = c.name || "";
+            document.getElementById("ruleAudienceType").value = r.audience_type || "custom";
+            document.getElementById("ruleOffer").value = c.offer_description || "";
+            document.getElementById("ruleIcp").value = c.icp_description || "";
+            document.getElementById("ruleLocation").value = c.target_location || "";
+            document.getElementById("ruleAccountTag").value = r.account_tag || "general";
+            document.getElementById("ruleFollowups").value = String(r.followups_per_lead || 4);
+            document.getElementById("ruleDailyCap").value = Number(r.daily_cap_override || 0);
+            document.getElementById("ruleMinScore").value = Number(r.min_lead_score || 0);
+            const win = (r.send_windows && r.send_windows[0]) || [5.0, 12.0];
+            document.getElementById("ruleWinStart").value = win[0];
+            document.getElementById("ruleWinEnd").value = win[1];
+            document.getElementById("ruleGoal").value = r.conversion_goal || "meeting_booked";
+            document.getElementById("ruleCustomCopy").value = r.custom_copy_rules || "";
+            document.getElementById("ruleStrictPool").checked = !!r.strict_inbox_isolation;
+            document.getElementById("ruleOnePerArea").checked = !!r.one_company_per_area;
+            document.getElementById("ruleSundays").checked = !!r.allow_sundays;
+
+            // Populate Media Tab
+            document.getElementById("mediaEnabledCheck").checked = !!r.media_enabled;
+            document.getElementById("mediaModeSelect").value = r.media_mode || "inline";
+            document.getElementById("mediaCaptionInput").value = r.media_caption || "";
+            const mSteps = new Set((r.media_steps || [2, 3]).map(Number));
+            document.querySelectorAll(".mediaStepChk").forEach(chk => { chk.checked = mSteps.has(Number(chk.value)); });
+
+            renderMediaGallery(c.media_files || [], detail.builtin_media || []);
+        }
+
+        function renderMediaGallery(files, builtins) {
+            const gal = document.getElementById("campaignMediaGallery");
+            gal.innerHTML = files.length ? files.map(f => `
+                <div class="rounded-xl bg-slate-900/80 border border-slate-800 p-3 flex items-center gap-3">
+                    <img src="${esc(f.url)}?t=${Date.now()}" alt="${esc(f.filename)}" class="h-16 w-24 object-cover rounded-lg border border-slate-700 bg-slate-950 shrink-0">
+                    <div class="flex-1 min-w-0">
+                        <div class="font-bold text-white truncate">${esc(f.filename)}</div>
+                        <div class="text-[10px] text-slate-400 mono">${esc(f.mime_type)} • ${Math.round((Number(f.size_bytes || 0)) / 1024)} KB</div>
+                        <button type="button" onclick="deleteMediaFile('${esc(f.filename)}')" class="mt-1.5 text-[11px] text-rose-400 hover:text-rose-300 font-semibold">🗑️ Remove</button>
+                    </div>
+                </div>
+            `).join("") : `<div class="text-slate-500 col-span-2 p-4 rounded-xl bg-slate-900/40 border border-slate-800/80">No GIF/images attached to this campaign yet. Upload one above or 1-click attach a demo asset below.</div>`;
+
+            const bGrid = document.getElementById("builtinMediaGrid");
+            bGrid.innerHTML = (builtins || []).map(b => `
+                <div class="rounded-xl bg-slate-900/70 border border-slate-800 p-3 flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <img src="${esc(b.preview_url)}" alt="${esc(b.filename)}" class="h-12 w-16 object-cover rounded-lg border border-slate-700 shrink-0">
+                        <div class="min-w-0">
+                            <div class="font-semibold text-white truncate">${esc(b.label)}</div>
+                            <div class="text-[10px] text-slate-400 mono">${esc(b.filename)} • ${Math.round((Number(b.size_bytes || 0)) / 1024)} KB</div>
+                        </div>
+                    </div>
+                    <button type="button" onclick="attachBuiltinMedia('${esc(b.filename)}')" class="px-2.5 py-1.5 rounded-lg bg-fuchsia-600/25 hover:bg-fuchsia-600/40 text-fuchsia-200 border border-fuchsia-500/40 font-bold shrink-0">+ Attach</button>
+                </div>
+            `).join("");
+        }
+
+        function switchTab(tab) {
+            ["analytics", "rules", "media"].forEach(t => {
+                document.getElementById(`tab${t.charAt(0).toUpperCase() + t.slice(1)}`).classList.toggle("hidden", t !== tab);
+                const btn = document.getElementById(`tabBtn${t.charAt(0).toUpperCase() + t.slice(1)}`);
+                btn.className = t === tab ? "px-3 py-1.5 rounded-xl bg-blue-600 text-white font-bold" : "px-3 py-1.5 rounded-xl bg-slate-800 text-slate-300 font-semibold";
+            });
+        }
+
+        async function saveCampaignRules(e) {
+            e.preventDefault();
+            if (!selectedCampaignId) return;
+            const audType = document.getElementById("ruleAudienceType").value;
+            const payload = {
+                name: document.getElementById("ruleName").value,
+                audience_type: audType,
+                campaign_mode: audType === "local_trades" ? "missed_call_restoration" : (audType === "job_search" ? "job_search" : "general_b2b"),
+                offer_description: document.getElementById("ruleOffer").value,
+                icp_description: document.getElementById("ruleIcp").value,
+                target_location: document.getElementById("ruleLocation").value,
+                account_tag: document.getElementById("ruleAccountTag").value,
+                followups_per_lead: Number(document.getElementById("ruleFollowups").value || 4),
+                daily_cap_override: Number(document.getElementById("ruleDailyCap").value || 0),
+                min_lead_score: Number(document.getElementById("ruleMinScore").value || 0),
+                send_windows: [[Number(document.getElementById("ruleWinStart").value || 5), Number(document.getElementById("ruleWinEnd").value || 12)]],
+                conversion_goal: document.getElementById("ruleGoal").value,
+                custom_copy_rules: document.getElementById("ruleCustomCopy").value,
+                strict_inbox_isolation: document.getElementById("ruleStrictPool").checked,
+                one_company_per_area: document.getElementById("ruleOnePerArea").checked,
+                allow_sundays: document.getElementById("ruleSundays").checked,
+                allow_career_roles: audType === "job_search",
+            };
+            const res = await fetch(`/api/campaigns/${selectedCampaignId}/rules`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            if (res.ok) {
+                showToast("Saved campaign rules & audience targeting.");
+                await loadStudio(selectedCampaignId);
+            } else {
+                showToast("Failed saving campaign rules.", true);
+            }
+        }
+
+        async function saveMediaSettings() {
+            if (!selectedCampaignId) return;
+            const steps = [];
+            document.querySelectorAll(".mediaStepChk:checked").forEach(c => steps.push(Number(c.value)));
+            const res = await fetch(`/api/campaigns/${selectedCampaignId}/rules`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    media_enabled: document.getElementById("mediaEnabledCheck").checked,
+                    media_mode: document.getElementById("mediaModeSelect").value,
+                    media_caption: document.getElementById("mediaCaptionInput").value,
+                    media_steps: steps.length ? steps : [2, 3],
+                }),
+            });
+            if (res.ok) {
+                showToast("Saved automatic GIF & image delivery rules.");
+                await loadStudio(selectedCampaignId);
+            } else {
+                showToast("Failed saving media rules.", true);
+            }
+        }
+
+        async function uploadCampaignMedia(e) {
+            e.preventDefault();
+            if (!selectedCampaignId) return;
+            const fEl = document.getElementById("mediaFileInput");
+            if (!fEl.files || !fEl.files.length) return;
+            const fd = new FormData();
+            fd.append("file", fEl.files[0]);
+            fd.append("enable_media", "true");
+            const res = await fetch(`/api/campaigns/${selectedCampaignId}/media`, { method: "POST", body: fd });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+                fEl.value = "";
+                showToast(`Uploaded ${data.file.filename} and activated auto-media!`);
+                await loadStudio(selectedCampaignId);
+            } else {
+                showToast(data.detail || "Upload failed.", true);
+            }
+        }
+
+        async function attachBuiltinMedia(assetName) {
+            if (!selectedCampaignId) return;
+            const res = await fetch(`/api/campaigns/${selectedCampaignId}/media/builtin`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ asset_name: assetName, enable_media: true }),
+            });
+            if (res.ok) {
+                showToast(`Attached ${assetName} cleanly & enabled auto-media.`);
+                await loadStudio(selectedCampaignId);
+            } else {
+                showToast("Could not attach asset.", true);
+            }
+        }
+
+        async function deleteMediaFile(fname) {
+            if (!selectedCampaignId) return;
+            const res = await fetch(`/api/campaigns/${selectedCampaignId}/media/${encodeURIComponent(fname)}`, { method: "DELETE" });
+            if (res.ok) {
+                showToast(`Removed ${fname}.`);
+                await loadStudio(selectedCampaignId);
+            }
+        }
+
+        async function toggleSelectedCampaignStatus() {
+            if (!selectedCampaignId || !studioData) return;
+            const cur = (studioData.campaigns || []).find(c => Number(c.id) === selectedCampaignId);
+            const nextStatus = (cur && cur.status === "active") ? "paused" : "active";
+            const res = await fetch(`/api/campaigns/${selectedCampaignId}/status`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ status: nextStatus }),
+            });
+            if (res.ok) {
+                showToast(`Campaign #${selectedCampaignId} set to ${nextStatus}.`);
+                await loadStudio(selectedCampaignId);
+            }
+        }
+
+        function openNewCampaignModal() {
+            const presets = (studioData && studioData.presets) || {};
+            const grid = document.getElementById("presetPickerGrid");
+            grid.innerHTML = Object.values(presets).map(p => `
+                <button type="button" onclick="pickNewPreset('${esc(p.key)}')" id="presetBtn_${esc(p.key)}" class="p-2.5 rounded-xl border text-left transition bg-slate-950 border-slate-800 hover:border-blue-500">
+                    <div class="font-bold text-white">${esc(p.label)}</div>
+                    <div class="text-[10px] text-slate-400 line-clamp-2 mt-0.5">${esc(p.audience_desc)}</div>
+                </button>
+            `).join("");
+            pickNewPreset("saas_founders");
+            document.getElementById("newCampaignModal").classList.remove("hidden");
+        }
+        function closeNewCampaignModal() { document.getElementById("newCampaignModal").classList.add("hidden"); }
+
+        function pickNewPreset(key) {
+            const p = ((studioData && studioData.presets) || {})[key];
+            if (!p) return;
+            document.getElementById("newAudienceType").value = p.key;
+            document.getElementById("newCampName").value = p.label;
+            document.getElementById("newCampOffer").value = p.default_offer;
+            document.getElementById("newCampIcp").value = p.default_icp;
+            document.getElementById("newCampTag").value = p.account_tag;
+            document.getElementById("newCampFollowups").value = p.followups_per_lead;
+            document.querySelectorAll("[id^='presetBtn_']").forEach(el => {
+                el.className = el.id === `presetBtn_${key}`
+                    ? "p-2.5 rounded-xl border text-left transition bg-blue-950/60 border-blue-500"
+                    : "p-2.5 rounded-xl border text-left transition bg-slate-950 border-slate-800 hover:border-slate-700";
+            });
+        }
+
+        async function submitNewCampaign(e) {
+            e.preventDefault();
+            const payload = {
+                audience_type: document.getElementById("newAudienceType").value,
+                name: document.getElementById("newCampName").value,
+                target_location: document.getElementById("newCampLoc").value,
+                offer_description: document.getElementById("newCampOffer").value,
+                icp_description: document.getElementById("newCampIcp").value,
+                account_tag: document.getElementById("newCampTag").value,
+                followups_per_lead: Number(document.getElementById("newCampFollowups").value || 4),
+                daily_cap_override: Number(document.getElementById("newCampCap").value || 0),
+                min_lead_score: Number(document.getElementById("newCampMinScore").value || 0),
+                custom_copy_rules: document.getElementById("newCampRules").value,
+                media_enabled: document.getElementById("newCampMediaOn").checked,
+                builtin_media_assets: document.getElementById("newCampMediaOn").checked ? ["outboundos-demo.gif"] : [],
+                launch_hunter: document.getElementById("newCampHunt").checked,
+            };
+            const res = await fetch("/api/campaigns", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+                closeNewCampaignModal();
+                showToast(`Created campaign #${data.campaign_id} cleanly!`);
+                await loadStudio(data.campaign_id);
+            } else {
+                showToast(data.detail || "Failed creating campaign.", true);
+            }
+        }
+
+        function openPoolModal() { document.getElementById("poolModal").classList.remove("hidden"); }
+        function closePoolModal() { document.getElementById("poolModal").classList.add("hidden"); }
+
+        async function submitBulkReTag(e) {
+            e.preventDefault();
+            const res = await fetch("/api/accounts/bulk-tag", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    from_tag: document.getElementById("retagFrom").value,
+                    account_tag: document.getElementById("retagTo").value,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+                closePoolModal();
+                showToast(`Re-tagged ${data.updated_count} account(s) to '${data.account_tag}'.`);
+                await loadStudio(selectedCampaignId);
+            } else {
+                showToast("Bulk tag update failed.", true);
+            }
+        }
+
+        async function submitBulkImportPool(e) {
+            e.preventDefault();
+            const res = await fetch("/api/accounts/bulk-import-text", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    raw_text: document.getElementById("poolImportRaw").value,
+                    provider: "auto",
+                    warmup_days: Number(document.getElementById("poolImportWarmup").value || 28),
+                    max_daily_limit: 30,
+                    account_tag: document.getElementById("poolImportTag").value || "general",
+                    reserve_backup_count: Number(document.getElementById("poolImportBackup").value || 0),
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+                closePoolModal();
+                showToast(`Imported ${data.imported || 0} inbox(es) cleanly!`);
+                await loadStudio(selectedCampaignId);
+            } else {
+                showToast(data.detail || "Bulk import failed.", true);
+            }
+        }
+
+        loadStudio();
+    </script>
+</body>
+</html>

@@ -168,6 +168,24 @@ class SequenceManager:
         return dead
 
     @staticmethod
+    def _get_campaign_sent_today_map(cursor) -> Dict[int, int]:
+        from core.account_pool import get_pacific_day_start_utc_str
+        pt_start = get_pacific_day_start_utc_str()
+        rows = cursor.execute(
+            """
+            SELECT l.campaign_id, COUNT(*) AS cnt
+            FROM outreach o
+            JOIN leads l ON l.id = o.lead_id
+            WHERE o.status = 'sent'
+              AND COALESCE(o.is_warmup, 0) = 0
+              AND o.sent_at >= ?
+            GROUP BY l.campaign_id
+            """,
+            (pt_start,),
+        ).fetchall()
+        return {int(r["campaign_id"]): int(r["cnt"]) for r in rows if r["campaign_id"] is not None}
+
+    @staticmethod
     def _handle_dispatch_failure(
         lead_id: int,
         outreach_id: int,
@@ -230,8 +248,11 @@ class SequenceManager:
 
             bounced_domains = self._get_dead_domains(cursor)
             bounced_emails = self._get_bounced_emails(cursor)
+            camp_sent_map = self._get_campaign_sent_today_map(cursor)
         finally:
             conn.close()
+
+        camp_pending_map: Dict[int, int] = {}
 
         sent_followups = 0
         held_outside_hours = 0
@@ -352,6 +373,7 @@ class SequenceManager:
 
         cad_wave = []
         cad_wave_accs: set = set()
+        # Dispatch all active accounts in one wave; bound concurrent SMTP sockets via semaphore so 1000+ pools never exhaust descriptors
         max_wave = max(1, active_cnt)
 
         async def _flush_cad_wave(has_more: bool = True):
@@ -359,22 +381,36 @@ class SequenceManager:
             if not cad_wave:
                 return
 
+            smtp_sem = asyncio.Semaphore(20)
+
             async def _send_cad_item(item, delay_offset: float):
-                if delay_offset > 0:
-                    await asyncio.sleep(delay_offset)
-                lid, l_latest, l_draft, l_assigned, l_pref, l_excl, l_in_reply_to, l_prof, l_shared = item
-                res_s = await safe_mailer.send_plain_email(
-                    to_email=l_latest["email"],
-                    subject=l_draft["subject"],
-                    body=l_draft["body"],
-                    in_reply_to=l_in_reply_to,
-                    preferred_account_id=l_pref,
-                    exclude_account_ids=l_excl,
-                    allowed_account_ids=l_prof["allowed_account_ids"],
-                    account_tag=l_prof["account_tag"],
-                    allow_shared_fallback=l_shared,
-                )
-                return item, res_s
+                async with smtp_sem:
+                    if delay_offset > 0:
+                        await asyncio.sleep(delay_offset)
+                    lid, l_latest, l_draft, l_assigned, l_pref, l_excl, l_in_reply_to, l_prof, l_shared = item
+                    from core.campaign_media import resolve_media_for_step
+                    media_spec = resolve_media_for_step(
+                        l_latest.get("campaign_id"),
+                        l_latest.get("strategy_json"),
+                        step=int(l_draft.get("sequence_step") or 2),
+                    )
+                    att_payload = [
+                        {**att, "allow_on_cold": True, "media_mode": media_spec["mode"], "caption": media_spec.get("caption", "")}
+                        for att in media_spec.get("attachments", [])
+                    ]
+                    res_s = await safe_mailer.send_plain_email(
+                        to_email=l_latest["email"],
+                        subject=l_draft["subject"],
+                        body=l_draft["body"],
+                        in_reply_to=l_in_reply_to,
+                        preferred_account_id=l_pref,
+                        exclude_account_ids=l_excl,
+                        allowed_account_ids=l_prof["allowed_account_ids"],
+                        account_tag=l_prof["account_tag"],
+                        allow_shared_fallback=l_shared,
+                        attachments=att_payload or None,
+                    )
+                    return item, res_s
 
             stagger_step = min(0.12, 4.5 / max(1, len(cad_wave))) if len(cad_wave) > 1 else 0.0
             results = await asyncio.gather(
@@ -660,6 +696,16 @@ class SequenceManager:
                             continue
                     draft["subject"], draft["body"] = qa_subj, qa_body
 
+                    from core.campaign_media import extract_campaign_rules
+                    rules_c = extract_campaign_rules(latest.get("strategy_json"))
+                    cid_c = latest.get("campaign_id")
+                    if cid_c is not None and rules_c["daily_cap_override"] > 0:
+                        used_c = camp_sent_map.get(int(cid_c), 0) + camp_pending_map.get(int(cid_c), 0)
+                        if used_c >= rules_c["daily_cap_override"]:
+                            print(f"[Cadence] Campaign #{cid_c} hit configured daily_cap_override={rules_c['daily_cap_override']}. Holding remaining follow-ups until tomorrow.")
+                            continue
+                        camp_pending_map[int(cid_c)] = camp_pending_map.get(int(cid_c), 0) + 1
+
                     print(f"[Cadence] Queueing Touch {next_step} follow-up to {latest['email']} ({latest['company_name']}) via account #{use_pref_acc}...")
                     cad_wave.append((lead_id, latest, draft, assigned_acc_id, use_pref_acc, excluded_acc_ids, in_reply_to_id, prof_cad, allow_shared_c))
                     cad_wave_accs.add(use_pref_acc)
@@ -724,8 +770,11 @@ class SequenceManager:
 
             bounced_domains = self._get_dead_domains(cursor)
             bounced_emails = self._get_bounced_emails(cursor)
+            camp_sent_map_t1 = self._get_campaign_sent_today_map(cursor)
         finally:
             conn.close()
+
+        camp_pending_t1: Dict[int, int] = {}
 
         def _exec_new_write(sql_ops):
             c_w = get_connection()
@@ -783,6 +832,10 @@ class SequenceManager:
                     return False
                 if strict_bounce_mode and conf_v < 70:
                     return False
+            from core.campaign_media import extract_campaign_rules
+            rules_rec = extract_campaign_rules(lead_rec.get("strategy_json"))
+            if rules_rec["min_lead_score"] > 0 and int(lead_rec.get("lead_score") or 0) < rules_rec["min_lead_score"]:
+                return False
             return True
 
         from zoneinfo import ZoneInfo
@@ -841,21 +894,35 @@ class SequenceManager:
             if not t1_wave:
                 return
 
+            smtp_sem = asyncio.Semaphore(20)
+
             async def _send_t1_item(item, delay_offset: float):
-                if delay_offset > 0:
-                    await asyncio.sleep(delay_offset)
-                ld, acc, excl_a, pr_n, allow_s = item
-                res_s = await safe_mailer.send_plain_email(
-                    to_email=ld["email"],
-                    subject=ld["subject"],
-                    body=ld["body"],
-                    preferred_account_id=acc["id"],
-                    exclude_account_ids=excl_a,
-                    allowed_account_ids=pr_n["allowed_account_ids"],
-                    account_tag=pr_n["account_tag"],
-                    allow_shared_fallback=allow_s,
-                )
-                return item, res_s
+                async with smtp_sem:
+                    if delay_offset > 0:
+                        await asyncio.sleep(delay_offset)
+                    ld, acc, excl_a, pr_n, allow_s = item
+                    from core.campaign_media import resolve_media_for_step
+                    media_spec = resolve_media_for_step(
+                        ld.get("campaign_id"),
+                        ld.get("strategy_json"),
+                        step=1,
+                    )
+                    att_payload = [
+                        {**att, "allow_on_cold": True, "media_mode": media_spec["mode"], "caption": media_spec.get("caption", "")}
+                        for att in media_spec.get("attachments", [])
+                    ]
+                    res_s = await safe_mailer.send_plain_email(
+                        to_email=ld["email"],
+                        subject=ld["subject"],
+                        body=ld["body"],
+                        preferred_account_id=acc["id"],
+                        exclude_account_ids=excl_a,
+                        allowed_account_ids=pr_n["allowed_account_ids"],
+                        account_tag=pr_n["account_tag"],
+                        allow_shared_fallback=allow_s,
+                        attachments=att_payload or None,
+                    )
+                    return item, res_s
 
             stagger_step = min(0.12, 4.5 / max(1, len(t1_wave))) if len(t1_wave) > 1 else 0.0
             results = await asyncio.gather(
@@ -1082,6 +1149,16 @@ class SequenceManager:
                     continue
             lead["subject"], lead["body"] = qa_subj, qa_body
 
+            from core.campaign_media import extract_campaign_rules
+            rules_t1 = extract_campaign_rules(lead.get("strategy_json"))
+            cid_t1 = lead.get("campaign_id")
+            if cid_t1 is not None and rules_t1["daily_cap_override"] > 0:
+                used_t1 = camp_sent_map_t1.get(int(cid_t1), 0) + camp_pending_t1.get(int(cid_t1), 0)
+                if used_t1 >= rules_t1["daily_cap_override"]:
+                    print(f"[DailyCycle] Campaign #{cid_t1} hit configured daily_cap_override={rules_t1['daily_cap_override']}. Holding new sends until tomorrow.")
+                    continue
+                camp_pending_t1[int(cid_t1)] = camp_pending_t1.get(int(cid_t1), 0) + 1
+
             print(f"[DailyCycle] Queueing Day 1 email to {lead['company_name']} via {account['email']}...")
             t1_wave.append((lead, account, excluded_accs, prof_new, allow_shared))
             t1_wave_accs.add(account["id"])
@@ -1132,6 +1209,9 @@ class SequenceManager:
         from core.llm_client import llm, llm_priority
         from core.clean_copywriter import sanitize_body, _safe_company_greeting, _safe_first_name, JARGON_PHRASES
         from core.campaign_profile import resolve_campaign_profile
+        from core.campaign_media import extract_campaign_rules
+        rules_fu = extract_campaign_rules(lead.get("strategy_json"))
+        custom_fu_rule = f"\nCAMPAIGN-SPECIFIC RULES: {rules_fu['custom_copy_rules']}" if rules_fu.get("custom_copy_rules") else ""
         profile = resolve_campaign_profile(
             campaign_id=lead.get("campaign_id"),
             icp=lead.get("icp_description") or "",
@@ -1193,7 +1273,7 @@ WHAT WE PREVIOUSLY SENT ON TOUCH 1:
 {orig_body or "(Initial outreach note)"}
 {f"\nVERIFIED WEBSITE DETAIL: {site_signal}\n" if site_signal else ""}
 STEP GOAL:
-{goal}
+{goal}{custom_fu_rule}
 
 {f"SECOND BRAIN ADAPTIVE MEMORY (APPLY WINNERS, AVOID PRUNED):\n{heuristics}" if heuristics else ""}
 

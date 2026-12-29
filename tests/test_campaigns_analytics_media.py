@@ -1,0 +1,526 @@
+import asyncio
+import email
+import json
+import os
+import tempfile
+import unittest
+from contextlib import contextmanager
+from email import policy
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app import app
+from config import settings
+from core.account_pool import account_pool
+from core.campaign_analytics import campaign_analytics
+from core.campaign_media import (
+    AUDIENCE_PRESETS,
+    extract_campaign_rules,
+    resolve_media_for_step,
+)
+from core.imap_poller import imap_poller
+from core.safe_mailer import safe_mailer
+from core.sequence_manager import sequence_manager
+from database import get_connection, init_db
+
+
+TINY_GIF89A = (
+    b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00"
+    b"!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00"
+    b"\x00\x02\x02D\x01\x00;"
+)
+
+
+@contextmanager
+def isolated_temp_db():
+    prev_db = settings.DATABASE_PATH
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        settings.DATABASE_PATH = str(Path(tmpdir) / "test_campaigns_suite.db")
+        account_pool.invalidate_cache()
+        init_db()
+        try:
+            yield tmpdir
+        finally:
+            account_pool.invalidate_cache()
+            settings.DATABASE_PATH = prev_db
+
+
+class TestCampaignsAnalyticsAndMedia(unittest.TestCase):
+    def test_unlimited_account_scaling_bulk_upsert_and_pool_tags(self):
+        with isolated_temp_db():
+            client = TestClient(app)
+            bulk_accounts = [
+                {
+                    "email": f"sender{i}@outreach{i % 25}.com",
+                    "smtp_user": f"sender{i}@outreach{i % 25}.com",
+                    "smtp_password": "app-password-secret",
+                    "smtp_host": "smtp.gmail.com",
+                    "smtp_port": 587,
+                    "display_name": f"Sender {i}",
+                    "is_warmup": 0,
+                    "daily_limit": 30,
+                    "account_tag": "saas" if i < 150 else "ecom",
+                    "is_backup": (i >= 240),
+                }
+                for i in range(250)
+            ]
+            res = client.post("/api/accounts/bulk", json={"accounts": bulk_accounts})
+            self.assertEqual(res.status_code, 200)
+            data = res.json()
+            self.assertTrue(data["success"])
+            self.assertEqual(data["count"], 250)
+
+            # Force created_at aged so all non-backup accounts expose full capacity cleanly
+            conn = get_connection()
+            conn.execute("UPDATE email_accounts SET created_at = '2025-01-01 00:00:00'")
+            conn.commit()
+            conn.close()
+            account_pool.invalidate_cache()
+
+            all_stats = client.get("/api/pool-stats?limit=50&offset=0").json()
+            self.assertEqual(all_stats["filtered_account_count"], 250)
+            self.assertEqual(len(all_stats["accounts"]), 50)
+            self.assertIn("saas", all_stats["tag_breakdown"])
+            self.assertEqual(all_stats["tag_breakdown"]["saas"]["active"], 150)
+            self.assertEqual(all_stats["tag_breakdown"]["ecom"]["active"], 90)
+            self.assertEqual(all_stats["tag_breakdown"]["ecom"]["backup"], 10)
+            self.assertGreaterEqual(all_stats["total_capacity_today"], 240 * 28)
+
+            stats_saas = client.get("/api/pool-stats?tag=saas&limit=50&offset=0").json()
+            self.assertEqual(stats_saas["filtered_account_count"], 150)
+            self.assertEqual(len(stats_saas["accounts"]), 50)
+
+            # Bulk re-tag ecom -> retail cleanly
+            retag = client.post(
+                "/api/accounts/bulk-tag",
+                json={"from_tag": "ecom", "account_tag": "retail"},
+            )
+            self.assertEqual(retag.status_code, 200)
+            self.assertEqual(retag.json()["updated_count"], 100)
+
+            full_stats = client.get("/api/pool-stats?summary_only=true").json()
+            self.assertEqual(full_stats["total_accounts"], 250)
+            self.assertEqual(len(full_stats["accounts"]), 0)
+            self.assertIn("retail", full_stats["tag_breakdown"])
+            self.assertEqual(full_stats["tag_breakdown"]["retail"]["total"], 100)
+
+            # Verify IMAP poller concurrency scales cleanly across 40 active accounts
+            polled_seen = []
+
+            async def _fake_poll(acc):
+                polled_seen.append(acc["id"])
+                return []
+
+            with patch.object(imap_poller, "poll_account", side_effect=_fake_poll):
+                conn = get_connection()
+                conn.execute("UPDATE email_accounts SET status = 'paused' WHERE id > 40")
+                conn.commit()
+                conn.close()
+                poll_out = asyncio.run(imap_poller.poll_all_accounts(skip_if_recent_seconds=0.0))
+            self.assertEqual(poll_out["accounts_checked"], 40)
+            self.assertEqual(len(polled_seen), 40)
+
+    def test_campaign_personas_rules_copy_injection_and_daily_cap(self):
+        with isolated_temp_db():
+            client = TestClient(app)
+
+            # Create specialized SaaS campaign with custom copy rules, followups=2, daily_cap=1, min_score=75
+            create_res = client.post(
+                "/api/campaigns",
+                json={
+                    "name": "SaaS Churn Shield",
+                    "audience_type": "saas_founders",
+                    "offer_description": "Automated SaaS Trial Recovery Engine",
+                    "icp_description": "B2B SaaS Founders",
+                    "target_location": "Austin, TX",
+                    "account_tag": "saas",
+                    "strict_inbox_isolation": True,
+                    "followups_per_lead": 2,
+                    "daily_cap_override": 1,
+                    "min_lead_score": 75,
+                    "custom_copy_rules": "Mention SOC2-free zero-install setup in sentence 2.",
+                    "media_enabled": True,
+                    "builtin_media_assets": ["outboundos-demo.gif"],
+                },
+            )
+            self.assertEqual(create_res.status_code, 200)
+            cid = create_res.json()["campaign_id"]
+            rules = extract_campaign_rules(create_res.json()["rules"])
+            self.assertEqual(rules["audience_type"], "saas_founders")
+            self.assertEqual(rules["followups_per_lead"], 2)
+            self.assertEqual(rules["max_cold_touches"], 3)
+            self.assertEqual(rules["daily_cap_override"], 1)
+            self.assertEqual(rules["min_lead_score"], 75)
+            self.assertIn("outboundos-demo.gif", rules["media_files"])
+
+            # Patch rules live
+            patch_res = client.patch(
+                f"/api/campaigns/{cid}/rules",
+                json={
+                    "followups_per_lead": 3,
+                    "min_lead_score": 70,
+                    "custom_copy_rules": "Highlight 1-click webhook setup and keep under 70 words.",
+                },
+            )
+            self.assertEqual(patch_res.status_code, 200)
+            self.assertEqual(patch_res.json()["rules"]["max_cold_touches"], 4)
+            self.assertEqual(patch_res.json()["rules"]["min_lead_score"], 70)
+
+            # Verify custom copy rules flow into generate_dynamic_touch1 & followups
+            seen_prompts = []
+
+            async def _fake_llm_json(prompt, system_prompt=""):
+                seen_prompts.append(prompt)
+                return {
+                    "subject": "quick q austin",
+                    "body": "Hi Sam,\n\nSaw Acme Cloud ships developer billing tools in Austin. It runs via 1-click webhook setup with zero app installs and we partner with one company per area.\n\nOpen to a quick look?\n\n- Ansh",
+                }
+
+            from core import clean_copywriter
+            with patch.object(clean_copywriter.llm, "generate_json", side_effect=_fake_llm_json):
+                t1 = asyncio.run(
+                    clean_copywriter.generate_dynamic_touch1(
+                        company_name="Acme Cloud",
+                        city="Austin, TX",
+                        decision_maker="Sam",
+                        offer="Automated SaaS Trial Recovery",
+                        icp="B2B SaaS Founders",
+                        strategy_json=patch_res.json()["rules"],
+                    )
+                )
+            self.assertTrue(any("Highlight 1-click webhook setup" in p for p in seen_prompts))
+            self.assertIn("quick q austin", t1["subject"])
+
+            # Verify daily_cap_override=1 & min_lead_score=70 enforce strictly during run_daily_outreach_cycle
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                """
+                INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, account_tag, created_at)
+                VALUES ('alex@saasout.io', 'Alex', 'alex@saasout.io', 'pw', 30, 0, 'active', 'saas', '2025-01-01 00:00:00')
+                """
+            )
+            acc_id = cur.lastrowid
+            # Lead 1: score 50 (< min_lead_score 70 -> skipped!)
+            # Lead 2: score 90 -> sent!
+            # Lead 3: score 85 -> held because daily_cap_override=1!
+            leads_seed = [
+                ("LowFit Software", "founder@lowfit.io", 50),
+                ("HighFit SaaS", "ceo@highfit.io", 90),
+                ("SecondFit SaaS", "cto@secondfit.io", 85),
+            ]
+            for name, mail, sc in leads_seed:
+                cur.execute(
+                    """
+                    INSERT INTO leads (campaign_id, company_name, website, email, location, status, lead_score, email_verification_status, email_confidence)
+                    VALUES (?, ?, ?, ?, 'Austin, TX', 'ready_for_outreach', ?, 'verified', 95)
+                    """,
+                    (cid, name, f"https://{mail.split('@')[1]}", mail, sc),
+                )
+                lid = cur.lastrowid
+                cur.execute(
+                    """
+                    INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status)
+                    VALUES (?, 'email', 'quick q austin', ?, 1, 'drafted')
+                    """,
+                    (
+                        lid,
+                        f"Hi there,\n\nSaw {name} offers cloud tools around Austin. Nothing disrupts your current stack and we only partner with one team per area.\n\nOpen to seeing a quick example?\n\n- Ansh",
+                    ),
+                )
+            conn.commit()
+            conn.close()
+            account_pool.invalidate_cache()
+
+            sent_calls = []
+
+            async def _fake_send_email(**kwargs):
+                sent_calls.append(kwargs)
+                return {"success": True, "account_id": acc_id, "message_id": f"<msg-{len(sent_calls)}@saasout.io>"}
+
+            from core import sequence_manager as sm_mod
+            with patch.object(sm_mod.safe_mailer, "send_plain_email", side_effect=_fake_send_email), \
+                 patch.object(sm_mod.safe_mailer, "wait_human_delay", return_value=None), \
+                 patch.object(imap_poller, "poll_all_accounts", return_value={"new_replies_found": 0}), \
+                 patch.object(sequence_manager, "_is_immediate_full_day_burst", return_value=True), \
+                 patch("core.timezone_helper.evaluate_prospect_send_timing", return_value={"allowed": True, "is_peak": True, "tier": 2, "reason": "Test peak"}), \
+                 patch("core.timezone_helper.should_hold_for_audience_peak", return_value=(False, "Test peak")):
+                cycle_res = asyncio.run(sequence_manager.run_daily_outreach_cycle())
+
+            self.assertEqual(cycle_res["new_leads_contacted"], 1)
+            self.assertEqual(len(sent_calls), 1)
+            self.assertEqual(sent_calls[0]["to_email"], "ceo@highfit.io")
+
+    def test_campaign_analytics_funnel_and_conversion_rates(self):
+        with isolated_temp_db():
+            client = TestClient(app)
+            c1 = client.post(
+                "/api/campaigns",
+                json={
+                    "name": "Plumbing Emergency Capture",
+                    "audience_type": "local_trades",
+                    "offer_description": "Missed call photo capture",
+                    "icp_description": "Plumbing shops",
+                },
+            ).json()["campaign_id"]
+            c2 = client.post(
+                "/api/campaigns",
+                json={
+                    "name": "Agency Partner Growth",
+                    "audience_type": "agencies_consultants",
+                    "offer_description": "White-label pipeline",
+                    "icp_description": "Marketing agencies",
+                    "account_tag": "agency",
+                },
+            ).json()["campaign_id"]
+
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, created_at) "
+                "VALUES ('ops@testmail.io', 'Ansh', 'ops@testmail.io', 'pw', 30, 0, 'active', '2025-01-01 00:00:00')"
+            )
+            acc_id = cur.lastrowid
+
+            # Seed 10 leads in Campaign 1 (8 contacted statuses + 2 ready)
+            statuses_c1 = [
+                "ready_for_outreach",
+                "ready_for_outreach",
+                "contacted",
+                "contacted",
+                "completed_no_reply",
+                "bounced",
+                "unsubscribed",
+                "replied",        # human reply
+                "replied",        # will mark as AUTO_TICKET_ACK -> must NOT count as human reply!
+                "meeting_booked", # positive + conversion + human reply
+                "won",            # positive + conversion + human reply
+            ]
+            for idx, st in enumerate(statuses_c1):
+                em = f"lead{idx}@plumb{idx}.com"
+                cur.execute(
+                    "INSERT INTO leads (campaign_id, company_name, email, status, assigned_account_id) VALUES (?, ?, ?, ?, ?)",
+                    (c1, f"Plumb {idx}", em, st, acc_id),
+                )
+                lid = cur.lastrowid
+                if st not in ("ready_for_outreach",):
+                    o_stat = "bounced" if st == "bounced" else "sent"
+                    cur.execute(
+                        "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, angle_tag, sent_at) "
+                        "VALUES (?, ?, 'email', ?, 'Body text', 1, ?, ?, CURRENT_TIMESTAMP)",
+                        (lid, acc_id, f"quick q town {idx % 2}", o_stat, "live_preview_page" if idx >= 7 else "pain_question"),
+                    )
+                    if st == "won":
+                        cur.execute(
+                            "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) "
+                            "VALUES (?, ?, 'email', 'Re: quick q town', 'Followup', 2, 'sent', CURRENT_TIMESTAMP)",
+                            (lid, acc_id),
+                        )
+                        cur.execute("INSERT INTO dossiers (lead_id, deal_value) VALUES (?, ?)", (lid, 499.0))
+                    elif st == "meeting_booked":
+                        cur.execute("INSERT INTO dossiers (lead_id, deal_value) VALUES (?, ?)", (lid, 199.0))
+                if idx == 8:  # auto ticket ack should be filtered out of human replies
+                    cur.execute(
+                        "INSERT INTO processed_inbox_messages (message_id, account_id, sender_email, detected_intent) "
+                        "VALUES ('auto-msg-1', ?, ?, 'AUTO_TICKET_ACK')",
+                        (acc_id, em),
+                    )
+            conn.commit()
+            conn.close()
+            account_pool.invalidate_cache()
+
+            res = client.get("/api/campaigns/analytics")
+            self.assertEqual(res.status_code, 200)
+            payload = res.json()
+            self.assertTrue(payload["success"])
+            c1_data = next(c for c in payload["campaigns"] if c["id"] == c1)
+            c2_data = next(c for c in payload["campaigns"] if c["id"] == c2)
+            self.assertEqual(c2_data["funnel"]["total_leads"], 0)
+
+            # 9 contacted leads (2 ready excluded)
+            self.assertEqual(c1_data["funnel"]["contacted"], 9)
+            self.assertEqual(c1_data["funnel"]["ready_queue"], 2)
+            # 3 human replies (idx 7 replied, idx 9 meeting_booked, idx 10 won; idx 8 AUTO_TICKET_ACK excluded!)
+            self.assertEqual(c1_data["funnel"]["replied"], 3)
+            self.assertEqual(c1_data["funnel"]["auto_acks_filtered"], 1)
+            self.assertEqual(c1_data["funnel"]["positive_interested"], 2)
+            self.assertEqual(c1_data["funnel"]["conversions"], 2)
+            self.assertEqual(c1_data["funnel"]["won_deals"], 1)
+            self.assertEqual(c1_data["revenue_usd"], 698.0)
+
+            # Emails: 9 touch1 (8 sent + 1 bounced) + 1 touch2 (sent) = 9 sent, 1 bounced, 10 attempted -> 90.0% delivery
+            self.assertEqual(c1_data["emails"]["sent"], 9)
+            self.assertEqual(c1_data["emails"]["bounced"], 1)
+            self.assertEqual(c1_data["rates"]["delivery_rate_pct"], 90.0)
+            self.assertEqual(c1_data["rates"]["reply_rate_pct"], 33.33)
+            self.assertEqual(c1_data["rates"]["conversion_rate_pct"], 22.22)
+            self.assertEqual(c1_data["rates"]["bounce_rate_pct"], 11.11)
+
+            detail = client.get(f"/api/campaigns/{c1}/analytics")
+            self.assertEqual(detail.status_code, 200)
+            self.assertTrue(len(detail.json()["top_subjects"]) >= 1)
+
+    def test_auto_gif_and_image_sending_inline_and_attachment_and_touch1_guard(self):
+        with isolated_temp_db():
+            client = TestClient(app)
+            cid = client.post(
+                "/api/campaigns",
+                json={
+                    "name": "Visual Demo Outreach",
+                    "audience_type": "saas_founders",
+                    "offer_description": "Interactive product walkthrough",
+                    "icp_description": "B2B Founders",
+                },
+            ).json()["campaign_id"]
+
+            # 1. Fake/corrupt GIF bytes must be rejected with HTTP 400
+            bad_up = client.post(
+                f"/api/campaigns/{cid}/media",
+                files={"file": ("evil.gif", b"not-a-real-gif-payload", "image/gif")},
+            )
+            self.assertEqual(bad_up.status_code, 400)
+
+            # 2. Valid GIF upload succeeds & enables media cleanly on Touch 2 & 3 by default
+            ok_up = client.post(
+                f"/api/campaigns/{cid}/media",
+                files={"file": ("product-walkthrough.gif", TINY_GIF89A, "image/gif")},
+                data={"enable_media": "true"},
+            )
+            self.assertEqual(ok_up.status_code, 200)
+            up_json = ok_up.json()
+            self.assertEqual(up_json["file"]["filename"], "product-walkthrough.gif")
+            self.assertTrue(up_json["rules"]["media_enabled"])
+            self.assertEqual(up_json["rules"]["media_steps"], [2, 3])
+
+            # 3. Also attach built-in demo photo
+            bi_res = client.post(
+                f"/api/campaigns/{cid}/media/builtin",
+                json={"asset_name": "sample_burst_pipe.jpg", "enable_media": True},
+            )
+            self.assertEqual(bi_res.status_code, 200)
+
+            # 4. Serve uploaded GIF over HTTP & test /campaigns UI + /static GIF demo
+            file_get = client.get(f"/api/campaigns/{cid}/media/file/product-walkthrough.gif")
+            self.assertEqual(file_get.status_code, 200)
+            self.assertEqual(file_get.content, TINY_GIF89A)
+            ui_page = client.get("/campaigns")
+            self.assertEqual(ui_page.status_code, 200)
+            self.assertIn("Campaigns, Rules &amp; Analytics", ui_page.text)
+            static_gif = client.get("/static/screenshots/outboundos-demo.gif")
+            self.assertEqual(static_gif.status_code, 200)
+
+            # 5. Touch 1 default safeguard: resolve_media_for_step(step=1) returns disabled unless opted-in
+            rules_now = up_json["rules"]
+            m_step1 = resolve_media_for_step(cid, rules_now, step=1)
+            self.assertFalse(m_step1["enabled"])
+            self.assertEqual(m_step1["attachments"], [])
+
+            m_step2 = resolve_media_for_step(cid, rules_now, step=2)
+            self.assertTrue(m_step2["enabled"])
+            self.assertGreaterEqual(len(m_step2["attachments"]), 1)
+
+            # 6. Verify SafeMailer builds authentic multipart/related inline GIF + multipart/mixed attachment + plain Touch 1
+            conn = get_connection()
+            for idx_acc in range(1, 4):
+                conn.execute(
+                    "INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, created_at) "
+                    "VALUES (?, 'Ansh', ?, 'pw', 30, 0, 'active', '2025-01-01 00:00:00')",
+                    (f"media{idx_acc}@senderdemo.com", f"media{idx_acc}@senderdemo.com"),
+                )
+            conn.commit()
+            conn.close()
+            account_pool.invalidate_cache()
+
+            captured_raw_msgs = []
+
+            class _CaptureSMTP:
+                def __init__(self, *args, **kwargs):
+                    pass
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+                def ehlo(self):
+                    pass
+                def starttls(self, *args, **kwargs):
+                    pass
+                def login(self, *args):
+                    pass
+                def send_message(self, msg, *args, **kwargs):
+                    captured_raw_msgs.append(msg.as_string())
+                def sendmail(self, from_addr, to_addrs, msg_str):
+                    captured_raw_msgs.append(msg_str)
+                def quit(self):
+                    pass
+
+            att_inline = [
+                {**a, "allow_on_cold": True, "media_mode": "inline", "caption": "Walkthrough GIF"}
+                for a in m_step2["attachments"]
+            ]
+            att_mixed = [
+                {**a, "allow_on_cold": True, "media_mode": "attachment"}
+                for a in m_step2["attachments"]
+            ]
+
+            with patch("core.lead_replenisher.verify_email_before_send", return_value={"valid": True, "state": "valid", "status": "verified", "reason": "mx_ok", "confidence": 95}), \
+                 patch("core.safe_mailer.verify_mx_detailed", return_value={"valid": True, "mx_records": ["mx.gmail.com"]}), \
+                 patch("smtplib.SMTP", _CaptureSMTP):
+                res_inline = asyncio.run(
+                    safe_mailer.send_plain_email(
+                        to_email="founder@acmesaas.io",
+                        subject="Re: quick walkthrough",
+                        body="Hi Alex,\n\nAttached our live 15-second walkthrough below.\n\nWorth a look?\n\n- Ansh",
+                        attachments=att_inline,
+                    )
+                )
+                res_mixed = asyncio.run(
+                    safe_mailer.send_plain_email(
+                        to_email="founder3@acmesaas.io",
+                        subject="Re: screenshot sample",
+                        body="Hi Priya,\n\nAttached the walkthrough GIF and image.\n\n- Ansh",
+                        attachments=att_mixed,
+                    )
+                )
+                res_plain = asyncio.run(
+                    safe_mailer.send_plain_email(
+                        to_email="founder2@acmesaas.io",
+                        subject="quick q austin",
+                        body="Hi Jordan,\n\nQuick note here.\n\n- Ansh",
+                        attachments=m_step2["attachments"],  # missing allow_on_cold -> must be stripped!
+                    )
+                )
+            self.assertTrue(res_inline["success"])
+            self.assertTrue(res_mixed["success"])
+            self.assertTrue(res_plain["success"])
+            self.assertEqual(len(captured_raw_msgs), 3)
+
+            parsed_inline = email.message_from_string(captured_raw_msgs[0], policy=policy.default)
+            self.assertEqual(parsed_inline.get_content_type(), "multipart/related")
+            parts_info = [(p.get_content_type(), p.get("Content-ID"), p.get_filename()) for p in parsed_inline.walk()]
+            mime_types = [pt[0] for pt in parts_info]
+            self.assertIn("text/plain", mime_types)
+            self.assertIn("text/html", mime_types)
+            self.assertIn("image/gif", mime_types)
+            html_part = next(p for p in parsed_inline.walk() if p.get_content_type() == "text/html")
+            html_str = html_part.get_content()
+            self.assertIn("cid:outbound_media_", html_str)
+            self.assertNotIn("http://", html_str)
+            self.assertNotIn("https://", html_str)
+
+            parsed_mixed = email.message_from_string(captured_raw_msgs[1], policy=policy.default)
+            self.assertEqual(parsed_mixed.get_content_type(), "multipart/mixed")
+            self.assertTrue(any(p.get_content_type() == "image/gif" for p in parsed_mixed.walk()))
+
+            parsed_plain = email.message_from_string(captured_raw_msgs[2], policy=policy.default)
+            self.assertEqual(parsed_plain.get_content_type(), "text/plain")
+
+            # 8. Delete media file cleans up vault & strategy_json
+            del_res = client.delete(f"/api/campaigns/{cid}/media/product-walkthrough.gif")
+            self.assertEqual(del_res.status_code, 200)
+            self.assertTrue(del_res.json()["deleted"])
+
+
+if __name__ == "__main__":
+    unittest.main()

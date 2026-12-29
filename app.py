@@ -4,6 +4,7 @@ import asyncio
 from pathlib import Path
 from fastapi import FastAPI, Request, HTTPException, UploadFile, File, Form
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
 from datetime import datetime, timedelta, timezone
@@ -35,6 +36,9 @@ except ImportError:
 
 BASE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = BASE_DIR / "templates"
+STATIC_DIR = BASE_DIR / "static"
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 class LaunchCampaignRequest(BaseModel):
     offer: str
@@ -105,6 +109,73 @@ class CampaignStatusRequest(BaseModel):
 
 class AccountTagRequest(BaseModel):
     account_tag: str = "general"
+
+class BulkTagAccountsRequest(BaseModel):
+    account_ids: Optional[list[int]] = None
+    from_tag: Optional[str] = None
+    account_tag: str = "general"
+    is_backup: Optional[bool] = None
+
+class CreateCampaignRequest(BaseModel):
+    name: str
+    offer_description: str
+    icp_description: str
+    target_location: Optional[str] = "United States"
+    status: Optional[str] = "active"
+    audience_type: Optional[str] = "custom"
+    campaign_mode: Optional[str] = None
+    account_tag: Optional[str] = None
+    allowed_account_ids: Optional[list[int]] = None
+    strict_inbox_isolation: Optional[bool] = None
+    followups_per_lead: Optional[int] = None
+    daily_cap_override: Optional[int] = None
+    min_lead_score: Optional[int] = None
+    allow_sundays: Optional[bool] = None
+    allow_career_roles: Optional[bool] = None
+    one_company_per_area: Optional[bool] = None
+    send_windows: Optional[list[list[float]]] = None
+    conversion_goal: Optional[str] = None
+    custom_copy_rules: Optional[str] = ""
+    media_enabled: Optional[bool] = False
+    media_mode: Optional[str] = "inline"
+    media_steps: Optional[list[int]] = None
+    media_files: Optional[list[str]] = None
+    media_caption: Optional[str] = ""
+    builtin_media_assets: Optional[list[str]] = None
+    launch_hunter: Optional[bool] = False
+    hunter_limit: Optional[int] = 5
+
+class UpdateCampaignRulesRequest(BaseModel):
+    name: Optional[str] = None
+    offer_description: Optional[str] = None
+    icp_description: Optional[str] = None
+    target_location: Optional[str] = None
+    status: Optional[str] = None
+    audience_type: Optional[str] = None
+    campaign_mode: Optional[str] = None
+    account_tag: Optional[str] = None
+    allowed_account_ids: Optional[list[int]] = None
+    strict_inbox_isolation: Optional[bool] = None
+    followups_per_lead: Optional[int] = None
+    daily_cap_override: Optional[int] = None
+    min_lead_score: Optional[int] = None
+    allow_sundays: Optional[bool] = None
+    allow_career_roles: Optional[bool] = None
+    one_company_per_area: Optional[bool] = None
+    send_windows: Optional[list[list[float]]] = None
+    conversion_goal: Optional[str] = None
+    custom_copy_rules: Optional[str] = None
+    media_enabled: Optional[bool] = None
+    media_mode: Optional[str] = None
+    media_steps: Optional[list[int]] = None
+    media_files: Optional[list[str]] = None
+    media_caption: Optional[str] = None
+
+class AttachBuiltinMediaRequest(BaseModel):
+    asset_name: str
+    enable_media: Optional[bool] = True
+    media_mode: Optional[str] = None
+    media_steps: Optional[list[int]] = None
 
 class MoveStageRequest(BaseModel):
     lead_id: int
@@ -423,9 +494,26 @@ async def launch_campaign(req: LaunchCampaignRequest):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 @app.get("/api/pool-stats")
-async def get_pool_stats():
-    """Returns multi-account pool capacity and usage statistics."""
-    return account_pool.get_pool_summary()
+async def get_pool_stats(
+    tag: Optional[str] = None,
+    limit: Optional[int] = None,
+    offset: int = 0,
+    summary_only: bool = False,
+):
+    """Returns multi-account pool capacity and telemetry, with tag filtering & pagination for 1,000+ inbox fleets."""
+    clean_tag = (tag or "").strip().lower() or None
+    summary = dict(account_pool.get_pool_summary(account_tag=clean_tag))
+    all_accs = list(summary.get("accounts") or [])
+    summary["filtered_account_count"] = len(all_accs)
+    if summary_only:
+        summary["accounts"] = []
+    elif limit is not None:
+        safe_off = max(0, int(offset or 0))
+        safe_lim = max(1, min(1000, int(limit)))
+        summary["accounts"] = all_accs[safe_off:safe_off + safe_lim]
+        summary["offset"] = safe_off
+        summary["limit"] = safe_lim
+    return summary
 
 @app.post("/api/accounts")
 async def add_account(req: AddAccountRequest):
@@ -449,22 +537,24 @@ async def add_account(req: AddAccountRequest):
 
 @app.post("/api/accounts/bulk")
 async def bulk_add_accounts(req: BulkAddAccountsRequest):
-    """Bulk imports multiple email accounts (supports 20, 50, 100+ accounts dynamically, max 30/day/inbox)."""
-    added_ids = []
-    for acc in req.accounts:
-        acc_id = add_email_account(
-            email=acc.email,
-            smtp_user=acc.smtp_user,
-            smtp_pass=acc.smtp_password,
-            smtp_host=acc.smtp_host or "smtp.gmail.com",
-            smtp_port=acc.smtp_port or 587,
-            name=(acc.display_name or "").strip(),
-            is_warmup=acc.is_warmup if acc.is_warmup is not None else 1,
-            daily_limit=min(30, max(1, int(acc.daily_limit or 30))),
-            account_tag=acc.account_tag or "general",
-            is_backup=bool(acc.is_backup),
-        )
-        added_ids.append(acc_id)
+    """Bulk imports unlimited email accounts in a single transaction (supports 100-1000+ accounts, max 30/day/inbox)."""
+    from database import bulk_upsert_email_accounts
+    payload = [
+        {
+            "email": acc.email,
+            "smtp_user": acc.smtp_user,
+            "smtp_password": acc.smtp_password,
+            "smtp_host": acc.smtp_host or "smtp.gmail.com",
+            "smtp_port": acc.smtp_port or 587,
+            "display_name": (acc.display_name or "").strip(),
+            "is_warmup": acc.is_warmup if acc.is_warmup is not None else 1,
+            "daily_limit": min(30, max(1, int(acc.daily_limit or 30))),
+            "account_tag": acc.account_tag or "general",
+            "is_backup": bool(acc.is_backup),
+        }
+        for acc in req.accounts
+    ]
+    added_ids = bulk_upsert_email_accounts(payload)
     account_pool.invalidate_cache()
     from core.auto_scheduler import auto_scheduler
     auto_scheduler.request_early_cycle("account_pool_updated")
@@ -506,7 +596,7 @@ async def resume_account(account_id: int):
 
 @app.post("/api/accounts/{account_id}/tag")
 async def tag_account(account_id: int, req: AccountTagRequest):
-    """Assigns an account_tag (`general` vs `career`) so job/personal inboxes isolate cleanly."""
+    """Assigns an account_tag (`general` vs `career` vs campaign pool tag) so campaign inboxes isolate cleanly."""
     clean_tag = (req.account_tag or "general").strip().lower() or "general"
     conn = get_connection()
     try:
@@ -516,6 +606,19 @@ async def tag_account(account_id: int, req: AccountTagRequest):
         conn.close()
     account_pool.invalidate_cache()
     return {"success": True, "account_id": account_id, "account_tag": clean_tag}
+
+@app.post("/api/accounts/bulk-tag")
+async def bulk_tag_accounts_endpoint(req: BulkTagAccountsRequest):
+    """Bulk updates account tags across selected accounts or by source tag (supports 100-1000+ account fleets)."""
+    from database import bulk_tag_email_accounts
+    updated = bulk_tag_email_accounts(
+        account_ids=req.account_ids,
+        account_tag=req.account_tag,
+        from_tag=req.from_tag,
+        is_backup=req.is_backup,
+    )
+    account_pool.invalidate_cache()
+    return {"success": True, "updated_count": updated, "account_tag": (req.account_tag or "general").strip().lower()}
 
 @app.post("/api/accounts/{account_id}/backup")
 async def toggle_backup_account(account_id: int, backup: Optional[bool] = None):
@@ -537,8 +640,9 @@ async def toggle_backup_account(account_id: int, backup: Optional[bool] = None):
 
 @app.get("/api/campaigns")
 async def list_campaigns():
-    """Lists all campaigns with resolved execution mode (`missed_call_restoration`, `general_b2b`, `job_search`)."""
+    """Lists all campaigns with resolved execution mode, normalized rules, and media inventory."""
     from core.campaign_profile import resolve_campaign_profile
+    from core.campaign_media import extract_campaign_rules, list_campaign_media
     conn = get_connection()
     try:
         rows = conn.execute("""
@@ -554,13 +658,275 @@ async def list_campaigns():
         for r in rows:
             d = dict(r)
             prof = resolve_campaign_profile(d)
+            rules = extract_campaign_rules(d.get("strategy_json"))
+            media_list = list_campaign_media(int(d["id"]))
             d["campaign_mode"] = prof["mode"]
-            d["account_tag"] = prof["account_tag"]
-            d["allow_sundays"] = prof["allow_sundays"]
+            d["account_tag"] = rules["account_tag"]
+            d["allow_sundays"] = rules["allow_sundays"]
+            d["rules"] = rules
+            d["media_files"] = media_list
+            d["media_count"] = len(media_list)
             out.append(d)
         return {"success": True, "campaigns": out}
     finally:
         conn.close()
+
+@app.get("/campaigns", response_class=HTMLResponse)
+async def campaigns_studio_page():
+    """Serves the dedicated Multi-Campaign Studio, Rules, Analytics & GIF/Image Media Vault UI."""
+    p = TEMPLATES_DIR / "campaigns.html"
+    if not p.exists():
+        raise HTTPException(status_code=404, detail="Campaigns template not found")
+    return HTMLResponse(content=p.read_text(encoding="utf-8"))
+
+@app.get("/api/campaigns/presets")
+async def get_campaign_presets():
+    """Returns built-in buyer persona presets and demo GIF/image media assets."""
+    from core.campaign_media import AUDIENCE_PRESETS, list_builtin_media_assets
+    return {
+        "success": True,
+        "presets": AUDIENCE_PRESETS,
+        "builtin_media": list_builtin_media_assets(),
+    }
+
+@app.get("/api/campaigns/analytics")
+async def get_campaigns_analytics():
+    """Returns fleet-wide and per-campaign conversion rates, funnels, step attribution, and capacity."""
+    from core.campaign_analytics import campaign_analytics
+    return campaign_analytics.get_all_campaigns_analytics()
+
+@app.get("/api/campaigns/{campaign_id}/analytics")
+async def get_single_campaign_analytics(campaign_id: int):
+    """Returns full analytics, step funnel, top subjects, angles, and media files for one campaign."""
+    from core.campaign_analytics import campaign_analytics
+    data = campaign_analytics.get_single_campaign_analytics(campaign_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    return data
+
+@app.post("/api/campaigns")
+async def create_campaign_endpoint(req: CreateCampaignRequest):
+    """Creates a campaign with buyer-type preset defaults, isolated rules, and optional GIF/image media."""
+    from core.campaign_media import (
+        AUDIENCE_PRESETS,
+        attach_builtin_media_to_campaign,
+        merge_campaign_rules,
+    )
+    from database import save_campaign
+
+    preset = AUDIENCE_PRESETS.get((req.audience_type or "custom").strip().lower(), AUDIENCE_PRESETS["custom"])
+    base_strat = {
+        "audience_type": preset["key"],
+        "campaign_mode": req.campaign_mode or preset["campaign_mode"],
+        "account_tag": req.account_tag or preset["account_tag"],
+        "allowed_account_ids": req.allowed_account_ids,
+        "strict_inbox_isolation": preset["strict_inbox_isolation"] if req.strict_inbox_isolation is None else bool(req.strict_inbox_isolation),
+        "followups_per_lead": preset["followups_per_lead"] if req.followups_per_lead is None else int(req.followups_per_lead),
+        "daily_cap_override": int(req.daily_cap_override or 0),
+        "min_lead_score": int(req.min_lead_score or 0),
+        "allow_sundays": preset["allow_sundays"] if req.allow_sundays is None else bool(req.allow_sundays),
+        "allow_career_roles": preset["allow_career_roles"] if req.allow_career_roles is None else bool(req.allow_career_roles),
+        "one_company_per_area": preset["one_company_per_area"] if req.one_company_per_area is None else bool(req.one_company_per_area),
+        "send_windows": req.send_windows or preset["send_windows"],
+        "conversion_goal": req.conversion_goal or preset["conversion_goal"],
+        "custom_copy_rules": (req.custom_copy_rules or "").strip(),
+        "media_enabled": bool(req.media_enabled),
+        "media_mode": req.media_mode or "inline",
+        "media_steps": req.media_steps if req.media_steps is not None else [2, 3],
+        "media_files": req.media_files or [],
+        "media_caption": (req.media_caption or "").strip(),
+    }
+    strategy = merge_campaign_rules({}, base_strat)
+    cid = save_campaign(
+        offer=(req.offer_description or preset["default_offer"]).strip(),
+        icp=(req.icp_description or preset["default_icp"]).strip(),
+        location=(req.target_location or "United States").strip(),
+        name=(req.name or f"{preset['label']}").strip(),
+        strategy=strategy,
+    )
+    attached_files = list(strategy.get("media_files") or [])
+    for asset_key in (req.builtin_media_assets or []):
+        try:
+            saved_asset = attach_builtin_media_to_campaign(cid, asset_key)
+            if saved_asset["filename"] not in attached_files:
+                attached_files.append(saved_asset["filename"])
+        except ValueError:
+            pass
+    if attached_files != list(strategy.get("media_files") or []) or (req.status and req.status.strip().lower() != "active"):
+        strategy["media_files"] = attached_files
+        clean_stat = (req.status or "active").strip().lower()
+        if clean_stat not in ("active", "paused", "archived"):
+            clean_stat = "active"
+        conn = get_connection()
+        try:
+            conn.execute(
+                "UPDATE campaigns SET strategy_json = ?, status = ? WHERE id = ?",
+                (json.dumps(strategy), clean_stat, cid),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    if req.launch_hunter:
+        async def _bg_hunt():
+            try:
+                await gtm_orchestrator.run_pipeline(
+                    offer=(req.offer_description or preset["default_offer"]).strip(),
+                    icp=(req.icp_description or preset["default_icp"]).strip(),
+                    location=(req.target_location or "United States").strip(),
+                    lead_limit=max(1, min(30, int(req.hunter_limit or 5))),
+                    auto_send_first_email=False,
+                    existing_campaign_id=cid,
+                )
+            except Exception as exc:
+                print(f"[CampaignLaunch] Background hunter error for campaign #{cid}: {exc}")
+        asyncio.create_task(_bg_hunt())
+
+    from core.auto_scheduler import auto_scheduler
+    auto_scheduler.request_early_cycle("campaign_created")
+    return {"success": True, "campaign_id": cid, "rules": strategy}
+
+@app.patch("/api/campaigns/{campaign_id}/rules")
+async def update_campaign_rules(campaign_id: int, req: UpdateCampaignRulesRequest):
+    """Updates a campaign's targeting, custom copy rules, cadence, pool isolation, and GIF/image settings."""
+    from core.campaign_media import merge_campaign_rules
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Campaign not found")
+        camp = dict(row)
+        updates = req.model_dump(exclude_unset=True)
+        col_updates: Dict[str, Any] = {}
+        for col in ("name", "offer_description", "icp_description", "target_location", "status"):
+            if col in updates and updates[col] is not None:
+                val = str(updates.pop(col)).strip()
+                if col == "status":
+                    val = val.lower()
+                    if val not in ("active", "paused", "archived"):
+                        raise HTTPException(status_code=400, detail="Status must be active, paused, or archived")
+                col_updates[col] = val
+
+        new_strat = merge_campaign_rules(camp.get("strategy_json"), updates)
+        if "allowed_account_ids" in updates and updates["allowed_account_ids"] == []:
+            new_strat.pop("allowed_account_ids", None)
+
+        set_clauses = ["strategy_json = ?"]
+        params: list[Any] = [json.dumps(new_strat)]
+        for col, val in col_updates.items():
+            set_clauses.append(f"{col} = ?")
+            params.append(val)
+        params.append(campaign_id)
+        conn.execute(f"UPDATE campaigns SET {', '.join(set_clauses)} WHERE id = ?", params)
+        conn.commit()
+    finally:
+        conn.close()
+
+    from core.auto_scheduler import auto_scheduler
+    auto_scheduler.request_early_cycle("campaign_rules_updated")
+    return {"success": True, "campaign_id": campaign_id, "rules": new_strat}
+
+@app.get("/api/campaigns/{campaign_id}/media")
+async def get_campaign_media(campaign_id: int):
+    from core.campaign_media import list_builtin_media_assets, list_campaign_media
+    return {
+        "success": True,
+        "campaign_id": campaign_id,
+        "media_files": list_campaign_media(campaign_id),
+        "builtin_media": list_builtin_media_assets(),
+    }
+
+@app.post("/api/campaigns/{campaign_id}/media")
+async def upload_campaign_media(
+    campaign_id: int,
+    file: UploadFile = File(...),
+    enable_media: bool = Form(True),
+):
+    """Uploads and validates a GIF/PNG/JPG/WEBP asset directly into this campaign's Media Vault."""
+    from core.campaign_media import merge_campaign_rules, save_campaign_media_file
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT id, strategy_json FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Campaign not found")
+        raw = await file.read()
+        try:
+            saved = save_campaign_media_file(campaign_id, file.filename or "upload.gif", raw)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        cur_strat = json.loads(row["strategy_json"]) if row["strategy_json"] else {}
+        files_list = list(cur_strat.get("media_files") or [])
+        if saved["filename"] not in files_list:
+            files_list.append(saved["filename"])
+        updates: Dict[str, Any] = {"media_files": files_list}
+        if enable_media:
+            updates["media_enabled"] = True
+        new_strat = merge_campaign_rules(cur_strat, updates)
+        conn.execute("UPDATE campaigns SET strategy_json = ? WHERE id = ?", (json.dumps(new_strat), campaign_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"success": True, "campaign_id": campaign_id, "file": saved, "rules": new_strat}
+
+@app.post("/api/campaigns/{campaign_id}/media/builtin")
+async def attach_campaign_builtin_media(campaign_id: int, req: AttachBuiltinMediaRequest):
+    """Attaches a built-in demo GIF or screenshot image cleanly to a campaign."""
+    from core.campaign_media import attach_builtin_media_to_campaign, merge_campaign_rules
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT id, strategy_json FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Campaign not found")
+        try:
+            saved = attach_builtin_media_to_campaign(campaign_id, req.asset_name)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+        cur_strat = json.loads(row["strategy_json"]) if row["strategy_json"] else {}
+        files_list = list(cur_strat.get("media_files") or [])
+        if saved["filename"] not in files_list:
+            files_list.append(saved["filename"])
+        updates: Dict[str, Any] = {"media_files": files_list}
+        if req.enable_media:
+            updates["media_enabled"] = True
+        if req.media_mode:
+            updates["media_mode"] = req.media_mode
+        if req.media_steps is not None:
+            updates["media_steps"] = req.media_steps
+        new_strat = merge_campaign_rules(cur_strat, updates)
+        conn.execute("UPDATE campaigns SET strategy_json = ? WHERE id = ?", (json.dumps(new_strat), campaign_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"success": True, "campaign_id": campaign_id, "file": saved, "rules": new_strat}
+
+@app.get("/api/campaigns/{campaign_id}/media/file/{filename}")
+async def serve_campaign_media_file(campaign_id: int, filename: str):
+    """Serves a validated campaign media asset cleanly for UI preview."""
+    from core.campaign_media import ALLOWED_MEDIA_MIME, get_campaign_media_file_path
+    path = get_campaign_media_file_path(campaign_id, filename)
+    if not path:
+        raise HTTPException(status_code=404, detail="Media file not found")
+    mime = ALLOWED_MEDIA_MIME.get(path.suffix.lower(), "application/octet-stream")
+    return FileResponse(str(path), media_type=mime, filename=path.name)
+
+@app.delete("/api/campaigns/{campaign_id}/media/{filename}")
+async def remove_campaign_media_file(campaign_id: int, filename: str):
+    """Removes a GIF/image asset from a campaign's Media Vault and rules."""
+    from core.campaign_media import delete_campaign_media, merge_campaign_rules
+    deleted = delete_campaign_media(campaign_id, filename)
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT strategy_json FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+        if row:
+            cur_strat = json.loads(row["strategy_json"]) if row["strategy_json"] else {}
+            files_list = [f for f in (cur_strat.get("media_files") or []) if f != filename]
+            new_strat = merge_campaign_rules(cur_strat, {"media_files": files_list})
+            conn.execute("UPDATE campaigns SET strategy_json = ? WHERE id = ?", (json.dumps(new_strat), campaign_id))
+            conn.commit()
+    finally:
+        conn.close()
+    return {"success": True, "deleted": deleted, "filename": filename}
 
 @app.post("/api/campaigns/{campaign_id}/status")
 async def update_campaign_status(campaign_id: int, req: CampaignStatusRequest):
@@ -587,8 +953,10 @@ async def send_email(req: SendEmailRequest):
         cursor = conn.cursor()
         cursor.execute("""
         SELECT l.email, l.company_name, l.location, l.assigned_account_id, l.campaign_id,
+               c.strategy_json,
                o.subject, o.body, o.id as outreach_id, o.status as draft_status
         FROM leads l
+        LEFT JOIN campaigns c ON c.id = l.campaign_id
         JOIN outreach o ON l.id = o.lead_id
         WHERE l.id = ? AND o.sequence_step = ?
         ORDER BY CASE WHEN o.status = 'drafted' THEN 0 ELSE 1 END, o.id DESC
@@ -611,6 +979,12 @@ async def send_email(req: SendEmailRequest):
         if not in_window:
             return {"success": False, "held": True, "prospect_time_info": tz_desc, "error": f"Held safely outside prospect business hours ({tz_desc})."}
 
+        from core.campaign_media import resolve_media_for_step
+        media_spec = resolve_media_for_step(row.get("campaign_id"), row.get("strategy_json"), step=int(req.step or 1))
+        att_payload = [
+            {**att, "allow_on_cold": True, "media_mode": media_spec["mode"], "caption": media_spec.get("caption", "")}
+            for att in media_spec.get("attachments", [])
+        ]
         allow_shared = not bool(prof["strategy"].get("strict_inbox_isolation"))
         res = await safe_mailer.send_plain_email(
             to_email=row["email"],
@@ -620,6 +994,7 @@ async def send_email(req: SendEmailRequest):
             allowed_account_ids=prof["allowed_account_ids"],
             account_tag=prof["account_tag"],
             allow_shared_fallback=allow_shared,
+            attachments=att_payload or None,
         )
         res["prospect_time_info"] = tz_desc
         if res.get("success"):

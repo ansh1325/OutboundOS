@@ -1,26 +1,81 @@
 import os
 import sqlite3
 import json
+import threading
+from contextlib import contextmanager
 from datetime import datetime, date
 from typing import Dict, Any, List, Optional
 from config import settings
 
-def get_connection():
+_conn_tls = threading.local()
+
+
+class _SharedConnProxy:
+    """Thin proxy around a thread-local SQLite connection whose .close() defers to the enclosing context."""
+
+    def __init__(self, real_conn: sqlite3.Connection):
+        self._real = real_conn
+
+    def close(self):
+        return None
+
+    def __getattr__(self, name: str):
+        return getattr(self._real, name)
+
+
+def _open_raw_connection() -> sqlite3.Connection:
     db_dir = os.path.dirname(os.path.abspath(settings.DATABASE_PATH))
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
     conn = sqlite3.connect(settings.DATABASE_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
-    # Set busy timeout BEFORE WAL & cache pragmas so initial pragma checks never fail immediately on brief locks
+    # Set busy timeout BEFORE cache & FK pragmas so initial checks never fail immediately on brief locks
     conn.execute("PRAGMA busy_timeout = 30000")     # 30-second retry queue to eliminate 'database locked' errors
-    conn.execute("PRAGMA journal_mode = WAL")       # Write-Ahead Logging allows concurrent readers & writers
-    conn.execute("PRAGMA synchronous = NORMAL")     # High write throughput with full crash safety
     conn.execute("PRAGMA cache_size = -64000")      # 64MB RAM in-memory cache for ultra-fast queries
     conn.execute("PRAGMA foreign_keys = ON")        # Maintain relational integrity
     return conn
 
+
+def get_connection():
+    depth = getattr(_conn_tls, "depth", 0)
+    cur_conn = getattr(_conn_tls, "conn", None)
+    cur_path = getattr(_conn_tls, "db_path", None)
+    if depth > 0 and cur_conn is not None and cur_path == settings.DATABASE_PATH:
+        return _SharedConnProxy(cur_conn)
+    return _open_raw_connection()
+
+
+@contextmanager
+def shared_read_connection():
+    """Reuses a single SQLite connection across high-fanout read loops (e.g., 1,000+ inbox summary)."""
+    depth = getattr(_conn_tls, "depth", 0)
+    if depth > 0 and getattr(_conn_tls, "conn", None) is not None and getattr(_conn_tls, "db_path", None) == settings.DATABASE_PATH:
+        _conn_tls.depth = depth + 1
+        try:
+            yield _conn_tls.conn
+        finally:
+            _conn_tls.depth = max(0, getattr(_conn_tls, "depth", 1) - 1)
+        return
+
+    real_conn = _open_raw_connection()
+    _conn_tls.conn = real_conn
+    _conn_tls.db_path = settings.DATABASE_PATH
+    _conn_tls.depth = 1
+    try:
+        yield real_conn
+    finally:
+        _conn_tls.depth = 0
+        _conn_tls.conn = None
+        _conn_tls.db_path = None
+        try:
+            real_conn.close()
+        except Exception:
+            pass
+
 def init_db():
-    conn = get_connection()
+    conn = _open_raw_connection()
+    conn.execute("PRAGMA journal_mode = WAL")       # Persist Write-Ahead Logging once cleanly on init
+    conn.execute("PRAGMA synchronous = NORMAL")     # High write throughput with full crash safety
     cursor = conn.cursor()
     
     # Email Accounts Pool (Supports 20+ Gmail/Outlook accounts)
@@ -222,6 +277,7 @@ def init_db():
     # HIGH-SCALE PERFORMANCE INDEXES (Optimized for 100,000+ leads & 20+ inboxes)
     # =========================================================================
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_campaign_id ON leads(campaign_id)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_campaign_status ON leads(campaign_id, status)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status)")
     cursor.execute("CREATE INDEX IF NOT EXISTS idx_leads_assigned_account ON leads(assigned_account_id)")
@@ -266,6 +322,7 @@ def init_db():
         cursor.execute("ALTER TABLE email_accounts ADD COLUMN account_tag TEXT DEFAULT 'general'")
     if "is_backup" not in existing_acc_cols:
         cursor.execute("ALTER TABLE email_accounts ADD COLUMN is_backup INTEGER DEFAULT 0")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_email_accounts_tag_status ON email_accounts(account_tag, status, is_backup)")
 
     cursor.execute("PRAGMA table_info(outreach)")
     existing_outreach_cols = [r["name"] for r in cursor.fetchall()]
@@ -623,6 +680,110 @@ def add_email_account(email: str, smtp_user: str, smtp_pass: str, smtp_host: str
         acc_id = row["id"] if row else cursor.lastrowid
         conn.commit()
         return acc_id
+    finally:
+        conn.close()
+
+
+def bulk_upsert_email_accounts(accounts: List[Dict[str, Any]]) -> List[int]:
+    """Single-transaction bulk upsert enabling 100-1000+ email accounts without lock churn."""
+    if not accounts:
+        return []
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        emails_ordered: List[str] = []
+        rows_to_upsert = []
+        for acc in accounts:
+            clean_email = str(acc.get("email") or "").strip().lower()
+            if not clean_email or "@" not in clean_email:
+                continue
+            clean_tag = (str(acc.get("account_tag") or "general").strip().lower() or "general")
+            clamped_limit = min(30, max(1, int(acc.get("daily_limit") or 30)))
+            is_backup = bool(acc.get("is_backup"))
+            status_val = "backup" if is_backup else "active"
+            backup_flag = 1 if is_backup else 0
+            smtp_host = str(acc.get("smtp_host") or "smtp.gmail.com").strip()
+            if smtp_host == "smtp.gmail.com" and any(prov in clean_email for prov in ("outlook", "hotmail", "live.com", "msn.com")):
+                smtp_host = "smtp-mail.outlook.com"
+            smtp_port = int(acc.get("smtp_port") or 587)
+            smtp_user = str(acc.get("smtp_user") or clean_email).strip()
+            smtp_pass = str(acc.get("smtp_password") or acc.get("smtp_pass") or "")
+            name = str(acc.get("display_name") or acc.get("name") or "").strip()
+            is_warmup = int(acc.get("is_warmup") if acc.get("is_warmup") is not None else 1)
+            emails_ordered.append(clean_email)
+            rows_to_upsert.append((
+                clean_email, name, smtp_host, smtp_port, smtp_user, smtp_pass,
+                clamped_limit, is_warmup, status_val, clean_tag, backup_flag,
+            ))
+        if rows_to_upsert:
+            cursor.executemany("""
+            INSERT INTO email_accounts (email, display_name, smtp_host, smtp_port, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, health_status, last_error_message, account_tag, is_backup)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'healthy', NULL, ?, ?)
+            ON CONFLICT(email) DO UPDATE SET
+                display_name = excluded.display_name,
+                smtp_host = excluded.smtp_host,
+                smtp_port = excluded.smtp_port,
+                smtp_user = excluded.smtp_user,
+                smtp_password = excluded.smtp_password,
+                daily_limit = excluded.daily_limit,
+                is_warmup_enabled = excluded.is_warmup_enabled,
+                status = excluded.status,
+                health_status = 'healthy',
+                cooldown_until = NULL,
+                last_error_at = NULL,
+                health_reset_at = CURRENT_TIMESTAMP,
+                last_error_message = NULL,
+                account_tag = excluded.account_tag,
+                is_backup = excluded.is_backup
+            """, rows_to_upsert)
+            conn.commit()
+        if not emails_ordered:
+            return []
+        ph = ",".join("?" for _ in emails_ordered)
+        found = cursor.execute(
+            f"SELECT id, LOWER(email) AS em FROM email_accounts WHERE LOWER(email) IN ({ph})",
+            emails_ordered,
+        ).fetchall()
+        id_map = {r["em"]: int(r["id"]) for r in found}
+        return [id_map[em] for em in emails_ordered if em in id_map]
+    finally:
+        conn.close()
+
+
+def bulk_tag_email_accounts(
+    account_ids: Optional[List[int]] = None,
+    account_tag: str = "general",
+    from_tag: Optional[str] = None,
+    is_backup: Optional[bool] = None,
+) -> int:
+    """Bulk updates account_tag (and optional backup status) across arbitrary sets of accounts."""
+    clean_tag = (account_tag or "general").strip().lower() or "general"
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        sets = ["account_tag = ?"]
+        params: List[Any] = [clean_tag]
+        if is_backup is not None:
+            sets.append("is_backup = ?")
+            sets.append("status = ?")
+            params.append(1 if is_backup else 0)
+            params.append("backup" if is_backup else "active")
+        where_parts: List[str] = []
+        if account_ids:
+            clean_ids = [int(x) for x in account_ids]
+            ph = ",".join("?" for _ in clean_ids)
+            where_parts.append(f"id IN ({ph})")
+            params.extend(clean_ids)
+        elif from_tag is not None:
+            where_parts.append("LOWER(COALESCE(account_tag, 'general')) = ?")
+            params.append((from_tag or "general").strip().lower())
+        else:
+            return 0
+        sql = f"UPDATE email_accounts SET {', '.join(sets)} WHERE {' AND '.join(where_parts)}"
+        cur.execute(sql, params)
+        updated = cur.rowcount or 0
+        conn.commit()
+        return int(updated)
     finally:
         conn.close()
 

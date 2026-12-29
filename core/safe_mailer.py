@@ -385,9 +385,15 @@ class SafeMailer:
             except Exception:
                 continue
 
-        # Strictly enforce plain-text only & Open Tracking OFF on cold emails (zero HTML parts/pixels/tags)
+        # Strictly enforce plain-text only & Open Tracking OFF on cold emails (zero HTML parts/pixels/tags),
+        # while allowing explicit campaign-configured GIF/image media when allow_on_cold=True.
+        cold_media_specs = {
+            str(a.get("filename") or Path(str(a.get("path", ""))).name): a
+            for a in (attachments or [])
+            if isinstance(a, dict) and a.get("allow_on_cold")
+        }
         if not is_reply:
-            valid_attachments = []
+            valid_attachments = [v for v in valid_attachments if v["filename"] in cold_media_specs]
             body = re.sub(r"<img\b[^>]*>", "", body or "", flags=re.IGNORECASE)
             body = re.sub(r"<br\s*/?>", "\n", body, flags=re.IGNORECASE)
             body = re.sub(r"</?(?:p|div|span|b|strong|i|em|u|a|html|body|table|tr|td)\b[^>]*>", "", body, flags=re.IGNORECASE)
@@ -433,15 +439,44 @@ class SafeMailer:
         for attempt in range(1, max_attempts + 1):
             try:
                 if valid_attachments:
-                    msg = MIMEMultipart("mixed")
-                    msg.attach(MIMEText(body, "plain", "utf-8"))
-                    for att in valid_attachments:
-                        maintype, subtype = (att["mime_type"].split("/", 1) + ["octet-stream"])[:2]
-                        part = MIMEBase(maintype, subtype)
-                        part.set_payload(att["path"].read_bytes())
-                        encoders.encode_base64(part)
-                        part.add_header("Content-Disposition", "attachment", filename=att["filename"])
-                        msg.attach(part)
+                    use_inline = any(
+                        str((cold_media_specs.get(att["filename"]) or {}).get("media_mode") or "").lower() == "inline"
+                        and str(att.get("mime_type") or "").startswith("image/")
+                        for att in valid_attachments
+                    )
+                    if use_inline:
+                        from core.campaign_media import build_inline_media_html
+                        enriched = []
+                        caption_txt = ""
+                        for idx_att, att in enumerate(valid_attachments):
+                            sp = cold_media_specs.get(att["filename"]) or {}
+                            cid_val = sp.get("cid") or f"media_{idx_att + 1}@outboundos.local"
+                            if not caption_txt and sp.get("caption"):
+                                caption_txt = str(sp.get("caption"))
+                            enriched.append({**att, "cid": cid_val})
+                        msg = MIMEMultipart("related")
+                        alt_part = MIMEMultipart("alternative")
+                        alt_part.attach(MIMEText(body, "plain", "utf-8"))
+                        alt_part.attach(MIMEText(build_inline_media_html(body, enriched, caption=caption_txt), "html", "utf-8"))
+                        msg.attach(alt_part)
+                        for att in enriched:
+                            maintype, subtype = (att["mime_type"].split("/", 1) + ["octet-stream"])[:2]
+                            part = MIMEBase(maintype, subtype)
+                            part.set_payload(att["path"].read_bytes())
+                            encoders.encode_base64(part)
+                            part.add_header("Content-ID", f"<{att['cid']}>")
+                            part.add_header("Content-Disposition", "inline", filename=att["filename"])
+                            msg.attach(part)
+                    else:
+                        msg = MIMEMultipart("mixed")
+                        msg.attach(MIMEText(body, "plain", "utf-8"))
+                        for att in valid_attachments:
+                            maintype, subtype = (att["mime_type"].split("/", 1) + ["octet-stream"])[:2]
+                            part = MIMEBase(maintype, subtype)
+                            part.set_payload(att["path"].read_bytes())
+                            encoders.encode_base64(part)
+                            part.add_header("Content-Disposition", "attachment", filename=att["filename"])
+                            msg.attach(part)
                 else:
                     msg = MIMEText(body, "plain", "utf-8")
 

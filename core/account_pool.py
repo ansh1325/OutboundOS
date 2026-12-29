@@ -1020,96 +1020,115 @@ class AccountPoolManager:
         """Returns total capacity and sending telemetry across all accounts or a scoped campaign pool."""
         is_scoped = bool(allowed_account_ids is not None or (account_tag or "").strip())
         now_mono = time.monotonic()
-        if (not is_scoped) and use_cache and self._pool_summary_cache is not None and (now_mono - self._pool_summary_ts) < 5.0:
+        if (not is_scoped) and use_cache and self._pool_summary_cache is not None and (now_mono - self._pool_summary_ts) < 10.0:
             return self._pool_summary_cache
 
-        conn = get_connection()
-        try:
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM email_accounts")
-            accounts = [dict(r) for r in cursor.fetchall()]
-        finally:
-            conn.close()
+        from database import shared_read_connection
+        with shared_read_connection():
+            conn = get_connection()
+            try:
+                cursor = conn.cursor()
+                cursor.execute("SELECT * FROM email_accounts")
+                accounts = [dict(r) for r in cursor.fetchall()]
+            finally:
+                conn.close()
 
-        if is_scoped:
-            accounts = self._filter_accounts_for_pool(
-                accounts,
-                allowed_account_ids=allowed_account_ids,
-                account_tag=account_tag,
-                allow_shared_fallback=allow_shared_fallback,
-            )
+            if is_scoped:
+                accounts = self._filter_accounts_for_pool(
+                    accounts,
+                    allowed_account_ids=allowed_account_ids,
+                    account_tag=account_tag,
+                    allow_shared_fallback=allow_shared_fallback,
+                )
 
-        total_capacity = 0
-        total_sent_today = 0
-        total_remaining = 0
-        degraded_count = 0
-        backup_count = 0
-        custom_domain_accounts = 0
-        freemail_accounts = 0
-        account_summaries = []
+            total_capacity = 0
+            total_sent_today = 0
+            total_remaining = 0
+            degraded_count = 0
+            backup_count = 0
+            custom_domain_accounts = 0
+            freemail_accounts = 0
+            account_summaries = []
+            dom_h_cache: Dict[str, Dict[str, Any]] = {}
+            tag_breakdown: Dict[str, Dict[str, int]] = {}
 
-        for acc in accounts:
-            is_custom_dom = self.is_custom_domain_email(acc.get("email", ""))
-            if is_custom_dom:
-                custom_domain_accounts += 1
-            else:
-                freemail_accounts += 1
-            is_bkp = bool(acc.get("status") == "backup" or int(acc.get("is_backup") or 0) == 1)
-            if is_bkp:
-                backup_count += 1
-            days_active = self.get_account_active_days(acc["id"])
-            limit = self.calculate_effective_limit(acc)
-            stage_label = self.get_warmup_stage_label(acc, days_active)
-            status = acc.get("status", "active")
-            if acc.get("health_status") == "degraded" or (status not in ("active", "backup")):
-                degraded_count += 1
-            sent = self.get_account_sent_today(acc["id"])
-            warmup_sent = self.get_account_warmup_sent_today(acc["id"])
-            rem = max(0, limit - sent) if (status == "active" and not is_bkp) else 0
-            if status == "active" and not is_bkp:
-                total_capacity += limit
-                total_remaining += rem
-            total_sent_today += sent
+            for acc in accounts:
+                is_custom_dom = self.is_custom_domain_email(acc.get("email", ""))
+                if is_custom_dom:
+                    custom_domain_accounts += 1
+                else:
+                    freemail_accounts += 1
+                is_bkp = bool(acc.get("status") == "backup" or int(acc.get("is_backup") or 0) == 1)
+                if is_bkp:
+                    backup_count += 1
+                days_active = self.get_account_active_days(acc["id"])
+                limit = self.calculate_effective_limit(acc)
+                stage_label = self.get_warmup_stage_label(acc, days_active)
+                status = acc.get("status", "active")
+                if acc.get("health_status") == "degraded" or (status not in ("active", "backup")):
+                    degraded_count += 1
+                sent = self.get_account_sent_today(acc["id"])
+                warmup_sent = self.get_account_warmup_sent_today(acc["id"])
+                rem = max(0, limit - sent) if (status == "active" and not is_bkp) else 0
+                if status == "active" and not is_bkp:
+                    total_capacity += limit
+                    total_remaining += rem
+                total_sent_today += sent
 
-            health = self.get_account_health_metrics(acc["id"])
-            dom_h = self.get_domain_health_metrics(acc.get("email", ""))
-            eff_b = health.get("bounces_7d", 0)
-            eff_s = health.get("total_sent_7d", 0)
-            eff_r = health.get("bounce_rate_7d", 0.0)
-            if dom_h.get("shared_custom_domain") and dom_h.get("bounce_rate_7d", 0.0) > eff_r and dom_h.get("bounces_7d", 0) >= 2:
-                eff_b = dom_h["bounces_7d"]
-                eff_s = dom_h["total_sent_7d"]
-                eff_r = dom_h["bounce_rate_7d"]
-            if status in ("warmup_only", "paused") or (eff_b >= 5 or (eff_r >= 0.05 and eff_b >= 3)):
-                b_tier = "cooked"
-            elif limit == 1 or (eff_b >= 3 and eff_r >= 0.03):
-                b_tier = "cut_1_per_day"
-            elif acc.get("health_status") == "degraded" or (eff_b >= 2 and eff_r >= 0.015):
-                b_tier = "edge"
-            else:
-                b_tier = "healthy"
-            account_summaries.append({
-                "id": acc["id"],
-                "email": acc["email"],
-                "display_name": acc.get("display_name", ""),
-                "effective_limit": limit,
-                "sent_today": sent,
-                "warmup_sent_today": warmup_sent,
-                "remaining": rem,
-                "is_warmup": bool(acc.get("is_warmup_enabled", 1)),
-                "warmup_mode": acc.get("is_warmup_enabled", 1),
-                "active_days": days_active,
-                "stage": stage_label,
-                "bounce_tier": b_tier,
-                "bounce_pct_7d": round(eff_r * 100.0, 2),
-                "account_tag": str(acc.get("account_tag") or "general"),
-                "is_backup": is_bkp,
-                "is_custom_domain": is_custom_dom,
-                "last_error": acc.get("last_error_message"),
-                "status": status
-            })
+                health = self.get_account_health_metrics(acc["id"])
+                em_str = (acc.get("email") or "").strip().lower()
+                dom_key = em_str.split("@", 1)[1] if "@" in em_str else ""
+                if dom_key not in dom_h_cache:
+                    dom_h_cache[dom_key] = self.get_domain_health_metrics(em_str)
+                dom_h = dom_h_cache[dom_key]
+                eff_b = health.get("bounces_7d", 0)
+                eff_s = health.get("total_sent_7d", 0)
+                eff_r = health.get("bounce_rate_7d", 0.0)
+                if dom_h.get("shared_custom_domain") and dom_h.get("bounce_rate_7d", 0.0) > eff_r and dom_h.get("bounces_7d", 0) >= 2:
+                    eff_b = dom_h["bounces_7d"]
+                    eff_s = dom_h["total_sent_7d"]
+                    eff_r = dom_h["bounce_rate_7d"]
+                if status in ("warmup_only", "paused") or (eff_b >= 5 or (eff_r >= 0.05 and eff_b >= 3)):
+                    b_tier = "cooked"
+                elif limit == 1 or (eff_b >= 3 and eff_r >= 0.03):
+                    b_tier = "cut_1_per_day"
+                elif acc.get("health_status") == "degraded" or (eff_b >= 2 and eff_r >= 0.015):
+                    b_tier = "edge"
+                else:
+                    b_tier = "healthy"
+                tag_val = str(acc.get("account_tag") or "general").strip().lower() or "general"
+                tb = tag_breakdown.setdefault(tag_val, {"total": 0, "active": 0, "backup": 0, "capacity_today": 0, "sent_today": 0, "remaining": 0})
+                tb["total"] += 1
+                if is_bkp:
+                    tb["backup"] += 1
+                elif status == "active":
+                    tb["active"] += 1
+                    tb["capacity_today"] += limit
+                    tb["remaining"] += rem
+                tb["sent_today"] += sent
 
-        fleet_bounce = self.get_fleet_bounce_metrics()
+                account_summaries.append({
+                    "id": acc["id"],
+                    "email": acc["email"],
+                    "display_name": acc.get("display_name", ""),
+                    "effective_limit": limit,
+                    "sent_today": sent,
+                    "warmup_sent_today": warmup_sent,
+                    "remaining": rem,
+                    "is_warmup": bool(acc.get("is_warmup_enabled", 1)),
+                    "warmup_mode": acc.get("is_warmup_enabled", 1),
+                    "active_days": days_active,
+                    "stage": stage_label,
+                    "bounce_tier": b_tier,
+                    "bounce_pct_7d": round(eff_r * 100.0, 2),
+                    "account_tag": tag_val,
+                    "is_backup": is_bkp,
+                    "is_custom_domain": is_custom_dom,
+                    "last_error": acc.get("last_error_message"),
+                    "status": status
+                })
+
+            fleet_bounce = self.get_fleet_bounce_metrics()
         summary = {
             "total_accounts": len(accounts),
             "backup_accounts": backup_count,
@@ -1120,6 +1139,7 @@ class AccountPoolManager:
             "total_sent_today": total_sent_today,
             "remaining_capacity": total_remaining,
             "max_per_inbox": self.DAILY_MAX_PER_INBOX,
+            "tag_breakdown": tag_breakdown,
             "fleet_bounce_metrics": fleet_bounce,
             "scaling_note": "Max 30 emails/inbox/day — add more inboxes to scale daily volume safely.",
             "accounts": account_summaries

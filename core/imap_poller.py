@@ -1206,14 +1206,18 @@ class IMAPPoller:
             if not accounts:
                 return {"accounts_checked": 0, "new_replies_found": 0, "replies": []}
 
-            # Check up to 3 inboxes concurrently with tiny stagger to prevent Gmail socket drops
-            sem = asyncio.Semaphore(3)
+            # Dynamic bounded concurrency: scales cleanly from 4 (small pools) up to 20 (100-1000+ accounts)
+            sem_limit = max(4, min(20, max(4, len(accounts) // 4)))
+            sem = asyncio.Semaphore(sem_limit)
 
             async def sem_poll(idx: int, acc: Dict[str, Any]):
                 async with sem:
                     if idx > 0:
-                        await asyncio.sleep(0.25)
-                    return await self.poll_account(acc)
+                        await asyncio.sleep(0.03 * (idx % sem_limit))
+                    try:
+                        return await asyncio.wait_for(self.poll_account(acc), timeout=18.0)
+                    except asyncio.TimeoutError:
+                        return []
 
             results = await asyncio.gather(*[sem_poll(i, acc) for i, acc in enumerate(accounts)], return_exceptions=True)
             self._last_poll_mono = time.monotonic()
