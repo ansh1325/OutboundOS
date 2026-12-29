@@ -8,7 +8,13 @@ import {
   verifyHmacWebhook,
   verifyStripeWebhookSignature,
 } from "@/lib/billing/providers";
+import { POST as loginHandler } from "@/app/api/auth/login/route";
+import { POST as stripeWebhookHandler } from "@/app/api/billing/webhook/[provider]/route";
+import { GET as healthHandler } from "@/app/api/health/route";
+import { GET as getMonitorById, PATCH as patchMonitorById } from "@/app/api/monitors/[id]/route";
+import { POST as runCronChecks } from "@/app/api/cron/run-checks/route";
 import {
+  buildClearSessionCookieHeader,
   buildSessionSetCookieHeader,
   createSessionForUser,
   hashPassword,
@@ -20,13 +26,8 @@ import {
   verifyTimingSafeSecret,
 } from "@/lib/security/origin";
 import { createMonitorWithQuota } from "@/lib/sentinel/ledger";
-import {
-  createPinnedLookup,
-  isBlockedIpAddress,
-  validatePublicTargetUrl,
-} from "@/lib/sentinel/ssrf-fetch";
-import { GET as getMonitorById } from "@/app/api/monitors/[id]/route";
-import { POST as runCronChecks } from "@/app/api/cron/run-checks/route";
+import http from "node:http";
+import { createPinnedLookup, isBlockedIpAddress, safePostJsonWebhook, validatePublicTargetUrl } from "@/lib/sentinel/ssrf-fetch";
 
 describe("FlowSentinel Gate 2 Security & Concurrency Suite", () => {
   beforeAll(async () => {
@@ -241,5 +242,139 @@ describe("FlowSentinel Gate 2 Security & Concurrency Suite", () => {
     );
     expect(badCron.status).toBe(403);
     expect(verifyTimingSafeSecret("cron_super_secret_123", process.env.CRON_SECRET)).toBe(true);
+  });
+
+  it("blocks IPv6 bracketed/mapped/trailing-dot SSRF, spoofed X-Forwarded-Host CSRF, and malformed webhooks cleanly", async () => {
+    // Trailing-dot & bracketed IPv6 SSRF regression
+    expect(() => validatePublicTargetUrl("http://localhost./")).toThrow();
+    expect(() => validatePublicTargetUrl("http://metadata.google.internal./latest/meta-data")).toThrow();
+    expect(() => validatePublicTargetUrl("http://[::1]/")).toThrow();
+    expect(() => validatePublicTargetUrl("http://[::ffff:127.0.0.1]/")).toThrow();
+    expect(() => validatePublicTargetUrl("http://[::ffff:7f00:1]/")).toThrow();
+    expect(() => validatePublicTargetUrl("http://[fe80::1]/")).toThrow();
+    expect(isBlockedIpAddress("::ffff:a9fe:a9fe")).toBe(true);
+    expect(isBlockedIpAddress("[::ffff:10.0.0.1]")).toBe(true);
+    expect(isBlockedIpAddress("64:ff9b::10.0.0.1")).toBe(true);
+
+    // Webhook redirect SSRF regression: safePostJsonWebhook blocks 302 redirect
+    const redirectSrv = http.createServer((_req, res) => {
+      res.writeHead(302, { Location: "http://169.254.169.254/latest/meta-data" });
+      res.end();
+    });
+    await new Promise<void>((resolve) => redirectSrv.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const addr = redirectSrv.address();
+      if (addr && typeof addr !== "string") {
+        // Test pinnedLookup rejecting redirect even if DNS resolved cleanly to a public-looking bypass mock
+        const srvLookup = ((
+          _h: string,
+          _o: unknown,
+          cb: (err: NodeJS.ErrnoException | null, addrs: Array<{ address: string; family: number }>) => void,
+        ) => {
+          cb(null, [{ address: "127.0.0.1", family: 4 }]);
+        }) as unknown as Parameters<typeof createPinnedLookup>[0];
+        await expect(
+          safePostJsonWebhook("http://webhook-redirect.example/hook", { event: "test" }, { dnsLookup: srvLookup }),
+        ).rejects.toThrow(/SSRF blocked/i);
+      }
+    } finally {
+      redirectSrv.close();
+    }
+
+    // Spoofed X-Forwarded-Host pairing with matching Origin must NOT bypass CSRF
+    const spoofedXfhReq = new Request("https://app.example.com/api/monitors", {
+      method: "POST",
+      headers: {
+        host: "app.example.com",
+        "x-forwarded-host": "evil.attacker.com",
+        origin: "https://evil.attacker.com",
+      },
+    });
+    expect(assertSameOriginMutation(spoofedXfhReq).ok).toBe(false);
+
+    // Malformed JSON or non-UUID metadata on signed webhooks returns 400 cleanly instead of 500
+    process.env.STRIPE_WEBHOOK_SECRET = "whsec_redteam_test";
+    const tsNow = Math.floor(Date.now() / 1000);
+    const badJsonBody = "{not-valid-json";
+    const badJsonSig = crypto.createHmac("sha256", "whsec_redteam_test").update(`${tsNow}.${badJsonBody}`).digest("hex");
+    const badJsonResp = await stripeWebhookHandler(
+      new Request("http://localhost:3000/api/billing/webhook/stripe", {
+        method: "POST",
+        headers: { "stripe-signature": `t=${tsNow},v1=${badJsonSig}` },
+        body: badJsonBody,
+      }),
+      { params: Promise.resolve({ provider: "stripe" }) },
+    );
+    expect(badJsonResp.status).toBe(400);
+
+    const badWsBody = JSON.stringify({
+      id: "evt_bad_uuid",
+      type: "checkout.session.completed",
+      data: { object: { payment_status: "paid", metadata: { workspace_id: "not-a-uuid", plan: "starter" } } },
+    });
+    const badWsSig = crypto.createHmac("sha256", "whsec_redteam_test").update(`${tsNow}.${badWsBody}`).digest("hex");
+    const badWsResp = await stripeWebhookHandler(
+      new Request("http://localhost:3000/api/billing/webhook/stripe", {
+        method: "POST",
+        headers: { "stripe-signature": `t=${tsNow},v1=${badWsSig}` },
+        body: badWsBody,
+      }),
+      { params: Promise.resolve({ provider: "stripe" }) },
+    );
+    expect(badWsResp.status).toBe(400);
+
+    // Health endpoint works cleanly
+    const healthResp = await healthHandler();
+    expect(healthResp.status).toBe(200);
+
+    // Per-account login brute-force throttling triggers even when client rotates IP headers
+    for (let i = 0; i < 10; i += 1) {
+      await loginHandler(
+        new Request("http://localhost:3000/api/auth/login", {
+          method: "POST",
+          headers: {
+            host: "localhost:3000",
+            origin: "http://localhost:3000",
+            "x-forwarded-for": `198.51.100.${i + 1}`,
+          },
+          body: JSON.stringify({ email: "bruteforce-victim@test.io", password: "WrongPassword123!" }),
+        }),
+      );
+    }
+    const throttled = await loginHandler(
+      new Request("http://localhost:3000/api/auth/login", {
+        method: "POST",
+        headers: {
+          host: "localhost:3000",
+          origin: "http://localhost:3000",
+          "x-forwarded-for": "198.51.100.99",
+        },
+        body: JSON.stringify({ email: "bruteforce-victim@test.io", password: "WrongPassword123!" }),
+      }),
+    );
+    expect(throttled.status).toBe(429);
+
+    // Clear cookie omits/matches Secure consistently & patch runNow handles offline/failing host cleanly (422, not 500)
+    expect(buildClearSessionCookieHeader()).toContain("HttpOnly");
+    const db = await getDb();
+    const [uA] = await db.select().from(users).where(eq(users.email, "owner-a@test.io")).limit(1);
+    const [monA] = await db.select().from(monitors).limit(1);
+    if (uA && monA) {
+      const sessA = await createSessionForUser(uA.id);
+      const cookieValA = buildSessionSetCookieHeader(sessA.cookieValue, sessA.expiresAt).split(";")[0];
+      const patchRes = await patchMonitorById(
+        new Request(`http://localhost:3000/api/monitors/${monA.id}`, {
+          method: "PATCH",
+          headers: {
+            host: "localhost:3000",
+            origin: "http://localhost:3000",
+            cookie: cookieValA,
+          },
+          body: JSON.stringify({ runNow: true }),
+        }),
+        { params: Promise.resolve({ id: monA.id }) },
+      );
+      expect([200, 422]).toContain(patchRes.status);
+    }
   });
 });

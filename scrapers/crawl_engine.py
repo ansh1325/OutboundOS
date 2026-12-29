@@ -1,12 +1,41 @@
 import os
 import time
 import asyncio
+import ipaddress
+import socket
 from typing import Dict, Any, Optional
+from urllib.parse import urlparse
 
 # Suppress cloud notice
 os.environ["CRAWL4AI_NO_CLOUD_NOTICE"] = "1"
 
 from crawl4ai import AsyncWebCrawler, CrawlerRunConfig, BrowserConfig
+
+
+def _is_safe_public_crawl_url(url: str) -> bool:
+    """Blocks loopback, private, link-local metadata, and internal hostnames before headless browsing."""
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        host = (parsed.hostname or "").strip("[]").rstrip(".").lower()
+        if not host or host in ("localhost", "localhost.localdomain", "metadata", "metadata.google.internal"):
+            return False
+        if host.endswith((".local", ".internal", ".localhost")):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+            return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+        except ValueError:
+            pass
+        for fam, _, _, _, sockaddr in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM):
+            raw_ip = sockaddr[0].split("%")[0]
+            ip = ipaddress.ip_address(raw_ip)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+                return False
+        return True
+    except Exception:
+        return False
 
 async def crawl_website(url: str) -> Dict[str, Any]:
     """
@@ -25,6 +54,9 @@ async def crawl_website(url: str) -> Dict[str, Any]:
         
     if not target_url.startswith("http://") and not target_url.startswith("https://"):
         target_url = "https://" + target_url
+
+    if not _is_safe_public_crawl_url(target_url):
+        return _fallback_crawl_result(target_url, 0.1, error="Blocked non-public or internal crawl target")
 
     try:
         browser_cfg = BrowserConfig(headless=True, verbose=False)

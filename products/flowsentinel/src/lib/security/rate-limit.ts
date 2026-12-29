@@ -3,16 +3,33 @@ import { sql } from "drizzle-orm";
 import { getDb } from "@/db";
 
 export function extractClientIp(req: Request): string {
-  const trustedSingleHeaders = ["cf-connecting-ip", "x-vercel-forwarded-for", "x-real-ip"];
-  for (const h of trustedSingleHeaders) {
-    const candidate = (req.headers.get(h) || "").split(",")[0].trim();
-    if (candidate && net.isIP(candidate) !== 0) {
-      return candidate;
+  // Only trust edge proxy headers when deployed behind known reverse proxy / explicit config
+  const trustProxy =
+    process.env.TRUST_PROXY_HEADERS === "1" ||
+    process.env.VERCEL === "1" ||
+    process.env.NETLIFY === "true" ||
+    Boolean(process.env.CF_PAGES);
+
+  if (trustProxy) {
+    const trustedSingleHeaders = ["cf-connecting-ip", "x-nf-client-connection-ip", "x-vercel-forwarded-for", "x-real-ip"];
+    for (const h of trustedSingleHeaders) {
+      const candidate = (req.headers.get(h) || "").split(",")[0].trim();
+      if (candidate && net.isIP(candidate) !== 0) {
+        return candidate;
+      }
+    }
+    // Use rightmost non-private hop from x-forwarded-for to resist left-side header injection
+    const xffParts = (req.headers.get("x-forwarded-for") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => net.isIP(s) !== 0);
+    if (xffParts.length > 0) {
+      return xffParts[xffParts.length - 1];
     }
   }
-  const xff = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim();
-  if (xff && net.isIP(xff) !== 0) {
-    return xff;
+  const hostFallback = (req.headers.get("x-real-ip") || "").trim();
+  if (process.env.TRUST_PROXY_HEADERS === "1" && net.isIP(hostFallback) !== 0) {
+    return hostFallback;
   }
   return "127.0.0.1";
 }
@@ -68,6 +85,11 @@ export async function checkRateLimit(
 
   const rows = (result as unknown as { rows?: Array<{ count?: number }> }).rows || [];
   const count = Number(rows[0]?.count ?? 1);
+  // Opportunistically prune old rate-limit windows (~2% probability) so DB never grows unboundedly
+  if (nowSec % 50 === 0) {
+    const pruneBefore = String((windowIdx - 5) * windowSeconds);
+    void db.execute(sql`DELETE FROM rate_limit_buckets WHERE window_start < ${pruneBefore};`).catch(() => undefined);
+  }
   return {
     allowed: count <= limit,
     remaining: Math.max(0, limit - count),

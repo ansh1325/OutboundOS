@@ -14,13 +14,39 @@ function normalizeHost(raw: string | null | undefined): string {
   return raw.split(",")[0].trim().toLowerCase();
 }
 
+function getTrustedHosts(): Set<string> {
+  const allow = new Set<string>();
+  for (const envUrl of [process.env.NEXT_PUBLIC_APP_URL || "", process.env.URL || "", process.env.DEPLOY_PRIME_URL || ""]) {
+    if (!envUrl) continue;
+    try {
+      allow.add(new URL(envUrl).host.toLowerCase());
+    } catch {
+      // ignore invalid env URL
+    }
+  }
+  for (const part of (process.env.ALLOWED_APP_HOSTS || "").split(",")) {
+    const clean = part.trim().toLowerCase();
+    if (clean) allow.add(clean);
+  }
+  return allow;
+}
+
+function resolveAuthoritativeHost(req: Request): string {
+  const rawHost = normalizeHost(req.headers.get("host"));
+  const xfh = normalizeHost(req.headers.get("x-forwarded-host"));
+  if (!xfh || xfh === rawHost) return rawHost;
+  // Never trust an arbitrary X-Forwarded-Host header unless explicitly allowlisted
+  if (getTrustedHosts().has(xfh)) return xfh;
+  return "";
+}
+
 export function assertSameOriginMutation(req: Request): { ok: true } | { ok: false; status: number; error: string } {
   const secFetchSite = (req.headers.get("sec-fetch-site") || "").trim().toLowerCase();
   if (secFetchSite === "cross-site") {
     return { ok: false, status: 403, error: "Forbidden cross-site mutation" };
   }
 
-  const host = normalizeHost(req.headers.get("x-forwarded-host") || req.headers.get("host"));
+  const host = resolveAuthoritativeHost(req);
   const originHeader = (req.headers.get("origin") || "").trim();
   const refererHeader = (req.headers.get("referer") || "").trim();
   const userAgent = (req.headers.get("user-agent") || "").trim();
@@ -49,7 +75,7 @@ export function assertSameOriginMutation(req: Request): { ok: true } | { ok: fal
     }
   }
 
-  // Both Origin and Referer omitted: reject browser-initiated calls unless strictly same-origin
+  // Reject browser-initiated calls omitting both Origin & Referer unless sec-fetch-site proves same-origin
   if (secFetchSite && secFetchSite !== "same-origin") {
     return { ok: false, status: 403, error: "Missing origin on browser mutation" };
   }
@@ -62,23 +88,9 @@ export function assertSameOriginMutation(req: Request): { ok: true } | { ok: fal
 
 export function resolveSafeCheckoutOrigin(req: Request): { ok: true; origin: string } | { ok: false; status: number; error: string } {
   const configuredAppUrl = (process.env.NEXT_PUBLIC_APP_URL || "").trim();
-  const allowHosts = new Set<string>(["localhost:3000", "127.0.0.1:3000"]);
+  const allowHosts = new Set<string>(["localhost:3000", "127.0.0.1:3000", ...getTrustedHosts()]);
 
-  for (const envUrl of [configuredAppUrl, process.env.URL || "", process.env.DEPLOY_PRIME_URL || ""]) {
-    if (!envUrl) continue;
-    try {
-      allowHosts.add(new URL(envUrl).host.toLowerCase());
-    } catch {
-      // ignore invalid URL
-    }
-  }
-
-  for (const part of (process.env.ALLOWED_APP_HOSTS || "").split(",")) {
-    const clean = part.trim().toLowerCase();
-    if (clean) allowHosts.add(clean);
-  }
-
-  const reqHost = normalizeHost(req.headers.get("x-forwarded-host") || req.headers.get("host"));
+  const reqHost = resolveAuthoritativeHost(req);
   if (reqHost && allowHosts.has(reqHost)) {
     const proto =
       reqHost.startsWith("localhost:") || reqHost.startsWith("127.0.0.1:")

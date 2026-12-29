@@ -8,8 +8,9 @@ export async function GET() {
     await db.execute(sql`SELECT 1;`);
     return NextResponse.json({ ok: true, service: "flowsentinel", timestamp: new Date().toISOString() });
   } catch (err) {
+    console.error("[HEALTH] Database connectivity error:", err instanceof Error ? err.message : String(err));
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Database unavailable" },
+      { ok: false, error: "Database temporarily unavailable" },
       { status: 503 },
     );
   }

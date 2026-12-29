@@ -6,11 +6,21 @@ import {
   verifyStripeWebhookSignature,
 } from "@/lib/billing/providers";
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 function resolveTier(raw: string | undefined): PlanTier {
   const clean = (raw || "").trim().toLowerCase();
   if (clean === "growth") return "growth";
   if (clean === "starter") return "starter";
   return "free";
+}
+
+function parseJsonSafe<T>(raw: string): T | null {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
 }
 
 export async function POST(req: Request, context: { params: Promise<{ provider: string }> }) {
@@ -31,7 +41,7 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
       return NextResponse.json({ error: "Invalid Stripe webhook signature" }, { status: 401 });
     }
 
-    const evt = JSON.parse(rawBody) as {
+    const evt = parseJsonSafe<{
       id?: string;
       type?: string;
       data?: {
@@ -43,7 +53,10 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
           metadata?: Record<string, string>;
         };
       };
-    };
+    }>(rawBody);
+    if (!evt) {
+      return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
 
     const obj = evt.data?.object || {};
     if (
@@ -56,8 +69,8 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
     const workspaceId = obj.metadata?.workspace_id || "";
     const plan = resolveTier(obj.metadata?.plan);
     const paymentStatus = (obj.payment_status || "").toLowerCase();
-    if (!evt.id || !workspaceId || plan === "free") {
-      return NextResponse.json({ error: "Missing metadata on Stripe event" }, { status: 400 });
+    if (!evt.id || !UUID_RE.test(workspaceId) || plan === "free") {
+      return NextResponse.json({ error: "Missing or invalid metadata on Stripe event" }, { status: 400 });
     }
 
     const applied = await applyPaidPlanUpgradeIdempotent({
@@ -83,7 +96,7 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
       return NextResponse.json({ error: "Invalid Dodo webhook signature" }, { status: 401 });
     }
 
-    const evt = JSON.parse(rawBody) as {
+    const evt = parseJsonSafe<{
       id?: string;
       event_id?: string;
       type?: string;
@@ -95,14 +108,17 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
         customer_id?: string;
         metadata?: Record<string, string>;
       };
-    };
+    }>(rawBody);
+    if (!evt) {
+      return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+    }
     const data = evt.data || {};
     const status = (data.payment_status || data.status || "").toLowerCase();
     const eventId = evt.id || evt.event_id || data.payment_id || "";
     const workspaceId = data.metadata?.workspace_id || "";
     const plan = resolveTier(data.metadata?.plan);
-    if (!eventId || !workspaceId || plan === "free") {
-      return NextResponse.json({ error: "Missing workspace/plan metadata" }, { status: 400 });
+    if (!eventId || !UUID_RE.test(workspaceId) || plan === "free") {
+      return NextResponse.json({ error: "Missing or invalid workspace/plan metadata" }, { status: 400 });
     }
 
     const applied = await applyPaidPlanUpgradeIdempotent({
@@ -123,11 +139,12 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
     return NextResponse.json({ error: "PayPal webhook secret not configured" }, { status: 503 });
   }
   const sig = req.headers.get("x-paypal-signature") || req.headers.get("paypal-transmission-sig");
-  if (!verifyHmacWebhook(rawBody, sig, secret)) {
+  const ppTs = req.headers.get("x-paypal-timestamp") || req.headers.get("paypal-transmission-time");
+  if (!verifyHmacWebhook(rawBody, sig, secret, ppTs)) {
     return NextResponse.json({ error: "Invalid PayPal webhook signature" }, { status: 401 });
   }
 
-  const evt = JSON.parse(rawBody) as {
+  const evt = parseJsonSafe<{
     id?: string;
     event_type?: string;
     resource?: {
@@ -135,14 +152,17 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
       status?: string;
       custom_id?: string;
     };
-  };
+  }>(rawBody);
+  if (!evt) {
+    return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
+  }
   const [workspaceId = "", planRaw = ""] = (evt.resource?.custom_id || "").split(":");
   const plan = resolveTier(planRaw);
   const statusRaw = (evt.resource?.status || "").toLowerCase();
   const isPaid = statusRaw === "active" || statusRaw === "completed" || statusRaw === "paid";
 
-  if (!evt.id || !workspaceId || plan === "free") {
-    return NextResponse.json({ error: "Missing PayPal custom_id metadata" }, { status: 400 });
+  if (!evt.id || !UUID_RE.test(workspaceId) || plan === "free") {
+    return NextResponse.json({ error: "Missing or invalid PayPal custom_id metadata" }, { status: 400 });
   }
 
   const applied = await applyPaidPlanUpgradeIdempotent({

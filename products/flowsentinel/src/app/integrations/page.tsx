@@ -24,7 +24,13 @@ export default function IntegrationsPage() {
 
       <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">
         <h2 className="text-lg font-extrabold text-slate-900">GitHub Actions Post-Deploy Check</h2>
-        <pre className="p-4 rounded-xl bg-slate-900 text-slate-100 text-xs overflow-x-auto">{ghSnippet}</pre>
+        <pre
+          tabIndex={0}
+          aria-label="GitHub Actions workflow snippet"
+          className="p-4 rounded-xl bg-slate-900 text-slate-100 text-xs overflow-x-auto focus:outline-none focus:ring-2 focus:ring-blue-500"
+        >
+          {ghSnippet}
+        </pre>
       </section>
 
       <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-3">

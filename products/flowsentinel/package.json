@@ -9,6 +9,7 @@
     "lint": "eslint . --max-warnings=0",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:e2e": "node e2e/browser.e2e.mjs",
     "export:slides": "node automations/export-carousel-slides.mjs",
     "outreach:dry": "npx tsx automations/send-verified-outreach.ts --dry-run",
     "publish:dry": "npx tsx automations/publish-content.ts --dry-run",

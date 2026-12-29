@@ -18,23 +18,43 @@ function ipv4ToInt(ip: string): number {
   return ((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3];
 }
 
-export function isBlockedIpAddress(rawIp: string): boolean {
-  const ip = (rawIp || "").trim().toLowerCase().split("%")[0];
-  const ver = net.isIP(ip);
-  if (ver === 0) return true;
-
-  if (ver === 6) {
-    if (ip === "::" || ip === "::1") return true;
-    if (ip.startsWith("::ffff:")) {
-      return isBlockedIpAddress(ip.slice(7));
-    }
-    if (ip.startsWith("fe80:") || ip.startsWith("fec0:")) return true; // link-local / site-local
-    if (ip.startsWith("fc") || ip.startsWith("fd")) return true; // ULA fc00::/7
-    if (ip.startsWith("ff")) return true; // multicast ff00::/8
-    return false;
+function stripBrackets(raw: string): string {
+  const s = (raw || "").trim().toLowerCase();
+  if (s.startsWith("[") && s.endsWith("]")) {
+    return s.slice(1, -1);
   }
+  return s;
+}
 
-  const val = ipv4ToInt(ip);
+function expandIpv6Hextets(rawIp: string): number[] | null {
+  const clean = stripBrackets(rawIp).split("%")[0];
+  let work = clean;
+  // Convert trailing embedded IPv4 a.b.c.d (e.g., ::ffff:127.0.0.1) to two 16-bit words
+  const lastColon = work.lastIndexOf(":");
+  if (lastColon !== -1 && work.includes(".")) {
+    const tail = work.slice(lastColon + 1);
+    if (net.isIPv4(tail)) {
+      const iv4 = ipv4ToInt(tail);
+      const hi = (iv4 >>> 16) & 0xffff;
+      const lo = iv4 & 0xffff;
+      work = `${work.slice(0, lastColon + 1)}${hi.toString(16)}:${lo.toString(16)}`;
+    }
+  }
+  const halves = work.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  if (halves.length === 1 && left.length !== 8) return null;
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 2 && missing < 0) return null;
+  const full = halves.length === 2 ? [...left, ...Array(missing).fill("0"), ...right] : left;
+  if (full.length !== 8) return null;
+  const words = full.map((h) => (/^[0-9a-f]{1,4}$/i.test(h) ? parseInt(h, 16) : -1));
+  if (words.some((w) => w < 0 || w > 0xffff)) return null;
+  return words;
+}
+
+function isBlockedIpv4Int(val: number): boolean {
   const ranges: Array<[number, number]> = [
     [0x00000000, 0x00ffffff], // 0.0.0.0/8
     [0x0a000000, 0x0affffff], // 10.0.0.0/8
@@ -53,6 +73,35 @@ export function isBlockedIpAddress(rawIp: string): boolean {
   return ranges.some(([lo, hi]) => val >= lo && val <= hi);
 }
 
+export function isBlockedIpAddress(rawIp: string): boolean {
+  const ip = stripBrackets(rawIp).split("%")[0];
+  const ver = net.isIP(ip);
+  if (ver === 0) return true;
+
+  if (ver === 6) {
+    const words = expandIpv6Hextets(ip);
+    if (!words) return true;
+    const isAllZero = words.slice(0, 7).every((w) => w === 0);
+    if (isAllZero && (words[7] === 0 || words[7] === 1)) return true; // :: and ::1
+    // IPv4-mapped ::ffff:0:0/96 or IPv4-compatible ::/96 or NAT64 64:ff9b::/96
+    const isV4Mapped = words[0] === 0 && words[1] === 0 && words[2] === 0 && words[3] === 0 && words[4] === 0 && (words[5] === 0xffff || words[5] === 0);
+    const isNat64 = words[0] === 0x0064 && words[1] === 0xff9b && words[2] === 0 && words[3] === 0 && words[4] === 0 && words[5] === 0;
+    if (isV4Mapped || isNat64) {
+      const embeddedV4 = ((words[6] << 16) >>> 0) + words[7];
+      return isBlockedIpv4Int(embeddedV4);
+    }
+    if ((words[0] & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
+    if ((words[0] & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
+    if ((words[0] & 0xffc0) === 0xfec0) return true; // deprecated site-local fec0::/10
+    if ((words[0] & 0xff00) === 0xff00) return true; // multicast ff00::/8
+    if (words[0] === 0x0100 && words[1] === 0 && words[2] === 0 && words[3] === 0) return true; // 100::/64 discard
+    if (words[0] === 0x2001 && words[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+    return false;
+  }
+
+  return isBlockedIpv4Int(ipv4ToInt(ip));
+}
+
 export function validatePublicTargetUrl(rawUrl: string): URL {
   let candidate = (rawUrl || "").trim();
   if (!/^https?:\/\//i.test(candidate)) {
@@ -68,11 +117,19 @@ export function validatePublicTargetUrl(rawUrl: string): URL {
   if (parsed.port && parsed.port !== "80" && parsed.port !== "443") {
     throw new Error("Custom non-standard ports are blocked");
   }
-  const host = parsed.hostname.toLowerCase();
-  if (!host || BLOCKED_HOSTNAMES.has(host) || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".localhost")) {
+  // Strip trailing DNS root dot (e.g. localhost.) and IPv6 brackets (e.g. [::1]) before checking
+  const bareHost = stripBrackets(parsed.hostname.toLowerCase()).replace(/\.+$/, "");
+  if (
+    !bareHost ||
+    BLOCKED_HOSTNAMES.has(bareHost) ||
+    bareHost.endsWith(".local") ||
+    bareHost.endsWith(".internal") ||
+    bareHost.endsWith(".localhost") ||
+    bareHost.endsWith(".arpa")
+  ) {
     throw new Error("Internal or local hostnames are blocked");
   }
-  if (net.isIP(host) !== 0 && isBlockedIpAddress(host)) {
+  if (net.isIP(bareHost) !== 0 && isBlockedIpAddress(bareHost)) {
     throw new Error("Private or reserved IP targets are blocked");
   }
   return parsed;
@@ -86,13 +143,13 @@ export function createPinnedLookup(customLookup: DnsResolverFn = dns.lookup) {
     options: dns.LookupOptions,
     callback: (err: NodeJS.ErrnoException | null, address: string | dns.LookupAddress[], family?: number) => void,
   ): void => {
-    const cleanHost = (hostname || "").toLowerCase();
-    if (BLOCKED_HOSTNAMES.has(cleanHost) || cleanHost.endsWith(".local") || cleanHost.endsWith(".internal")) {
+    const cleanHost = stripBrackets(hostname).replace(/\.+$/, "");
+    if (BLOCKED_HOSTNAMES.has(cleanHost) || cleanHost.endsWith(".local") || cleanHost.endsWith(".internal") || cleanHost.endsWith(".localhost")) {
       callback(new Error(`SSRF blocked hostname: ${hostname}`), "");
       return;
     }
 
-    customLookup(hostname, { ...options, all: true }, (err, addresses) => {
+    customLookup(cleanHost, { ...options, all: true }, (err, addresses) => {
       if (err) {
         callback(err, "");
         return;
@@ -248,4 +305,53 @@ export async function safeFetchHtml(
   }
 
   throw new Error("Unreachable redirect loop termination");
+}
+
+export async function safePostJsonWebhook(
+  rawUrl: string,
+  payload: unknown,
+  opts: { timeoutMs?: number; dnsLookup?: DnsResolverFn } = {},
+): Promise<{ ok: boolean; statusCode: number }> {
+  const targetUrl = validatePublicTargetUrl(rawUrl);
+  const lookupHook = createPinnedLookup(opts.dnsLookup);
+  const timeoutMs = opts.timeoutMs ?? 5000;
+  const serialized = JSON.stringify(payload);
+
+  return new Promise<{ ok: boolean; statusCode: number }>((resolve, reject) => {
+    const mod = targetUrl.protocol === "https:" ? https : http;
+    const req = mod.request(
+      {
+        protocol: targetUrl.protocol,
+        hostname: stripBrackets(targetUrl.hostname),
+        port: targetUrl.port || (targetUrl.protocol === "https:" ? 443 : 80),
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        method: "POST",
+        lookup: lookupHook as unknown as typeof dns.lookup,
+        timeout: timeoutMs,
+        headers: {
+          "User-Agent": "FlowSentinel-Alert/1.0 (+https://flowsentinel.io)",
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(serialized),
+        },
+      },
+      (res) => {
+        const statusCode = res.statusCode ?? 0;
+        // Reject redirects strictly so webhook alert destinations cannot bounce into internal targets
+        res.destroy();
+        if (statusCode >= 300 && statusCode < 400) {
+          reject(new Error("Webhook redirects are disallowed"));
+          return;
+        }
+        resolve({ ok: statusCode >= 200 && statusCode < 300, statusCode });
+      },
+    );
+
+    req.on("timeout", () => {
+      req.destroy();
+      reject(new Error("Webhook request timed out"));
+    });
+    req.on("error", (e) => reject(e));
+    req.write(serialized);
+    req.end();
+  });
 }

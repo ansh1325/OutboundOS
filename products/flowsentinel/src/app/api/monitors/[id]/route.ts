@@ -92,10 +92,18 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (parsed.data.checkDnsAuth !== undefined) updates.checkDnsAuth = parsed.data.checkDnsAuth;
 
   if (parsed.data.runNow) {
-    const diag = await analyzeConversionFunnel(monitor.targetUrl, {
-      checkDnsAuth: parsed.data.checkDnsAuth ?? monitor.checkDnsAuth,
-      timeoutMs: 4500,
-    });
+    let diag;
+    try {
+      diag = await analyzeConversionFunnel(monitor.targetUrl, {
+        checkDnsAuth: parsed.data.checkDnsAuth ?? monitor.checkDnsAuth,
+        timeoutMs: 4500,
+      });
+    } catch (err) {
+      return NextResponse.json(
+        { error: err instanceof Error ? err.message : "Target URL could not be inspected cleanly" },
+        { status: 422 },
+      );
+    }
     await db.insert(checkRuns).values({
       workspaceId: auth.workspaceId,
       monitorId: monitor.id,

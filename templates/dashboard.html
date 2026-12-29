@@ -16,7 +16,7 @@
 
     <!-- Top Navigation Bar -->
     <header class="border-b border-slate-800 bg-slate-900/60 sticky top-0 z-50 backdrop-blur-md">
-        <div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center space-x-3">
                 <div class="h-9 w-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center font-black text-lg text-white shadow-lg shadow-blue-500/20">
                     ⚡
@@ -29,7 +29,7 @@
                 </div>
             </div>
 
-            <div class="flex items-center space-x-3 text-xs">
+            <div class="flex flex-wrap items-center gap-2 text-xs">
                 <a href="/campaigns" class="px-3 py-1.5 rounded-xl bg-blue-600/25 hover:bg-blue-600/40 text-blue-200 border border-blue-500/40 transition flex items-center gap-1.5 font-bold">
                     <span>🎯</span> Campaigns &amp; Analytics
                 </a>
@@ -65,13 +65,13 @@
     </header>
 
     <!-- Main Container -->
-    <main class="flex-1 max-w-7xl w-full mx-auto px-6 py-8 space-y-8">
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8 space-y-8 overflow-x-hidden">
 
         <!-- Top Overview & Launch Control -->
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
             
             <!-- Left: Campaign Launch Control Form -->
-            <div class="lg:col-span-7 glass rounded-3xl p-6 sm:p-8 space-y-6">
+            <div class="lg:col-span-7 min-w-0 glass rounded-3xl p-6 sm:p-8 space-y-6">
                 <div>
                     <h2 class="text-xl sm:text-2xl font-extrabold text-white flex items-center gap-2">
                         <span>🎯</span> Deploy Multi-Account Outreach
@@ -114,8 +114,8 @@
                         </div>
                     </div>
 
-                    <div class="flex items-center justify-between pt-2">
-                        <div class="flex items-center space-x-2 text-xs text-slate-400">
+                    <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
+                        <div class="flex flex-wrap items-center gap-2 text-xs text-slate-400">
                             <span>Prospecting Batch:</span>
                             <select id="batchLimit" class="bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200 text-xs">
                                 <option value="3" selected>3 Leads (Fast Demo)</option>
@@ -138,7 +138,7 @@
             </div>
 
             <!-- Right: Live Activity Stream -->
-            <div class="lg:col-span-5 glass rounded-3xl p-6 sm:p-8 flex flex-col justify-between">
+            <div class="lg:col-span-5 min-w-0 glass rounded-3xl p-6 sm:p-8 flex flex-col justify-between">
                 <div>
                     <div class="flex items-center justify-between mb-3">
                         <h3 class="text-sm font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
@@ -173,7 +173,7 @@
                         Rotate unlimited Gmail, Outlook, or custom SMTP accounts automatically with P2P warmup and adaptive daily caps.
                     </p>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                     <button onclick="pollInboxesForReplies()" class="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 font-bold text-xs text-white shadow-lg shadow-purple-600/20 transition flex items-center gap-1.5">
                         <span>📥</span> Check Inboxes for Replies
                     </button>
@@ -242,7 +242,7 @@
                         Run independent B2B, Restoration, or Career campaigns in parallel with separate inbox tags and tailored copy.
                     </p>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                     <select id="campaignFilterSelect" onchange="selectCampaignFilter(this.value)" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-white">
                         <option value="">All Active Campaigns</option>
                     </select>
@@ -578,7 +578,7 @@
                                 </div>
                                 <div class="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px]">
                                     <span class="text-slate-400">${Number(c.lead_count || 0)} leads • tag: <code class="text-slate-200">${escapeHtml(c.account_tag || 'general')}</code>${c.media_count ? ` • 🎞️ ${Number(c.media_count)}` : ''}</span>
-                                    <div class="flex items-center gap-2">
+                                    <div class="flex flex-wrap items-center gap-2">
                                         <a href="/campaigns" class="text-emerald-300 hover:underline">Analytics</a>
                                         <button onclick="selectCampaignFilter('${Number(c.id)}')" class="text-blue-400 hover:underline">View</button>
                                         <button onclick="toggleCampaignStatus(${Number(c.id)}, '${nextSt}')" class="px-2 py-0.5 rounded ${isAct ? 'bg-amber-500/15 text-amber-300' : 'bg-emerald-500/15 text-emerald-300'} font-semibold">${isAct ? 'Pause' : 'Activate'}</button>
@@ -954,7 +954,7 @@
                     stepsHtml.push(`
                     <div class="bg-slate-950 p-4 rounded-xl border border-slate-800">
                         <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-1 gap-1">
-                            <div class="flex items-center gap-2">
+                            <div class="flex flex-wrap items-center gap-2">
                                 <span class="font-bold ${meta.color} text-xs uppercase">${escapeHtml(liveStep ? `Touch ${meta.step}: ${liveStep.name || meta.label}` : meta.label)}</span>
                                 ${badgeHtml}
                                 <span class="text-slate-400 text-[10px]">(${words} words)</span>

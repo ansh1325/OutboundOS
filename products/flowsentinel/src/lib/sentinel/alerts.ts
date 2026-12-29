@@ -3,7 +3,7 @@ import nodemailer from "nodemailer";
 import { getDb } from "@/db";
 import { alertChannels } from "@/db/schema";
 import { escapeHtml } from "@/lib/security/origin";
-import { validatePublicTargetUrl } from "./ssrf-fetch";
+import { safePostJsonWebhook } from "./ssrf-fetch";
 
 export async function dispatchIncidentAlerts(params: {
   workspaceId: string;
@@ -32,7 +32,6 @@ export async function dispatchIncidentAlerts(params: {
   for (const ch of channels) {
     try {
       if (ch.channelType === "slack" || ch.channelType === "discord" || ch.channelType === "webhook") {
-        const destUrl = validatePublicTargetUrl(ch.destination).toString();
         const payload =
           ch.channelType === "discord"
             ? { content: textBody }
@@ -45,11 +44,7 @@ export async function dispatchIncidentAlerts(params: {
                   status: params.status,
                   summary: params.summaryText,
                 };
-        const resp = await fetch(destUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
+        const resp = await safePostJsonWebhook(ch.destination, payload, { timeoutMs: 5000 });
         if (resp.ok) sentCount += 1;
       } else if (ch.channelType === "telegram" && process.env.TELEGRAM_BOT_TOKEN) {
         const chatId = ch.destination.trim();

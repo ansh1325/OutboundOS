@@ -14,7 +14,7 @@
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-screen antialiased flex flex-col">
     <header class="border-b border-slate-800 bg-slate-900/60 sticky top-0 z-50 backdrop-blur-md">
-        <div class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center space-x-3">
                 <a href="/" class="h-9 w-9 rounded-xl bg-gradient-to-tr from-fuchsia-600 to-indigo-500 flex items-center justify-center font-black text-lg text-white shadow-lg shadow-fuchsia-500/20">
                     📱
@@ -277,6 +277,12 @@
             return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         }
 
+        function safeUrl(raw) {
+            const s = String(raw ?? '').trim();
+            if (/^https?:\/\//i.test(s) || /^\/[^/]/.test(s)) return s;
+            return '#';
+        }
+
         function showToast(msg, isErr = false) {
             const el = document.getElementById('toastStatus');
             el.textContent = msg;
@@ -353,7 +359,7 @@
                     <div class="space-y-0.5 min-w-0">
                         <div class="flex items-center gap-2">
                             <span class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">#${l.id} ${esc(l.platform)}</span>
-                            <a href="${esc(l.profile_url)}" target="_blank" rel="noopener" class="font-bold text-blue-400 hover:underline truncate">@${esc(l.handle)}</a>
+                            <a href="${esc(safeUrl(l.profile_url))}" target="_blank" rel="noopener noreferrer" class="font-bold text-blue-400 hover:underline truncate">@${esc(l.handle)}</a>
                             <span class="text-slate-400 truncate">${esc(l.company_name || l.display_name || '')}</span>
                         </div>
                         ${l.pre_audit_summary ? `<div class="text-[11px] text-amber-300 truncate">Pre-audit: ${esc(l.pre_audit_summary)}</div>` : ''}
@@ -379,7 +385,7 @@
                 <div class="p-3 rounded-xl bg-slate-900/80 border border-amber-500/25 space-y-2">
                     <div class="flex items-center justify-between gap-2">
                         <div class="font-bold text-white">#${it.social_lead_id} @${esc(it.handle)} <span class="text-amber-300 uppercase text-[10px] ml-1">${esc(it.platform)} · Step ${it.sequence_step}</span></div>
-                        <a href="${esc(it.target_url || it.profile_url)}" target="_blank" rel="noopener" class="px-2 py-0.5 rounded bg-blue-600/25 text-blue-300 hover:bg-blue-600/40 font-semibold">Open Profile ↗</a>
+                        <a href="${esc(safeUrl(it.target_url || it.profile_url))}" target="_blank" rel="noopener noreferrer" class="px-2 py-0.5 rounded bg-blue-600/25 text-blue-300 hover:bg-blue-600/40 font-semibold">Open Profile ↗</a>
                     </div>
                     <pre class="whitespace-pre-wrap font-sans text-xs text-slate-200 bg-slate-950/90 p-2.5 rounded-lg border border-slate-800">${bodyAttr}</pre>
                     <div class="flex items-center gap-2">
@@ -609,7 +615,7 @@
             }
             box.innerHTML = posts.map(p => `
                 <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex gap-3 items-start">
-                    ${p.media_url ? `<a href="${esc(p.media_url)}" target="_blank" rel="noopener" class="shrink-0 block w-16 h-28 rounded-lg overflow-hidden border border-fuchsia-500/30 bg-slate-950"><img src="${esc(p.media_url)}" alt="9:16 teaser" class="w-full h-full object-cover" /></a>` : ''}
+                    ${p.media_url ? `<a href="${esc(safeUrl(p.media_url))}" target="_blank" rel="noopener noreferrer" class="shrink-0 block w-16 h-28 rounded-lg overflow-hidden border border-fuchsia-500/30 bg-slate-950"><img src="${esc(safeUrl(p.media_url))}" alt="9:16 teaser" class="w-full h-full object-cover" /></a>` : ''}
                     <div class="flex-1 min-w-0 space-y-1.5">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="font-bold text-white">#${p.id} <span class="text-fuchsia-300 uppercase">${esc(p.platform)}</span> ${p.account_handle ? `· @${esc(p.account_handle)}` : '· Template'}</div>

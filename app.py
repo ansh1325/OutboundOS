@@ -25,6 +25,16 @@ from core.clean_copywriter import generate_safe_sequence
 
 app = FastAPI(title=settings.APP_NAME)
 
+
+@app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+    return response
+
 # Optionally mount local client delivery module if present
 try:
     from service_delivery.emergency_intake_app import intake_page, submit_intake, twilio_voice_webhook
@@ -522,7 +532,8 @@ async def launch_campaign(req: LaunchCampaignRequest):
             "leads_processed": result["leads_processed"]
         }
     except Exception as e:
-        return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
+        print(f"[LaunchCampaign] Error: {e}")
+        return JSONResponse(status_code=500, content={"success": False, "error": "Campaign launch failed. Check server logs for details."})
 
 @app.get("/api/pool-stats")
 async def get_pool_stats(
@@ -1273,9 +1284,13 @@ async def get_lead_sequence(lead_id: int):
             {"step": 1, "name": "The Peer Question (Hook)", "offset_days": 0},
             {"step": 2, "name": "Specific Leak & Custom Demo", "offset_days": 2},
             {"step": 3, "name": "Done-For-You & 30-Day Guarantee", "offset_days": 6},
-            {"step": 4, "name": "Tailored Demo Video Invite", "offset_days": 10},
-            {"step": 5, "name": "Clean Breakup & Close", "offset_days": 14},
+            {"step": 4, "name": "Clean Breakup & Close", "offset_days": 10},
         ]
+
+    max_touches = max(1, min(5, int(prof_seq.get("followups_per_lead") or len(step_meta))))
+    step_meta = step_meta[:max_touches]
+    if max_touches == 4 and len(step_meta) == 4 and step_meta[-1]["name"].startswith("Concise"):
+        step_meta[-1]["name"] = "Clean Breakup & Close"
 
     touch1_dt = None
     t1_raw = (existing_outreach.get(1) or {}).get("sent_at")
@@ -2439,17 +2454,21 @@ def get_multichannel_queue(campaign_id: Optional[int] = None, limit: int = 10):
 
 
 def _verify_worker_secret(request: Request) -> None:
-    """Enforces timing-safe worker authentication when OUTBOUND_WORKER_SECRET or CRON_SECRET is set."""
+    """Enforces timing-safe worker authentication; fails closed for remote callers even when secret is unset."""
     import hmac
     expected = (os.getenv("OUTBOUND_WORKER_SECRET") or os.getenv("CRON_SECRET") or "").strip()
-    if not expected:
+    if expected:
+        provided = (
+            request.headers.get("x-worker-secret")
+            or request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        )
+        if not provided or not hmac.compare_digest(provided, expected):
+            raise HTTPException(status_code=401, detail="Unauthorized worker secret")
         return
-    provided = (
-        request.headers.get("x-worker-secret")
-        or request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-    )
-    if not provided or not hmac.compare_digest(provided, expected):
-        raise HTTPException(status_code=401, detail="Unauthorized worker secret")
+
+    client_host = ((request.client.host if request.client else "") or "").strip().lower()
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(status_code=401, detail="Worker secret required for non-local requests")
 
 
 class SocialAccountCreateRequest(BaseModel):

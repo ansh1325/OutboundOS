@@ -107,9 +107,14 @@ export function DashboardClient() {
   }
 
   async function deleteMonitor(id: string) {
+    setError("");
     const resp = await fetch(`/api/monitors/${id}`, { method: "DELETE" });
     if (resp.ok) {
+      setNotice("Monitor removed.");
       await loadAll();
+    } else {
+      const d = (await resp.json().catch(() => ({}))) as { error?: string };
+      setError(d.error || "Could not remove monitor");
     }
   }
 
@@ -266,14 +271,23 @@ export function DashboardClient() {
                 No monitors configured yet. Add your primary landing, booking, or checkout URL above.
               </div>
             ) : (
-              monitors.map((mon) => (
+              monitors.map((mon) => {
+                const statusBadge =
+                  mon.lastStatus === "healthy"
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                    : mon.lastStatus === "degraded"
+                      ? "bg-amber-50 text-amber-900 border-amber-200"
+                      : mon.lastStatus === "failing"
+                        ? "bg-rose-50 text-rose-900 border-rose-200"
+                        : "bg-slate-100 text-slate-800 border-slate-200";
+                return (
                 <div key={mon.id} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
+                    <div className="min-w-0 max-w-full">
                       <div className="font-bold text-slate-900">{mon.name}</div>
-                      <div className="font-mono text-xs text-slate-600">{mon.targetUrl}</div>
+                      <div className="font-mono text-xs text-slate-600 break-all">{mon.targetUrl}</div>
                     </div>
-                    <span className="px-2.5 py-1 rounded-full text-xs font-bold uppercase bg-slate-100 text-slate-800 border border-slate-200">
+                    <span className={`px-2.5 py-1 rounded-full text-xs font-bold uppercase border ${statusBadge}`}>
                       {mon.lastStatus} • {mon.lastLatencyMs}ms
                     </span>
                   </div>
@@ -291,6 +305,17 @@ export function DashboardClient() {
                     </Link>
                     <button
                       type="button"
+                      onClick={() => {
+                        const rptUrl = `${window.location.origin}/report/${mon.publicReportSlug}`;
+                        void navigator.clipboard?.writeText(rptUrl);
+                        setNotice("Public report link copied.");
+                      }}
+                      className="text-slate-700 hover:underline"
+                    >
+                      Copy Report URL
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void deleteMonitor(mon.id)}
                       className="text-rose-700 hover:underline ml-auto"
                     >
@@ -298,7 +323,8 @@ export function DashboardClient() {
                     </button>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

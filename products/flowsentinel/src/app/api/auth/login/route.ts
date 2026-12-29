@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { users } from "@/db/schema";
-import { buildSessionSetCookieHeader, createSessionForUser, verifyPassword } from "@/lib/security/auth";
+import { buildSessionSetCookieHeader, createSessionForUser, verifyDummyPasswordWork, verifyPassword } from "@/lib/security/auth";
 import { assertSameOriginMutation } from "@/lib/security/origin";
 import { checkRateLimit, extractClientIp } from "@/lib/security/rate-limit";
 
@@ -36,15 +36,26 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Valid email and password required" }, { status: 400 });
   }
 
+  const cleanEmail = parsed.data.email.toLowerCase();
+  const acctRl = await checkRateLimit(`login:email:${cleanEmail}`, 10, 300);
+  if (!acctRl.allowed) {
+    return NextResponse.json({ error: "Too many login attempts for this account" }, { status: 429 });
+  }
+
   const db = await getDb();
   const rows = await db
     .select()
     .from(users)
-    .where(eq(users.email, parsed.data.email.toLowerCase()))
+    .where(eq(users.email, cleanEmail))
     .limit(1);
 
   const user = rows[0];
-  if (!user || !verifyPassword(parsed.data.password, user.passwordHash)) {
+  if (!user) {
+    // Equalize scrypt work factor so missing vs wrong-password response timing matches
+    verifyDummyPasswordWork(parsed.data.password);
+    return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
+  }
+  if (!verifyPassword(parsed.data.password, user.passwordHash)) {
     return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
   }
 

@@ -20,8 +20,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </a>
 
         <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-            <Link href="/" className="flex items-center gap-2.5 font-extrabold text-lg text-slate-900 tracking-tight">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+            <Link href="/" className="flex items-center gap-2 font-extrabold text-base sm:text-lg text-slate-900 tracking-tight shrink-0">
               <span className="h-8 w-8 rounded-lg bg-slate-900 text-white flex items-center justify-center text-sm font-black">
                 FS
               </span>
@@ -49,21 +49,29 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               </Link>
             </nav>
 
-            <div className="flex items-center gap-3 text-sm">
+            <div className="flex items-center gap-2 sm:gap-3 text-xs sm:text-sm shrink-0">
               <Link
                 href="/login"
-                className="px-3.5 py-2 rounded-lg font-semibold text-slate-700 hover:bg-slate-100 transition"
+                className="px-3 py-2 rounded-lg font-semibold text-slate-700 hover:bg-slate-100 transition whitespace-nowrap"
               >
                 Sign in
               </Link>
               <Link
                 href="/dashboard"
-                className="px-4 py-2 rounded-lg font-bold bg-slate-900 text-white hover:bg-slate-800 transition"
+                className="px-3.5 py-2 rounded-lg font-bold bg-slate-900 text-white hover:bg-slate-800 transition whitespace-nowrap"
               >
                 Dashboard
               </Link>
             </div>
           </div>
+          <nav aria-label="Mobile quick links" className="md:hidden border-t border-slate-100 px-4 py-2 flex items-center gap-4 overflow-x-auto text-xs font-semibold text-slate-700">
+            <Link href="/#proof" className="whitespace-nowrap hover:text-slate-950">Live Check</Link>
+            <Link href="/tools/contact-form-checker" className="whitespace-nowrap hover:text-slate-950">Tools</Link>
+            <Link href="/compare/datadog-synthetics-alternative" className="whitespace-nowrap hover:text-slate-950">Compare</Link>
+            <Link href="/for/saas-founders" className="whitespace-nowrap hover:text-slate-950">Use Cases</Link>
+            <Link href="/integrations" className="whitespace-nowrap hover:text-slate-950">Integrations</Link>
+            <Link href="/#pricing" className="whitespace-nowrap hover:text-slate-950">Pricing</Link>
+          </nav>
         </header>
 
         <main id="main-content" className="flex-1">

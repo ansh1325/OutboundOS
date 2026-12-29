@@ -22,8 +22,11 @@ export function hashPassword(password: string): string {
   return `${salt}:${derived}`;
 }
 
-export function verifyPassword(password: string, storedHash: string): boolean {
-  const parts = storedHash.split(":");
+const DUMMY_PASSWORD_HASH =
+  "00000000000000000000000000000000:00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+
+export function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
+  const parts = String(storedHash || DUMMY_PASSWORD_HASH).split(":");
   if (parts.length !== 2) return false;
   const [salt, hexHash] = parts;
   if (!salt || !hexHash) return false;
@@ -31,6 +34,10 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   const actual = crypto.scryptSync(password, salt, 64);
   if (expected.length !== actual.length) return false;
   return crypto.timingSafeEqual(expected, actual);
+}
+
+export function verifyDummyPasswordWork(password: string): void {
+  verifyPassword(password, DUMMY_PASSWORD_HASH);
 }
 
 function hashSessionToken(token: string): string {
@@ -158,6 +165,7 @@ export function buildSessionSetCookieHeader(cookieValue: string, expiresAt: Date
 }
 
 export function buildClearSessionCookieHeader(): string {
+  const isProd = process.env.NODE_ENV === "production";
   const parts = [
     `${COOKIE_NAME}=`,
     "Path=/",
@@ -165,6 +173,7 @@ export function buildClearSessionCookieHeader(): string {
     "SameSite=Lax",
     "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
   ];
+  if (isProd) parts.push("Secure");
   return parts.join("; ");
 }
 

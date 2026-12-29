@@ -101,6 +101,7 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
   const [urlInput, setUrlInput] = useState(initialUrl || "");
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
+  const [copiedLink, setCopiedLink] = useState(false);
   const [result, setResult] = useState<FunnelDiagnosticResult>(SAMPLE_PROOFS["saas-pricing"]);
   const [isSample, setIsSample] = useState(!initialUrl);
 
@@ -211,19 +212,34 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
         </div>
       )}
 
-      <div className="border border-slate-200 rounded-xl bg-slate-50 p-5 space-y-4">
+      <div className="border border-slate-200 rounded-xl bg-slate-50 p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0 max-w-full">
             <div className="text-xs font-bold uppercase tracking-wider text-slate-600">
               {isSample ? "Illustrative Sample Output" : "Live Target Diagnostic"}
             </div>
-            <div className="text-base font-extrabold text-slate-900 mt-0.5">
-              {result.companyName} <span className="font-mono text-xs font-medium text-slate-600">({result.finalUrl})</span>
+            <div className="text-base font-extrabold text-slate-900 mt-0.5 flex flex-wrap items-baseline gap-x-2">
+              <span>{result.companyName}</span>
+              <span className="font-mono text-xs font-medium text-slate-600 break-all">({result.finalUrl})</span>
             </div>
           </div>
-          <span className={`px-3 py-1 rounded-full border text-xs font-extrabold uppercase ${badgeClass}`}>
-            {result.status} • HTTP {result.httpCode} • {result.latencyMs}ms
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`px-3 py-1 rounded-full border text-xs font-extrabold uppercase ${badgeClass}`}>
+              {result.status} • HTTP {result.httpCode} • {result.latencyMs}ms
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const targetShare = `${window.location.origin}/?url=${encodeURIComponent(result.targetUrl)}`;
+                void navigator.clipboard?.writeText(targetShare);
+                setCopiedLink(true);
+                setTimeout(() => setCopiedLink(false), 2000);
+              }}
+              className="px-2.5 py-1 rounded-full border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800"
+            >
+              {copiedLink ? "✓ Link Copied" : "Share Diagnostic"}
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
