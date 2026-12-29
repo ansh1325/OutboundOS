@@ -67,20 +67,42 @@ def build_social_touch_copy(
             msg = f"Clean work over at {co} — appreciate you sharing updates here."
         return {"action_type": "post_reply", "message_body": msg[:140], "angle_tag": "social_warm_engage"}
 
+    def _get_top_learned_angle() -> str:
+        try:
+            from database import get_connection
+            conn = get_connection()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT sample_quote, content FROM second_brain_memory
+                    WHERE category = 'winning_hook' AND campaign_mode IN ('social_content', 'missed_call_restoration')
+                    ORDER BY performance_score DESC, id DESC LIMIT 1
+                    """
+                ).fetchone()
+                if row:
+                    txt = (row["sample_quote"] or row["content"] or "").strip()
+                    return re.sub(r"\s+", " ", txt)[:90]
+            finally:
+                conn.close()
+        except Exception:
+            pass
+        return ""
+
     if step == 1:
+        learned = _get_top_learned_angle()
         if offer_mode == "flowsentinel":
             core = (
                 f"{greet} — {hook}. "
                 f"quick question: do you already get alerted if your contact form, booking embed, or email DMARC quietly drops a lead after a deploy? "
                 f"nothing changes on your site, zero scripts to install."
             )
-            angle = "flowsentinel_hook_q"
+            angle = "flowsentinel_learned_q" if learned else "flowsentinel_hook_q"
         else:
             core = (
                 f"{greet} — {hook}. "
                 f"quick question: how are you catching after-hours missed calls or form inquiries when your crew is busy?"
             )
-            angle = "general_hook_q"
+            angle = "general_learned_q" if learned else "general_hook_q"
 
         # Strip any accidental links from Touch 1
         core = URL_IN_TEXT_RE.sub("", core).strip()

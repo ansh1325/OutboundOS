@@ -920,6 +920,14 @@ class AutoScheduler:
                                 self._last_social_poll_at = now_mono
                                 from core.social_reply_poller import social_reply_poller
                                 self._social_poll_task = loop.create_task(social_reply_poller.poll_all_automated_inboxes())
+                        last_cnt = float(getattr(self, "_last_social_content_at", 0.0) or 0.0)
+                        if (now_mono - last_cnt) >= 1800.0:
+                            if not getattr(self, "_social_content_task", None) or self._social_content_task.done():
+                                self._last_social_content_at = now_mono
+                                from core.social_content_engine import run_scheduled_post_and_engagement_cycle
+                                self._social_content_task = loop.create_task(
+                                    asyncio.to_thread(run_scheduled_post_and_engagement_cycle)
+                                )
                 except Exception as soc_exc:
                     print(f"[AutoScheduler] Social loop notice: {soc_exc}")
 

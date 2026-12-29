@@ -74,6 +74,28 @@ PLATFORM_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "daily_window_hours": 3.0,
         "one_msg_before_accept": False,
     },
+    "tiktok": {
+        "dm_limit": 10,
+        "engage_limit": 30,
+        "hourly_cap": 6,
+        "min_gap_s": 240,
+        "max_gap_s": 540,
+        "burst_n": 5,
+        "break_mins": (20, 40),
+        "daily_window_hours": 3.0,
+        "one_msg_before_accept": True,
+    },
+    "youtube_shorts": {
+        "dm_limit": 0,
+        "engage_limit": 25,
+        "hourly_cap": 6,
+        "min_gap_s": 180,
+        "max_gap_s": 420,
+        "burst_n": 6,
+        "break_mins": (15, 30),
+        "daily_window_hours": 4.0,
+        "one_msg_before_accept": False,
+    },
 }
 
 
@@ -83,6 +105,10 @@ def normalize_platform(platform: str) -> str:
         return "twitter"
     if p in ("fb", "facebook"):
         return "facebook_page"
+    if p in ("yt", "youtube", "shorts", "youtube_short"):
+        return "youtube_shorts"
+    if p in ("tt", "tik_tok"):
+        return "tiktok"
     return p
 
 

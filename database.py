@@ -563,6 +563,57 @@ def init_db():
     );
     """)
 
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS social_content_posts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        campaign_id INTEGER,
+        product_name TEXT NOT NULL,
+        offer_summary TEXT DEFAULT '',
+        target_audience TEXT DEFAULT '',
+        platform TEXT NOT NULL,
+        social_account_id INTEGER,
+        hook_angle TEXT NOT NULL DEFAULT 'pain_demo',
+        hook_line TEXT NOT NULL DEFAULT '',
+        script_json TEXT DEFAULT '{}',
+        caption TEXT DEFAULT '',
+        hashtags TEXT DEFAULT '',
+        trigger_keyword TEXT NOT NULL DEFAULT 'GUIDE',
+        media_filename TEXT DEFAULT '',
+        media_path TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'ready',
+        scheduled_at TIMESTAMP,
+        posted_at TIMESTAMP,
+        views INTEGER NOT NULL DEFAULT 0,
+        likes INTEGER NOT NULL DEFAULT 0,
+        comments_count INTEGER NOT NULL DEFAULT 0,
+        dm_triggers_sent INTEGER NOT NULL DEFAULT 0,
+        conversions INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(social_account_id) REFERENCES social_accounts(id) ON DELETE SET NULL
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_social_content_plat_status ON social_content_posts(platform, status, created_at DESC)")
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_social_content_hook ON social_content_posts(hook_angle, conversions DESC)")
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS social_content_comments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        post_id INTEGER NOT NULL,
+        author_handle TEXT NOT NULL,
+        comment_text TEXT NOT NULL,
+        matched_keyword TEXT DEFAULT '',
+        ai_reply_text TEXT DEFAULT '',
+        reply_status TEXT NOT NULL DEFAULT 'queued',
+        dm_queued INTEGER NOT NULL DEFAULT 0,
+        social_lead_id INTEGER,
+        social_outreach_id INTEGER,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(post_id) REFERENCES social_content_posts(id) ON DELETE CASCADE,
+        FOREIGN KEY(social_lead_id) REFERENCES social_leads(id) ON DELETE SET NULL
+    );
+    """)
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_social_content_comments_post ON social_content_comments(post_id, created_at DESC)")
+
     conn.commit()
     conn.close()
 
@@ -1383,8 +1434,10 @@ def add_social_account(
     plat = (platform or "").strip().lower()
     if plat == "x":
         plat = "twitter"
-    if plat == "fb":
+    elif plat == "fb":
         plat = "facebook_page"
+    elif plat in ("yt", "youtube", "shorts"):
+        plat = "youtube_shorts"
     clean_handle = (handle or "").strip().lstrip("@").lower()
     if not plat or not clean_handle:
         raise ValueError("platform and handle are required")
@@ -1394,13 +1447,15 @@ def add_social_account(
         "linkedin": (20, 35, 6),
         "twitter": (18, 40, 8),
         "facebook_page": (0, 35, 12),
+        "youtube_shorts": (0, 25, 6),
+        "tiktok": (10, 30, 6),
         "reddit": (15, 25, 5),
         "skool": (12, 20, 5),
     }
     def_dm, def_eng, def_hr = default_caps.get(plat, (15, 30, 6))
     eff_dm = def_dm if daily_dm_limit is None else max(0, int(daily_dm_limit))
-    if plat == "facebook_page":
-        # Meta Pages forbid unsolicited cold DMs; restrict cold DM cap strictly to 0
+    if plat in ("facebook_page", "youtube_shorts"):
+        # Meta Pages and Shorts do not allow unsolicited cold DMs; inbound/comments only
         eff_dm = 0
     eff_eng = def_eng if daily_engage_limit is None else max(1, int(daily_engage_limit))
     eff_hr = def_hr if hourly_action_limit is None else max(1, int(hourly_action_limit))

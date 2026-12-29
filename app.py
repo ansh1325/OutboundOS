@@ -2586,7 +2586,7 @@ def api_add_social_account(req: SocialAccountCreateRequest):
     from database import add_social_account
     from core.social_pool import normalize_platform
     plat = normalize_platform(req.platform)
-    if plat not in ("instagram", "linkedin", "twitter", "facebook_page", "reddit", "skool"):
+    if plat not in ("instagram", "linkedin", "twitter", "facebook_page", "reddit", "skool", "tiktok", "youtube_shorts"):
         raise HTTPException(status_code=400, detail="Unsupported social platform")
     clean_handle = (req.handle or "").strip().lstrip("@")
     if not clean_handle:
@@ -2605,6 +2605,34 @@ def api_add_social_account(req: SocialAccountCreateRequest):
         hourly_action_limit=req.hourly_action_limit,
     )
     return {"success": True, "id": acc_id, "platform": plat, "handle": clean_handle}
+
+
+class SocialBulkAccountsRequest(BaseModel):
+    platform: str
+    handles_raw: str
+    execution_mode: Optional[str] = "assisted"
+    is_aged: Optional[bool] = False
+    is_backup: Optional[bool] = False
+    account_tag: Optional[str] = "general"
+    daily_dm_limit: Optional[int] = None
+
+
+@app.post("/api/social/accounts/bulk")
+def api_bulk_add_social_accounts(req: SocialBulkAccountsRequest):
+    from core.social_content_engine import bulk_add_social_accounts
+    try:
+        res = bulk_add_social_accounts(
+            platform=req.platform,
+            handles_raw=req.handles_raw,
+            execution_mode=req.execution_mode or "assisted",
+            is_aged=bool(req.is_aged),
+            is_backup=bool(req.is_backup),
+            account_tag=req.account_tag or "general",
+            daily_dm_limit=req.daily_dm_limit,
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/social/accounts/{account_id}/login")
@@ -2829,6 +2857,134 @@ def api_workers_report_email_result(request: Request, req: EmailWorkerReportRequ
             error_message=req.error_message or "",
         ),
     }
+
+
+class SocialContentGenerateRequest(BaseModel):
+    product_name: str
+    offer_summary: str
+    target_audience: Optional[str] = "Founders & Service Operators"
+    platforms: Optional[list] = None
+    hook_angle: Optional[str] = None
+    trigger_keyword: Optional[str] = "GUIDE"
+    campaign_id: Optional[int] = None
+    max_accounts: Optional[int] = 25
+    render_video: Optional[bool] = True
+
+
+class SocialContentEngageWaveRequest(BaseModel):
+    max_peer_actions: Optional[int] = 8
+    include_comments: Optional[bool] = True
+    simulate_execute: Optional[bool] = True
+
+
+class SocialContentCommentRequest(BaseModel):
+    author_handle: str
+    comment_text: str
+    app_base_url: Optional[str] = ""
+
+
+class SocialContentMetricsRequest(BaseModel):
+    views: Optional[int] = None
+    likes: Optional[int] = None
+    comments_count: Optional[int] = None
+    dm_triggers_sent: Optional[int] = None
+    conversions: Optional[int] = None
+    status: Optional[str] = None
+
+
+class SocialContentEvolveRequest(BaseModel):
+    min_views: Optional[int] = 30
+    campaign_id: Optional[int] = None
+
+
+@app.get("/api/social/content/posts")
+def api_social_content_posts(platform: Optional[str] = None, limit: int = 50):
+    from core.social_content_engine import list_content_posts
+    return {"success": True, **list_content_posts(platform=platform or None, limit=min(200, max(1, int(limit))))}
+
+
+@app.post("/api/social/content/generate")
+async def api_social_content_generate(req: SocialContentGenerateRequest):
+    from core.social_content_engine import generate_content_batch
+    res = await generate_content_batch(
+        product_name=req.product_name,
+        offer_summary=req.offer_summary,
+        target_audience=req.target_audience or "Founders & Service Operators",
+        platforms=req.platforms,
+        hook_angle=req.hook_angle or None,
+        trigger_keyword=req.trigger_keyword or "GUIDE",
+        campaign_id=req.campaign_id,
+        max_accounts=int(req.max_accounts or 25),
+        render_video=bool(req.render_video),
+    )
+    return {"success": True, **res}
+
+
+@app.post("/api/social/content/{post_id}/engage-wave")
+def api_social_content_engage_wave(post_id: int, req: SocialContentEngageWaveRequest):
+    from core.social_content_engine import run_cross_account_engagement_wave
+    try:
+        res = run_cross_account_engagement_wave(
+            post_id=post_id,
+            max_peer_actions=max(1, min(50, int(req.max_peer_actions or 8))),
+            include_comments=bool(req.include_comments),
+            simulate_execute=bool(req.simulate_execute),
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/social/content/{post_id}/comment")
+def api_social_content_comment(post_id: int, req: SocialContentCommentRequest):
+    from core.social_content_engine import handle_post_comment
+    try:
+        res = handle_post_comment(
+            post_id=post_id,
+            author_handle=req.author_handle,
+            comment_text=req.comment_text,
+            app_base_url=req.app_base_url or "",
+        )
+        return {"success": True, **res}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/social/content/{post_id}/metrics")
+def api_social_content_metrics(post_id: int, req: SocialContentMetricsRequest):
+    from core.social_content_engine import record_post_metrics
+    try:
+        post = record_post_metrics(
+            post_id=post_id,
+            views=req.views,
+            likes=req.likes,
+            comments_count=req.comments_count,
+            dm_triggers_sent=req.dm_triggers_sent,
+            conversions=req.conversions,
+            status=req.status,
+        )
+        return {"success": True, "post": post}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/social/content/evolve")
+def api_social_content_evolve(req: SocialContentEvolveRequest):
+    from core.social_content_engine import evolve_social_content_brain
+    res = evolve_social_content_brain(min_views=int(req.min_views or 30), campaign_id=req.campaign_id)
+    return {"success": True, **res}
+
+
+@app.get("/api/social/content/media/{filename}")
+def api_social_content_media(filename: str):
+    from core.social_content_engine import get_content_media_file
+    try:
+        target = get_content_media_file(filename)
+        return FileResponse(path=str(target), media_type="image/gif", filename=target.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Media file not found")
 
 
 if __name__ == "__main__":

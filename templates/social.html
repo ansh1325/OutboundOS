@@ -98,6 +98,8 @@
                             <option value="twitter">X (Twitter)</option>
                             <option value="instagram">Instagram</option>
                             <option value="linkedin">LinkedIn</option>
+                            <option value="youtube_shorts">YouTube Shorts</option>
+                            <option value="tiktok">TikTok</option>
                             <option value="reddit">Reddit</option>
                             <option value="facebook_page">FB Page (Inbound Only)</option>
                             <option value="skool">Skool</option>
@@ -113,8 +115,18 @@
                             <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="accAged" class="accent-fuchsia-500" /> Aged (3+ mo)</label>
                             <label class="flex items-center gap-1.5 cursor-pointer"><input type="checkbox" id="accBackup" class="accent-fuchsia-500" /> Standby Backup</label>
                             <input id="accDailyLimit" type="number" min="0" max="50" placeholder="Custom DM/d cap" class="w-36 rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-100" />
+                            <button type="button" onclick="toggleBulkBox()" class="ml-auto text-indigo-300 hover:text-indigo-200 font-semibold">+ Bulk Load 30-100 Handles</button>
                         </div>
                     </form>
+
+                    <div id="bulkAccountsBox" class="hidden rounded-xl bg-slate-900/75 border border-indigo-500/30 p-3.5 space-y-2 text-xs">
+                        <div class="flex items-center justify-between">
+                            <span class="font-bold text-indigo-300">Bulk Social Pool Import (30-100+ handles)</span>
+                            <button type="button" onclick="toggleBulkBox()" class="text-slate-400 hover:text-slate-200">Close</button>
+                        </div>
+                        <textarea id="bulkHandles" rows="3" placeholder="Paste handles separated by commas or new lines (e.g. flow_ig_01, flow_ig_02, ...)" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100"></textarea>
+                        <button type="button" onclick="submitBulkAccounts()" class="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold">Import Into Pool</button>
+                    </div>
 
                     <div id="accountsList" class="space-y-2.5 text-xs">Loading social accounts...</div>
                 </section>
@@ -189,6 +201,75 @@
                 </section>
             </div>
         </div>
+
+        <!-- AI Reels / YouTube Shorts Content Factory, Cross-Account Engagement & Comment-to-DM -->
+        <section class="glass rounded-2xl p-6 space-y-5 border border-fuchsia-500/20">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <h2 class="text-base font-extrabold text-white flex items-center gap-2">
+                        🎬 AI Reels &amp; YouTube Shorts Factory · Cross-Account Pods · Comment-to-DM
+                    </h2>
+                    <p class="text-xs text-slate-400">Generate 9:16 video scripts + vertical animated GIF teasers across 100+ accounts, coordinate peer interaction waves, convert comment keywords into self-serve DMs, and evolve winning hooks from telemetry.</p>
+                </div>
+                <div class="flex items-center gap-2 text-xs">
+                    <button onclick="evolveContentBrain()" class="px-3 py-1.5 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/40 font-semibold">🧠 Evolve Winning Hooks</button>
+                    <button onclick="loadContentPosts()" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold">Refresh</button>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <form onsubmit="generateContentBatch(event)" class="lg:col-span-5 bg-slate-900/65 rounded-xl p-4 border border-slate-800 space-y-3 text-xs">
+                    <div class="font-bold uppercase tracking-wider text-fuchsia-300">1. Create &amp; Schedule Vertical Reel / Short</div>
+                    <input id="cntProduct" value="FlowSentinel" required placeholder="Product Name" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+                    <input id="cntOffer" value="25-second live form, checkout &amp; DMARC silent-drop detector" required placeholder="Zero-Human Self-Serve Offer" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+                    <div class="grid grid-cols-2 gap-2">
+                        <input id="cntAudience" value="Shopify &amp; Service Founders" placeholder="Target Audience" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100" />
+                        <input id="cntKeyword" value="GUIDE" placeholder="Trigger Keyword" class="rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-slate-100 uppercase" />
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <select id="cntPlatforms" multiple class="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100 h-20">
+                            <option value="instagram" selected>Instagram Reels</option>
+                            <option value="youtube_shorts" selected>YouTube Shorts</option>
+                            <option value="tiktok">TikTok</option>
+                            <option value="twitter" selected>X (Twitter)</option>
+                            <option value="linkedin">LinkedIn</option>
+                        </select>
+                        <div class="space-y-2">
+                            <input id="cntMaxAccounts" type="number" min="1" max="250" value="25" placeholder="Max Accounts" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100" />
+                            <select id="cntAngle" class="w-full rounded-lg bg-slate-950 border border-slate-700 px-2 py-2 text-slate-100">
+                                <option value="">Auto Rotate Angles</option>
+                                <option value="pain_demo">Pain Demo</option>
+                                <option value="live_proof_speed">25s Live Proof Speed</option>
+                                <option value="broken_competitor">Broken 200-OK Pings</option>
+                                <option value="before_after_audit">Before vs After Audit</option>
+                            </select>
+                        </div>
+                    </div>
+                    <button type="submit" id="cntGenBtn" class="w-full rounded-lg bg-gradient-to-r from-fuchsia-600 to-indigo-600 hover:from-fuchsia-500 hover:to-indigo-500 text-white font-bold py-2.5">🎬 Generate AI Video Scripts + 9:16 Teaser Batch</button>
+
+                    <div id="cntLearningsBox" class="rounded-lg bg-slate-950/90 border border-slate-800 p-3 space-y-1 text-[11px] text-slate-300">
+                        <div class="font-bold text-emerald-300">Self-Improving Content Brain:</div>
+                        <div id="cntLearningsText">Waiting for engagement telemetry...</div>
+                    </div>
+                </form>
+
+                <div class="lg:col-span-7 space-y-3">
+                    <div class="flex items-center justify-between text-xs">
+                        <div id="cntTotals" class="text-slate-300 font-semibold">Posts: 0 · Views: 0 · Peer Likes: 0 · Comment DMs: 0</div>
+                    </div>
+                    <div id="contentPostsList" class="space-y-3 max-h-[460px] overflow-y-auto pr-1 text-xs">Loading Reels &amp; Shorts queue...</div>
+
+                    <!-- Comment-to-DM Trigger Tester -->
+                    <form onsubmit="submitPostComment(event)" class="bg-slate-900/65 rounded-xl p-3.5 border border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
+                        <input id="cmtPostId" type="number" required placeholder="Post ID" class="sm:col-span-2 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100" />
+                        <input id="cmtHandle" required placeholder="@commenter" class="sm:col-span-3 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100" />
+                        <input id="cmtText" required placeholder='Comment e.g. "GUIDE send link"' class="sm:col-span-5 rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-2 text-slate-100" />
+                        <button type="submit" class="sm:col-span-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold px-3 py-2">Comment→DM</button>
+                    </form>
+                    <div id="cmtResult" class="hidden rounded-xl bg-slate-900 border border-blue-500/30 p-3 text-xs text-blue-200"></div>
+                </div>
+            </div>
+        </section>
     </main>
 
     <script>
@@ -482,11 +563,145 @@
             loadAll();
         }
 
+        function toggleBulkBox() {
+            document.getElementById('bulkAccountsBox').classList.toggle('hidden');
+        }
+
+        async function submitBulkAccounts() {
+            const raw = document.getElementById('bulkHandles').value;
+            if (!raw.trim()) return;
+            const limitRaw = document.getElementById('accDailyLimit').value.trim();
+            const res = await fetch('/api/social/accounts/bulk', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    platform: document.getElementById('accPlatform').value,
+                    handles_raw: raw,
+                    execution_mode: document.getElementById('accMode').value,
+                    is_aged: document.getElementById('accAged').checked,
+                    is_backup: document.getElementById('accBackup').checked,
+                    daily_dm_limit: limitRaw === '' ? null : Number(limitRaw),
+                }),
+            });
+            const data = await res.json();
+            showToast(`Bulk imported ${data.added_count ?? 0} ${data.platform || ''} handles!`);
+            document.getElementById('bulkHandles').value = '';
+            loadAll();
+        }
+
+        async function loadContentPosts() {
+            const res = await fetch('/api/social/content/posts?limit=25');
+            const data = await res.json();
+            const t = data.totals || {};
+            document.getElementById('cntTotals').textContent =
+                `Posts: ${t.posts_total ?? 0} · Views: ${t.views_total ?? 0} · Peer Likes: ${t.likes_total ?? 0} · Comment→DM: ${t.dm_triggers_total ?? 0} · Conv: ${t.conversions_total ?? 0}`;
+
+            const lr = data.learnings || {};
+            const wTxt = (lr.winners || []).join(' | ') || 'Collecting performance data (run engagement & metrics to evolve winners).';
+            const pTxt = (lr.pruned || []).join(' | ');
+            document.getElementById('cntLearningsText').textContent = pTxt ? `Winners: ${wTxt} · Pruned: ${pTxt}` : wTxt;
+
+            const box = document.getElementById('contentPostsList');
+            const posts = data.posts || [];
+            if (!posts.length) {
+                box.innerHTML = '<div class="text-slate-400 py-4 text-center">No AI Reels / Shorts generated yet. Use the form on the left to build your first multi-account video batch.</div>';
+                return;
+            }
+            box.innerHTML = posts.map(p => `
+                <div class="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex gap-3 items-start">
+                    ${p.media_url ? `<a href="${esc(p.media_url)}" target="_blank" rel="noopener" class="shrink-0 block w-16 h-28 rounded-lg overflow-hidden border border-fuchsia-500/30 bg-slate-950"><img src="${esc(p.media_url)}" alt="9:16 teaser" class="w-full h-full object-cover" /></a>` : ''}
+                    <div class="flex-1 min-w-0 space-y-1.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="font-bold text-white">#${p.id} <span class="text-fuchsia-300 uppercase">${esc(p.platform)}</span> ${p.account_handle ? `· @${esc(p.account_handle)}` : '· Template'}</div>
+                            <span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-200 text-[10px]">${esc(p.hook_angle)} · KW: ${esc(p.trigger_keyword)}</span>
+                        </div>
+                        <div class="text-slate-200 font-semibold">${esc(p.hook_line)}</div>
+                        <div class="text-[11px] text-slate-400 truncate">${esc(p.caption)} ${esc(p.hashtags)}</div>
+                        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <span class="mono text-[11px] text-slate-300">${p.views} views · ${p.likes} likes · ${p.comments_count} cmts · ${p.dm_triggers_sent} DMs</span>
+                            <div class="flex gap-1.5">
+                                <button onclick="triggerEngageWave(${p.id})" class="px-2.5 py-1 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 text-indigo-200 border border-indigo-500/40 font-semibold">🤝 Peer Engage Wave</button>
+                                <button onclick="document.getElementById('cmtPostId').value=${p.id}" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700">Test Comment</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>`).join('');
+        }
+
+        async function generateContentBatch(e) {
+            e.preventDefault();
+            const btn = document.getElementById('cntGenBtn');
+            btn.disabled = true;
+            try {
+                const plats = Array.from(document.getElementById('cntPlatforms').selectedOptions).map(o => o.value);
+                const res = await fetch('/api/social/content/generate', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        product_name: document.getElementById('cntProduct').value,
+                        offer_summary: document.getElementById('cntOffer').value,
+                        target_audience: document.getElementById('cntAudience').value,
+                        platforms: plats.length ? plats : ['instagram', 'youtube_shorts'],
+                        hook_angle: document.getElementById('cntAngle').value || null,
+                        trigger_keyword: document.getElementById('cntKeyword').value || 'GUIDE',
+                        max_accounts: Number(document.getElementById('cntMaxAccounts').value || 25),
+                        render_video: true,
+                    }),
+                });
+                const data = await res.json();
+                showToast(`Created ${data.created_count ?? 0} vertical Reels/Shorts posts!`);
+                loadContentPosts();
+            } finally {
+                btn.disabled = false;
+            }
+        }
+
+        async function triggerEngageWave(postId) {
+            const res = await fetch(`/api/social/content/${postId}/engage-wave`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ max_peer_actions: 8, include_comments: true, simulate_execute: true }),
+            });
+            const data = await res.json();
+            showToast(`Post #${postId}: ${data.peer_actions_count ?? 0} peer interactions completed`);
+            loadContentPosts();
+        }
+
+        async function submitPostComment(e) {
+            e.preventDefault();
+            const postId = Number(document.getElementById('cmtPostId').value);
+            const res = await fetch(`/api/social/content/${postId}/comment`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    author_handle: document.getElementById('cmtHandle').value,
+                    comment_text: document.getElementById('cmtText').value,
+                }),
+            });
+            const data = await res.json();
+            const box = document.getElementById('cmtResult');
+            box.classList.remove('hidden');
+            box.textContent = `Status=${data.status} | DM Queued=${data.dm_queued} | Public Reply: ${data.public_reply} | Proof: ${data.proof_link || ''}`;
+            loadAll();
+        }
+
+        async function evolveContentBrain() {
+            const res = await fetch('/api/social/content/evolve', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ min_views: 30 }),
+            });
+            const data = await res.json();
+            showToast(`Evolved hooks across ${data.evaluated_buckets ?? 0} content buckets`);
+            loadContentPosts();
+        }
+
         function loadAll() {
             loadSummary();
             loadLeads();
             loadAssistedQueue();
             loadWorkers();
+            loadContentPosts();
         }
         loadAll();
     </script>
