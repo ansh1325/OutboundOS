@@ -4,7 +4,7 @@
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Next.js 15](https://img.shields.io/badge/Product_UI-Next.js_15_%2B_TS-000000?style=flat-square&logo=nextdotjs&logoColor=white)](products/flowsentinel/)
 [![Storage](https://img.shields.io/badge/Storage-SQLite_WAL_%2B_PostgreSQL-003B57?style=flat-square)](database.py)
-[![Tests](https://img.shields.io/badge/Verified-83_Python_%2B_4_Vitest_%2B_Playwright_E2E-2EA44F?style=flat-square)](#-testing--verification)
+[![Tests](https://img.shields.io/badge/Verified-84_Python_%2B_4_Vitest_%2B_Playwright_E2E-2EA44F?style=flat-square)](#-testing--verification)
 [![Docker Ready](https://img.shields.io/badge/Docker-ARM64_%2F_x86__64-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
@@ -236,7 +236,7 @@ Copy `.env.example` to `.env` in root (and `products/flowsentinel/.env.example` 
 
 ## Testing & Verification
 
-### OutboundOS (`83` Automated Unit, Integration, Red-Team & Playwright Browser Tests)
+### OutboundOS (`84` Automated Unit, Integration, Red-Team & Playwright Browser Tests)
 ```powershell
 .\.venv\Scripts\python.exe -m compileall -q app.py database.py core scrapers tests
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -294,7 +294,7 @@ npm run test:e2e  # Live built Next.js desktop (1440x900) + mobile (390x844) + a
 ├── auditor/ & generator/               # PainPointEngine, DossierBuilder, Copywriter & FunnelBuilder
 ├── templates/                          # Tailwind/HTML UIs (dashboard, campaigns, social, dot, crm, followups, chat)
 ├── docs/SCALE_100K_AND_AUTONOMOUS_CLOSER.md
-├── tests/                              # 83-test Python unit, integration, red-team & Playwright E2E suite
+├── tests/                              # 84-test Python unit, integration, red-team & Playwright E2E suite
 └── products/flowsentinel/              # Next.js 15 + Drizzle PostgreSQL zero-call self-serve SaaS product + Vitest & E2E
 ```
 

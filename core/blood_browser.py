@@ -553,6 +553,31 @@ class BloodBrowserEngine:
             timeout_ms=timeout_ms,
         )
 
+    async def batch_fetch_html(
+        self,
+        urls: List[str],
+        concurrency: int = 4,
+        timeout_ms: int = 14000,
+    ) -> List[str]:
+        """Renders full JS DOM HTML across URLs via BloodBrowser without loading heavy media/fonts."""
+        if not find_blood_browser_binary():
+            return []
+        recs = await self.batch_command(
+            "html",
+            urls,
+            extra_args=["--block", "image", "--block", "media", "--block", "font"],
+            concurrency=concurrency,
+            timeout_ms=timeout_ms,
+        )
+        html_pages: List[str] = []
+        for rec in recs:
+            if not rec.get("ok"):
+                continue
+            raw_html = rec.get("content") or (rec.get("data") or {}).get("html") or ""
+            if isinstance(raw_html, str) and raw_html.strip():
+                html_pages.append(raw_html)
+        return html_pages
+
     async def fetch_for_crawler(self, url: str, timeout_ms: int = 18000) -> Dict[str, Any]:
         """Single-URL high-speed JS fetch matching `scrapers/crawl_engine.crawl_website` schema."""
         t0 = time.time()

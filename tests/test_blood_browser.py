@@ -361,6 +361,60 @@ class TestBloodBrowserIntegration(unittest.TestCase):
             self.assertIn("view-blood", crm.text)
             self.assertIn("runBloodHarvest", crm.text)
 
+    def test_replenisher_and_hunter_rescue_js_spa_via_blood_browser(self):
+        from core.hunter_engine import search_domain
+        from core.lead_replenisher import fetch_site_details
+
+        spa_shell_html = "<html><body><div id='root'></div><script src='/bundle.js'></script></body></html>"
+        rendered_js_html = (
+            "<html><head><title>RapidFlood Restore | Dallas TX</title></head>"
+            "<body><h1>24/7 Emergency Water Damage Restoration &amp; Flood Cleanup</h1>"
+            "<p>Founder Jordan Hayes - Email <a href='mailto:jordan@rapidflood.com'>jordan@rapidflood.com</a> or (214) 555-0144.</p>"
+            "</body></html>"
+        )
+
+        class _SpaResp:
+            status_code = 200
+            text = spa_shell_html
+            url = "https://rapidflood.com/"
+
+        class _SpaClient:
+            def __init__(self, *a, **kw): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def get(self, *a, **kw): return _SpaResp()
+
+        dns_ok = {
+            "domain": "rapidflood.com",
+            "mx_valid": True,
+            "mx_host": "aspmx.l.google.com",
+            "provider": "Google Workspace",
+            "has_spf": True,
+            "has_dmarc": True,
+            "self_hosted_mx": False,
+            "forwarding_mx": False,
+        }
+
+        with patch("core.lead_replenisher.httpx.AsyncClient", _SpaClient), \
+             patch("core.hunter_engine.httpx.AsyncClient", _SpaClient), \
+             patch("core.hunter_engine.inspect_domain_dns", return_value=dns_ok), \
+             patch("core.hunter_engine._probe_smtp_candidates", return_value={
+                 "verified_email": "jordan@rapidflood.com",
+                 "verified_emails": ["jordan@rapidflood.com"],
+                 "rejected_emails": [],
+                 "is_catch_all": False,
+             }), \
+             patch("core.blood_browser.find_blood_browser_binary", return_value=Path("blood-browser.exe")), \
+             patch("core.blood_browser.blood_browser.batch_fetch_html", new=AsyncMock(return_value=[rendered_js_html])) as mock_bb:
+
+            det = asyncio.run(fetch_site_details("https://rapidflood.com/", require_water_icp=True))
+            self.assertEqual(det["email"], "jordan@rapidflood.com")
+            self.assertTrue(det["email_on_site"])
+
+            dom_res = asyncio.run(search_domain("https://rapidflood.com/"))
+            self.assertEqual(dom_res["recommended_email"], "jordan@rapidflood.com")
+            self.assertGreaterEqual(mock_bb.await_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

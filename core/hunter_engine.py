@@ -481,6 +481,21 @@ async def search_domain(
 
     site_emails_ordered, discovered_names, seen_em = await loop.run_in_executor(None, _parse_fetched_pages)
 
+    # Rescue JS-rendered SPAs or blocked static pages via BloodBrowser
+    if not site_emails_ordered:
+        try:
+            from core.blood_browser import blood_browser, find_blood_browser_binary
+            if find_blood_browser_binary():
+                bb_pages = await asyncio.wait_for(
+                    blood_browser.batch_fetch_html([f"{active_base}{p}" for p in paths[:4]], concurrency=4, timeout_ms=14000),
+                    timeout=18.0,
+                )
+                if bb_pages:
+                    pages.extend(bb_pages)
+                    site_emails_ordered, discovered_names, seen_em = await loop.run_in_executor(None, _parse_fetched_pages)
+        except Exception:
+            pass
+
     target_name = (full_name or (discovered_names[0] if discovered_names else "")).strip()
     pattern = infer_domain_pattern(site_emails_ordered, domain)
 

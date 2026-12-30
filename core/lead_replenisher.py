@@ -1966,6 +1966,22 @@ async def fetch_site_details(
         except Exception:
             pass
 
+    # JS-rendered SPA & antibot fallback via BloodBrowser (~29MB native engine)
+    if (not details['reachable']) or (not details['email']):
+        try:
+            from core.blood_browser import blood_browser, find_blood_browser_binary
+            if find_blood_browser_binary():
+                bb_pages = await asyncio.wait_for(
+                    blood_browser.batch_fetch_html(candidate_urls[:4], concurrency=4, timeout_ms=14000),
+                    timeout=18.0,
+                )
+                for b_html in bb_pages:
+                    if b_html and b_html.strip():
+                        raw_html_chunks.append(b_html[:15000])
+                        _absorb_response(b_html)
+        except Exception:
+            pass
+
     joined_all = " ".join(collected_text_chunks)
     raw_joined = " ".join(raw_html_chunks)
     sig_meta = _inspect_site_conversion_signals(raw_html=raw_joined, plain_text=joined_all, url=url)

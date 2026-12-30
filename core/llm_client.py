@@ -1,5 +1,6 @@
 import contextvars
 from contextlib import contextmanager
+import hashlib
 import json
 import re
 import time
@@ -51,6 +52,11 @@ def is_capable_local_model(model_name: str) -> bool:
     return not bool(_SMALL_LOCAL_MODEL_RE.search(nm))
 
 
+def _groq_slot_key(gkey: str, model_name: str) -> str:
+    fp = hashlib.sha256((gkey or "").encode("utf-8")).hexdigest()[:10]
+    return f"{fp}:{model_name}"
+
+
 def _get_groq_lock():
     import asyncio as _asyncio
     loop = _asyncio.get_running_loop()
@@ -99,9 +105,9 @@ class LLMClient:
         keys = self._get_groq_keys()
         models = ("openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b")
         avail = 0
-        for ki in range(len(keys)):
+        for gkey in keys:
             for m in models:
-                if _GROQ_TPD_EXHAUSTED_UNTIL.get(f"{ki}:{m}", 0.0) <= now_m:
+                if _GROQ_TPD_EXHAUSTED_UNTIL.get(_groq_slot_key(gkey, m), 0.0) <= now_m:
                     avail += 1
         return {
             "groq_keys": len(keys),
@@ -127,11 +133,11 @@ class LLMClient:
             "openai/gpt-oss-20b",
             "qwen/qwen3.8-27b",
         )
-        for ki in range(len(keys)):
+        for gkey in keys:
             for m in models:
                 if not m:
                     continue
-                slot_k = f"{ki}:{m}"
+                slot_k = _groq_slot_key(gkey, m)
                 if _GROQ_TPD_EXHAUSTED_UNTIL.get(slot_k, 0.0) > now_m:
                     continue
                 rem_k = _GROQ_REMAINING_REQ.get(slot_k)
@@ -286,7 +292,7 @@ class LLMClient:
         slots: List[tuple] = []
         for ki, gkey in enumerate(keys):
             for model_name in candidate_models:
-                slot_k = f"{ki}:{model_name}"
+                slot_k = _groq_slot_key(gkey, model_name)
                 if _GROQ_TPD_EXHAUSTED_UNTIL.get(slot_k, 0.0) > now_mono:
                     continue
                 rem_known = _GROQ_REMAINING_REQ.get(slot_k)
