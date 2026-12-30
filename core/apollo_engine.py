@@ -491,17 +491,14 @@ class ApolloEngine:
         timeout_sec: float = 28.0,
     ) -> Dict[str, Dict[str, Any]]:
         """
-        Built-in headless Chromium extractor rescuing 403-blocked or JS-rendered websites
-        (Wix, Squarespace, Cloudflare email-protection, React/SPA) in one shared browser session.
+        High-speed JS-rendered contact extractor rescuing 403-blocked or SPA websites
+        (Wix, Squarespace, Cloudflare email-protection, React/Next.js).
+        Runs BloodBrowser (~29MB native JS engine) first across homepage + /contact,
+        falling back to headless Chromium only for any still-unresolved URLs.
         Maps normalized URL -> {reachable, email, email_on_site, phone, decision_maker, text, company_name}.
         """
         clean_urls = [u for u in (urls or []) if isinstance(u, str) and u.startswith(("http://", "https://"))][:20]
         if not clean_urls:
-            return {}
-
-        try:
-            from playwright.async_api import async_playwright
-        except Exception:
             return {}
 
         from core.lead_replenisher import (
@@ -515,7 +512,142 @@ class ApolloEngine:
         )
         from core.clean_copywriter import _safe_first_name
 
+        role_p = GENERIC_ROLE_PREFIXES + ("careers@", "jobs@", "hr@", "talent@", "hiring@")
+
+        def _empty_rec() -> Dict[str, Any]:
+            return {
+                "reachable": False,
+                "email": "",
+                "email_on_site": False,
+                "phone": "",
+                "decision_maker": "",
+                "company_name": "",
+                "social_profiles": {},
+                "active_90d": False,
+                "recency_delta": 0,
+                "text": "",
+            }
+
+        def _absorb_html(rec: Dict[str, Any], html_src: str, body_txt: str, title_txt: str, site_host: str, root_url: str) -> None:
+            if not html_src or len(html_src) < 120:
+                return
+            if any(blk in (title_txt + " " + body_txt[:400]).lower() for blk in ("just a moment", "attention required! | cloudflare", "access denied")):
+                return
+            rec["reachable"] = True
+            if len(rec["text"]) < 3500:
+                rec["text"] = f"{rec['text']} {title_txt} {body_txt}".strip()[:4000]
+            try:
+                from scrapers.social_reach import detect_website_recency, extract_social_profiles_from_html
+                sp = extract_social_profiles_from_html(html_src, base_url=root_url)
+                for sk, sv in sp.items():
+                    if sv and not rec["social_profiles"].get(sk):
+                        rec["social_profiles"][sk] = sv
+                r_sig = detect_website_recency(html_src, body_txt)
+                rec["active_90d"] = rec["active_90d"] or bool(r_sig.get("active_90d"))
+                if abs(int(r_sig.get("recency_score_delta") or 0)) > abs(int(rec.get("recency_delta") or 0)):
+                    rec["recency_delta"] = int(r_sig.get("recency_score_delta") or 0)
+            except Exception:
+                pass
+
+            decoded = _html.unescape(html_src).replace("%40", "@")
+            cf_ems = [_decode_cfemail(hx) for hx in re.findall(r'data-cfemail=["\']([0-9a-fA-F]{6,})["\']', decoded)]
+            mailto_ems = re.findall(r'mailto:([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12})', decoded, re.I)
+            body_ems = EMAIL_REGEX.findall(f"{body_txt} {decoded[:20000]}")
+            clean_ems = []
+            for em in cf_ems + mailto_ems + body_ems:
+                el = (em or "").lower().strip().rstrip(".,;:!?")
+                if el and el not in clean_ems and is_clean_lead_email(
+                    el,
+                    website_domain=site_host,
+                    allow_career_roles=allow_career_roles,
+                    allow_global_tlds=allow_global_tlds,
+                ):
+                    clean_ems.append(el)
+
+            personal = next((e for e in clean_ems if not e.startswith(role_p)), "")
+            chosen = personal or (clean_ems[0] if clean_ems else "")
+            if chosen and (not rec["email"] or (rec["email"].startswith(role_p) and personal)):
+                rec["email"] = chosen
+                rec["email_on_site"] = True
+
+            if not rec["phone"]:
+                phs = PHONE_REGEX.findall(body_txt or decoded)
+                if phs:
+                    rec["phone"] = phs[0]
+
+            jld = _extract_json_ld_details(html_src)
+            if jld.get("company_name") and not rec["company_name"]:
+                rec["company_name"] = jld["company_name"]
+            if jld.get("founder") and not rec["decision_maker"] and _safe_first_name(jld["founder"]):
+                rec["decision_maker"] = jld["founder"]
+            if not rec["decision_maker"]:
+                m_dm = OWNER_TITLE_REGEX.search(body_txt or "")
+                if m_dm:
+                    cand_dm = (m_dm.group(1) or m_dm.group(2) or m_dm.group(3) or "").strip()
+                    if _safe_first_name(cand_dm):
+                        rec["decision_maker"] = cand_dm
+
         results: Dict[str, Dict[str, Any]] = {}
+        remaining_urls = list(clean_urls)
+
+        # Primary fast JS pass via BloodBrowser (~29MB RAM)
+        try:
+            from core.blood_browser import blood_browser, find_blood_browser_binary
+            if find_blood_browser_binary():
+                batch_targets: List[str] = []
+                target_to_base: Dict[str, str] = {}
+                for bu in clean_urls:
+                    parsed = urlparse(bu)
+                    root_url = f"{parsed.scheme}://{parsed.netloc}"
+                    results[bu] = _empty_rec()
+                    for t in (bu, f"{root_url}/contact"):
+                        if t not in target_to_base:
+                            target_to_base[t] = bu
+                            batch_targets.append(t)
+
+                bb_recs = await blood_browser.batch_command(
+                    "html",
+                    batch_targets,
+                    extra_args=["--block", "image", "--block", "media", "--block", "font"],
+                    concurrency=6,
+                    timeout_ms=14000,
+                )
+                for b_rec in bb_recs:
+                    if not b_rec.get("ok"):
+                        continue
+                    req_url = str(b_rec.get("url") or "")
+                    base_u = target_to_base.get(req_url)
+                    if not base_u:
+                        base_u = next(
+                            (bu for bu in clean_urls if urlparse(bu).netloc == urlparse(req_url).netloc),
+                            None,
+                        )
+                    if not base_u or base_u not in results:
+                        continue
+                    html_src = str(b_rec.get("content") or (b_rec.get("data") or {}).get("html") or "")
+                    plain_txt = re.sub(r"<[^>]+>", " ", re.sub(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", " ", html_src, flags=re.I | re.S))
+                    parsed_b = urlparse(base_u)
+                    _absorb_html(
+                        results[base_u],
+                        html_src,
+                        re.sub(r"\s+", " ", plain_txt).strip(),
+                        str(b_rec.get("title") or ""),
+                        (parsed_b.netloc or "").lower().removeprefix("www."),
+                        f"{parsed_b.scheme}://{parsed_b.netloc}",
+                    )
+
+                remaining_urls = [bu for bu in clean_urls if not results.get(bu, {}).get("reachable") or not results.get(bu, {}).get("email")]
+        except Exception:
+            remaining_urls = list(clean_urls)
+
+        if not remaining_urls:
+            return results
+
+        try:
+            from playwright.async_api import async_playwright
+        except Exception:
+            return results
+
         sem = asyncio.Semaphore(5)
 
         try:
@@ -547,18 +679,7 @@ class ApolloEngine:
                         parsed = urlparse(base_url)
                         site_host = (parsed.netloc or "").lower().removeprefix("www.")
                         root_url = f"{parsed.scheme}://{parsed.netloc}"
-                        rec: Dict[str, Any] = {
-                            "reachable": False,
-                            "email": "",
-                            "email_on_site": False,
-                            "phone": "",
-                            "decision_maker": "",
-                            "company_name": "",
-                            "social_profiles": {},
-                            "active_90d": False,
-                            "recency_delta": 0,
-                            "text": "",
-                        }
+                        rec: Dict[str, Any] = results.get(base_url) or _empty_rec()
                         page = None
                         try:
                             page = await context.new_page()
@@ -574,63 +695,7 @@ class ApolloEngine:
                                         continue
                                     title_txt = (await page.title() or "").strip()
                                     body_txt = await page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText : ''")
-                                    if any(blk in (title_txt + " " + body_txt[:400]).lower() for blk in ("just a moment", "attention required! | cloudflare", "access denied")):
-                                        continue
-
-                                    rec["reachable"] = True
-                                    if len(rec["text"]) < 3500:
-                                        rec["text"] = f"{rec['text']} {title_txt} {body_txt}".strip()[:4000]
-                                    try:
-                                        from scrapers.social_reach import detect_website_recency, extract_social_profiles_from_html
-                                        sp = extract_social_profiles_from_html(html_src, base_url=root_url)
-                                        for sk, sv in sp.items():
-                                            if sv and not rec["social_profiles"].get(sk):
-                                                rec["social_profiles"][sk] = sv
-                                        r_sig = detect_website_recency(html_src, body_txt)
-                                        rec["active_90d"] = rec["active_90d"] or bool(r_sig.get("active_90d"))
-                                        if abs(int(r_sig.get("recency_score_delta") or 0)) > abs(int(rec.get("recency_delta") or 0)):
-                                            rec["recency_delta"] = int(r_sig.get("recency_score_delta") or 0)
-                                    except Exception:
-                                        pass
-
-                                    decoded = _html.unescape(html_src).replace("%40", "@")
-                                    cf_ems = [_decode_cfemail(hx) for hx in re.findall(r'data-cfemail=["\']([0-9a-fA-F]{6,})["\']', decoded)]
-                                    mailto_ems = re.findall(r'mailto:([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,12})', decoded, re.I)
-                                    body_ems = EMAIL_REGEX.findall(f"{body_txt} {decoded[:20000]}")
-                                    clean_ems = []
-                                    for em in cf_ems + mailto_ems + body_ems:
-                                        el = (em or "").lower().strip().rstrip(".,;:!?")
-                                        if el and el not in clean_ems and is_clean_lead_email(
-                                            el,
-                                            website_domain=site_host,
-                                            allow_career_roles=allow_career_roles,
-                                            allow_global_tlds=allow_global_tlds,
-                                        ):
-                                            clean_ems.append(el)
-
-                                    role_p = GENERIC_ROLE_PREFIXES + ("careers@", "jobs@", "hr@", "talent@", "hiring@")
-                                    personal = next((e for e in clean_ems if not e.startswith(role_p)), "")
-                                    chosen = personal or (clean_ems[0] if clean_ems else "")
-                                    if chosen and (not rec["email"] or (rec["email"].startswith(role_p) and personal)):
-                                        rec["email"] = chosen
-                                        rec["email_on_site"] = True
-
-                                    if not rec["phone"]:
-                                        phs = PHONE_REGEX.findall(body_txt or decoded)
-                                        if phs:
-                                            rec["phone"] = phs[0]
-
-                                    jld = _extract_json_ld_details(html_src)
-                                    if jld.get("company_name") and not rec["company_name"]:
-                                        rec["company_name"] = jld["company_name"]
-                                    if jld.get("founder") and not rec["decision_maker"] and _safe_first_name(jld["founder"]):
-                                        rec["decision_maker"] = jld["founder"]
-                                    if not rec["decision_maker"]:
-                                        m_dm = OWNER_TITLE_REGEX.search(body_txt or "")
-                                        if m_dm:
-                                            cand_dm = (m_dm.group(1) or m_dm.group(2) or m_dm.group(3) or "").strip()
-                                            if _safe_first_name(cand_dm):
-                                                rec["decision_maker"] = cand_dm
+                                    _absorb_html(rec, html_src, body_txt, title_txt, site_host, root_url)
 
                                     # Stop crawling subpages once personal email & DM are both found
                                     if rec["email"] and not rec["email"].startswith(role_p) and rec["decision_maker"]:
@@ -647,7 +712,7 @@ class ApolloEngine:
 
                 try:
                     await asyncio.wait_for(
-                        asyncio.gather(*[_inspect_url(u) for u in clean_urls], return_exceptions=True),
+                        asyncio.gather(*[_inspect_url(u) for u in remaining_urls], return_exceptions=True),
                         timeout=timeout_sec,
                     )
                 except asyncio.TimeoutError:

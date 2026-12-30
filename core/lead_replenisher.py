@@ -2553,6 +2553,41 @@ class LeadReplenisher:
             except Exception as e:
                 print(f"[LeadReplenisher] ApolloEngine notice: {e}")
 
+            if (not is_water_damage) or int(target_count) >= 10 or ("blood_browser" in discovery_channels):
+                async def _blood_browser_harvest_adapter():
+                    try:
+                        from core.blood_browser import blood_browser, find_blood_browser_binary
+                        if not find_blood_browser_binary():
+                            return []
+                        bb = await blood_browser.harvest_unlimited_leads(
+                            niche=hunt_niche,
+                            location=hunt_loc or "United States",
+                            target_count=min(40, max(10, rem_needed)),
+                            concurrency=6,
+                            verify_mx=False,
+                            deep_contact_hop=True,
+                            save_to_campaign_id=None,
+                            sync_social=False,
+                        )
+                        out_rows = []
+                        for ld in bb.get("leads") or []:
+                            out_rows.append({
+                                "company_name": ld.get("company_name") or "",
+                                "website": ld.get("website") or "",
+                                "domain": ld.get("host") or "",
+                                "email": ld.get("email") or "",
+                                "decision_maker": ld.get("decision_maker") or "",
+                                "phone": ld.get("phone") or "",
+                                "location": ld.get("location") or hunt_loc,
+                                "intent_signal": ld.get("site_signal") or "",
+                                "source": "blood_browser_harvest",
+                            })
+                        return out_rows
+                    except Exception:
+                        return []
+
+                hunter_coros.append(_blood_browser_harvest_adapter())
+
             if not hunter_coros:
                 return
             try:

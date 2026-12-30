@@ -180,6 +180,8 @@ class TelegramDotAgent:
             {"command": "status", "description": "Live sends, quota, buffer & replies"},
             {"command": "catchup", "description": "Clear wait timers & finish today's 30/acc quota"},
             {"command": "find", "description": "Find & verify new leads (/find 25)"},
+            {"command": "scrape", "description": "Unlimited BloodBrowser scrape (/scrape 50 niche | city)"},
+            {"command": "inspect", "description": "Deep JS inspect a URL (/inspect https://site.com)"},
             {"command": "accounts", "description": "Check all 21 Gmail accounts & limits"},
             {"command": "replies", "description": "Hot deals & latest prospect replies"},
             {"command": "wave", "description": "Run an outreach send wave now"},
@@ -239,6 +241,8 @@ class TelegramDotAgent:
             "• /accounts — All 21 inboxes (30–32/d, throttled, auth issues)\n"
             "• /test_accounts — Live SMTP check on blocked/auth accounts\n"
             "• /find 30 in Florida — Find & verify new leads in background\n"
+            "• /scrape 50 roofers | Austin TX — Unlimited BloodBrowser scrape + auto-save\n"
+            "• /inspect <url> — Deep JS DOM, JSON-LD, email, phone & social inspect\n"
             "• /wave — Dispatch an outreach wave immediately\n"
             "• /warmup — Run a P2P warmup round across ramping accounts\n"
             "• /replies — Check latest replies & hot deals\n"
@@ -663,6 +667,95 @@ class TelegramDotAgent:
         if recovered:
             account_pool.invalidate_cache()
         await self.send_message(chat_id, "\n".join(lines))
+
+    async def _execute_blood_scrape(self, chat_id: str, spec: str) -> None:
+        """Runs unlimited BloodBrowser lead scraping from Telegram Dot / /dot console."""
+        from core.blood_browser import blood_browser
+        clean_spec = (spec or "").strip()
+        if not clean_spec:
+            await self.send_message(chat_id, "Usage: `/scrape 50 roofers | Austin, TX` or `/scrape https://directory.com/list`")
+            return
+
+        parts = [p.strip() for p in clean_spec.split("|", 1)]
+        head = parts[0]
+        location = parts[1] if len(parts) > 1 and parts[1] else "United States"
+
+        seeds = []
+        tokens = head.split()
+        target_count = 30
+        niche_tokens = []
+        for tok in tokens:
+            if tok.startswith(("http://", "https://")):
+                seeds.append(tok)
+            elif tok.isdigit() and niche_tokens == [] and target_count == 30:
+                target_count = max(1, min(500, int(tok)))
+            else:
+                niche_tokens.append(tok)
+        niche = " ".join(niche_tokens).strip()
+
+        async def _run_scrape():
+            try:
+                res = await blood_browser.harvest_unlimited_leads(
+                    niche=niche,
+                    location=location,
+                    target_count=target_count,
+                    concurrency=6,
+                    verify_mx=True,
+                    deep_contact_hop=True,
+                    save_to_campaign_id=0,
+                    sync_social=True,
+                    extra_seed_urls=seeds,
+                )
+                lines = [
+                    f"🩸 **BloodBrowser Scrape Complete** ({res.get('elapsed_seconds', 0)}s)",
+                    f"• Domains discovered: {res.get('discovered_domains', 0)} | Qualified: **{res.get('qualified_count', 0)}**",
+                    f"• Emails: {res.get('emails_found', 0)} | Phones: {res.get('phones_found', 0)} | Socials: {res.get('social_profiles_found', 0)}",
+                    f"• Saved to DB: {len(res.get('saved_lead_ids') or [])} leads, {len(res.get('saved_social_ids') or [])} social handles",
+                ]
+                for ld in (res.get("leads") or [])[:5]:
+                    lines.append(
+                        f"  - {ld.get('company_name')}: {ld.get('email') or ld.get('phone') or 'social'} ({ld.get('decision_maker')})"
+                    )
+                await self.send_message(chat_id, "\n".join(lines))
+            except Exception as exc:
+                await self.send_message(chat_id, f"❌ BloodBrowser scrape error: {str(exc)[:180]}")
+
+        if _LOCAL_CAPTURE_SINK.get() is not None:
+            await _run_scrape()
+        else:
+            await self.send_message(chat_id, f"🩸 BloodBrowser harvesting {target_count} leads for '{niche or seeds[0]}' ({location})...")
+            self._track_task(_run_scrape())
+
+    async def _execute_blood_inspect(self, chat_id: str, url_arg: str) -> None:
+        """Inspects a public URL with BloodBrowser live JS DOM & structured extraction."""
+        from core.blood_browser import blood_browser, normalize_public_url
+        try:
+            norm = normalize_public_url(url_arg)
+        except ValueError as err:
+            await self.send_message(chat_id, f"❌ Blocked URL: {err}")
+            return
+
+        async def _run_inspect():
+            try:
+                res = await blood_browser.inspect_url(norm, preset="contacts", include_tables=True, include_screenshot=False)
+                intel = res.get("intel") or {}
+                lines = [
+                    f"🔬 **BloodBrowser Inspect:** {res.get('url')} (HTTP {res.get('status')})",
+                    f"• Company: {intel.get('company_name') or 'Unknown'} | DM: {intel.get('decision_maker') or 'Owner'}",
+                    f"• Emails: {', '.join(intel.get('emails') or []) or 'none'}",
+                    f"• Phones: {', '.join(intel.get('phones') or []) or 'none'}",
+                    f"• Socials: {', '.join((intel.get('socials') or {}).keys()) or 'none'}",
+                    f"• Tables: {len(res.get('tables') or [])} | JSON-LD blocks: {intel.get('json_ld_count', 0)}",
+                ]
+                await self.send_message(chat_id, "\n".join(lines))
+            except Exception as exc:
+                await self.send_message(chat_id, f"❌ Inspect failed: {str(exc)[:180]}")
+
+        if _LOCAL_CAPTURE_SINK.get() is not None:
+            await _run_inspect()
+        else:
+            await self.send_message(chat_id, f"🔬 Rendering live JS DOM for {norm}...")
+            self._track_task(_run_inspect())
 
     async def _handle_set_password(self, chat_id: str, args_text: str, message_id: Optional[int]) -> None:
         """Updates an account's SMTP App Password, tests live login, and restores active status if valid."""
@@ -1212,6 +1305,12 @@ class TelegramDotAgent:
         low = text.lower()
         if low in ("/start", "/help", "/menu"):
             await self.send_message(chat_id, self.build_help_text(), reply_markup=self.main_menu_keyboard())
+        elif low == "/scrape" or low.startswith("/scrape "):
+            spec = text[len("/scrape"):].strip()
+            await self._execute_blood_scrape(chat_id, spec)
+        elif low.startswith("/inspect "):
+            url_arg = text[len("/inspect "):].strip().split()[0]
+            await self._execute_blood_inspect(chat_id, url_arg)
         elif low == "/status":
             await self.send_message(chat_id, self.build_status_text(), reply_markup=self.main_menu_keyboard())
         elif low == "/accounts":

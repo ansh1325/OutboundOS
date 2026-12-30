@@ -4,7 +4,7 @@
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Next.js 15](https://img.shields.io/badge/Product_UI-Next.js_15_%2B_TS-000000?style=flat-square&logo=nextdotjs&logoColor=white)](products/flowsentinel/)
 [![Storage](https://img.shields.io/badge/Storage-SQLite_WAL_%2B_PostgreSQL-003B57?style=flat-square)](database.py)
-[![Tests](https://img.shields.io/badge/Verified-84_Python_%2B_4_Vitest_%2B_Playwright_E2E-2EA44F?style=flat-square)](#-testing--verification)
+[![Tests](https://img.shields.io/badge/Verified-85_Python_%2B_4_Vitest_%2B_Playwright_E2E-2EA44F?style=flat-square)](#-testing--verification)
 [![Docker Ready](https://img.shields.io/badge/Docker-ARM64_%2F_x86__64-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
@@ -185,6 +185,10 @@ npm run dev            # local PGlite works automatically in dev; PostgreSQL req
 - **Database (`src/db/schema.ts`, `src/db/index.ts`):** `users`, `workspaces`, `workspace_members`, `sessions`, `monitors`, `check_runs`, `audit_ledger` (SHA-256 hash chain with Postgres advisory locks `pg_advisory_xact_lock`), `alert_channels`, `processed_payment_events`, and `rate_limit_buckets`. Supports Neon/Postgres in production and PGlite in local dev/testing (failing closed in production when `DATABASE_URL` or `AUTH_SECRET` is missing).
 - **Security Controls:** Pinned-DNS SSRF fetcher (`ssrf-fetch.ts`) blocking IPv4/IPv6 private/mapped/NAT64/trailing-dot/port tricks, webhook redirect blocking (`safePostJsonWebhook`), timing-safe HMAC checks across Stripe/Dodo/PayPal/Cron, `X-Forwarded-Host` allowlist CSRF protection (`origin.ts`), CSP & security headers (`next.config.ts`), and responsive WCAG AA UI (`LiveProofWorkbench.tsx`, `DashboardClient.tsx`).
 
+### 7. Unified `BloodBrowser` Discovery & Scraping Layer (`core/blood_browser.py`)
+- **Primary Crawler (`scrapers/crawl_engine.py`):** Runs `blood-browser v0.1.12` (~29 MB native headless JS engine) before falling back to Chromium, capturing markdown, structured JSON-LD, external links, and live DOM intelligence (`auditor/pain_point_engine.py`).
+- **Unlimited Lead Harvester & Autopilot:** `harvest_unlimited_leads()` combines geo-sharded DDG + OpenStreetMap + directory outbound-link expansion, parallel Wave-1 JS rendering (`-j N`), Wave-2 `/contact` + `/about` hops, email deobfuscation, and `verify_domain_mx` filtering — integrated into background autopilot (`core/lead_replenisher.py`), `ApolloEngine` (`playwright_extract_contacts_batch` primary pass), `Hunter` (`core/hunter_engine.py`), `SocialMassHunter` (`scrapers/social_mass_hunter.py`), Telegram Dot (`/scrape`, `/inspect`), and `/crm#blood` (accessible from every top nav bar).
+
 ---
 
 ## Web UI & REST API Surface
@@ -236,7 +240,7 @@ Copy `.env.example` to `.env` in root (and `products/flowsentinel/.env.example` 
 
 ## Testing & Verification
 
-### OutboundOS (`84` Automated Unit, Integration, Red-Team & Playwright Browser Tests)
+### OutboundOS (`85` Automated Unit, Integration, Red-Team & Playwright Browser Tests)
 ```powershell
 .\.venv\Scripts\python.exe -m compileall -q app.py database.py core scrapers tests
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -294,7 +298,7 @@ npm run test:e2e  # Live built Next.js desktop (1440x900) + mobile (390x844) + a
 ├── auditor/ & generator/               # PainPointEngine, DossierBuilder, Copywriter & FunnelBuilder
 ├── templates/                          # Tailwind/HTML UIs (dashboard, campaigns, social, dot, crm, followups, chat)
 ├── docs/SCALE_100K_AND_AUTONOMOUS_CLOSER.md
-├── tests/                              # 84-test Python unit, integration, red-team & Playwright E2E suite
+├── tests/                              # 85-test Python unit, integration, red-team & Playwright E2E suite
 └── products/flowsentinel/              # Next.js 15 + Drizzle PostgreSQL zero-call self-serve SaaS product + Vitest & E2E
 ```
 

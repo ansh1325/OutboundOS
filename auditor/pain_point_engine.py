@@ -19,6 +19,19 @@ async def audit_lead_pain_points(
     load_time = crawl_data.get("load_seconds")
     site_content = crawl_data.get("markdown", "")[:3500]
     speed_line = f"- Measured Response Time: {load_time} seconds" if load_time is not None else "- Measured Response Time: Not measured"
+    dom_intel = crawl_data.get("dom_intel") or {}
+    ext_links = crawl_data.get("external_links") or []
+    headings = dom_intel.get("headings") or []
+    dom_cues: List[str] = []
+    if headings:
+        dom_cues.append(f"Headings: {', '.join(str(h) for h in headings[:4])}")
+    if isinstance(dom_intel, dict) and not dom_intel.get("json_ld"):
+        dom_cues.append("No structured JSON-LD schema found on entry page")
+    if ext_links:
+        has_book = any(k in str(u).lower() for u in ext_links for k in ("calendly.com", "cal.com", "acuity", "hubspot"))
+        if not has_book:
+            dom_cues.append("No outbound Calendly/Cal.com/Acuity booking link detected")
+    dom_line = f"- Live DOM Signals ({crawl_data.get('engine', 'crawler')}): " + ("; ".join(dom_cues) if dom_cues else "Standard structure")
 
     prompt = f"""
 You are an expert agency sales auditor analyzing a prospective client.
@@ -33,6 +46,7 @@ PROSPECT DETAILS:
 - Company Name: {company_name}
 - Website: {website}
 {speed_line}
+{dom_line}
 - Google / Customer Rating: {rating} stars ({review_count} reviews)
 
 PROSPECT WEBSITE CONTENT EXTRACTED VIA CRAWL:

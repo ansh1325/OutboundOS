@@ -415,6 +415,110 @@ class TestBloodBrowserIntegration(unittest.TestCase):
             self.assertEqual(dom_res["recommended_email"], "jordan@rapidflood.com")
             self.assertGreaterEqual(mock_bb.await_count, 2)
 
+    def test_apollo_batch_social_preaudit_and_telegram_dot_blood_integration(self):
+        from core.apollo_engine import apollo_engine
+        from core.telegram_dot import telegram_dot
+        from scrapers.social_mass_hunter import hunt_social_mass_leads, quick_site_pre_audit
+
+        with isolated_bb_db():
+            # 1) Apollo batch extraction uses BloodBrowser first without booting Chromium when resolved
+            apollo_html = (
+                "<html><head><title>Crest Roofing</title></head><body>"
+                "<p>Founder Mason Reid - Email <a href='mailto:mason@crestroofing.com'>mason@crestroofing.com</a></p>"
+                "<a href='https://instagram.com/crestroofing'>IG</a></body></html>"
+            )
+            bb_batch_records = [
+                {"url": "https://crestroofing.com/", "ok": True, "title": "Crest Roofing", "content": apollo_html},
+                {"url": "https://crestroofing.com/contact", "ok": True, "title": "Contact", "content": apollo_html},
+            ]
+            with patch("core.blood_browser.find_blood_browser_binary", return_value=Path("blood-browser.exe")), \
+                 patch("core.blood_browser.blood_browser.batch_command", new=AsyncMock(return_value=bb_batch_records)):
+                ap_map = asyncio.run(apollo_engine.playwright_extract_contacts_batch(["https://crestroofing.com/"], require_water_icp=False))
+            self.assertIn("https://crestroofing.com/", ap_map)
+            rec = ap_map["https://crestroofing.com/"]
+            self.assertTrue(rec["reachable"])
+            self.assertEqual(rec["email"], "mason@crestroofing.com")
+            self.assertEqual(rec["decision_maker"], "Mason Reid")
+            self.assertIn("instagram", rec["social_profiles"])
+
+            # 2) SocialMassHunter quick_site_pre_audit blocks SSRF + rescues React/SPA sites via BloodBrowser
+            with patch("scrapers.crawl_engine.socket.getaddrinfo", side_effect=_fake_public_dns):
+                self.assertEqual(asyncio.run(quick_site_pre_audit("http://127.0.0.1:8000/")), "")
+
+            class _EmptySpaClient:
+                def __init__(self, *a, **kw): pass
+                async def __aenter__(self): return self
+                async def __aexit__(self, *a): return False
+                async def get(self, *a, **kw):
+                    return type("R", (), {"status_code": 200, "text": "<div id='root'></div>"})()
+
+            with patch("scrapers.crawl_engine.socket.getaddrinfo", side_effect=_fake_public_dns), \
+                 patch("scrapers.social_mass_hunter.httpx.AsyncClient", _EmptySpaClient), \
+                 patch("core.blood_browser.find_blood_browser_binary", return_value=Path("blood-browser.exe")), \
+                 patch("core.blood_browser.blood_browser.batch_fetch_html", new=AsyncMock(return_value=[
+                     "<html><head><meta name='viewport' content='width=device-width'></head><body><h1>Hello</h1></body></html>"
+                 ])):
+                audit_note = asyncio.run(quick_site_pre_audit("https://crestroofing.com/"))
+            self.assertIn("no direct form/booking embed seen on entry page", audit_note)
+
+            # 3) hunt_social_mass_leads ingests live BloodBrowser website social handles
+            fake_harvest = {
+                "success": True,
+                "leads": [{
+                    "company_name": "Crest Roofing",
+                    "decision_maker": "Mason Reid",
+                    "website": "https://crestroofing.com",
+                    "location": "Dallas, TX",
+                    "socials": {"instagram": "https://instagram.com/crestroofing"},
+                    "site_signal": "BloodBrowser match",
+                    "lead_score": 88,
+                }],
+            }
+            with patch("scrapers.social_mass_hunter.hunt_x_recent_signals", new=AsyncMock(return_value=[])), \
+                 patch("scrapers.social_mass_hunter.hunt_linkedin_90d_active", new=AsyncMock(return_value=[])), \
+                 patch("scrapers.social_mass_hunter.hunt_reddit_intent_threads", new=AsyncMock(return_value=[])), \
+                 patch("scrapers.social_mass_hunter.hunt_social_bio_leads", new=AsyncMock(return_value=[])), \
+                 patch("core.blood_browser.find_blood_browser_binary", return_value=Path("blood-browser.exe")), \
+                 patch("core.blood_browser.blood_browser.harvest_unlimited_leads", new=AsyncMock(return_value=fake_harvest)):
+                mass_res = asyncio.run(hunt_social_mass_leads("roofing", "Dallas, TX", limit=10, run_pre_audit=False))
+            self.assertEqual(mass_res["added"], 1)
+            self.assertEqual(mass_res["by_platform"].get("instagram"), 1)
+
+            # 4) Telegram Dot /scrape and /inspect execute cleanly via /api/dot/command
+            with patch("core.blood_browser.blood_browser.harvest_unlimited_leads", new=AsyncMock(return_value={
+                "elapsed_seconds": 1.2,
+                "discovered_domains": 4,
+                "qualified_count": 2,
+                "emails_found": 2,
+                "phones_found": 1,
+                "social_profiles_found": 1,
+                "saved_lead_ids": [1, 2],
+                "saved_social_ids": [1],
+                "leads": [{"company_name": "Crest Roofing", "email": "mason@crestroofing.com", "decision_maker": "Mason Reid"}],
+            })), patch("core.blood_browser.blood_browser.inspect_url", new=AsyncMock(return_value={
+                "url": "https://crestroofing.com/",
+                "status": 200,
+                "tables": [],
+                "intel": {
+                    "company_name": "Crest Roofing",
+                    "decision_maker": "Mason Reid",
+                    "emails": ["mason@crestroofing.com"],
+                    "phones": [],
+                    "socials": {"instagram": "https://instagram.com/crestroofing"},
+                    "json_ld_count": 1,
+                },
+            })), patch("scrapers.crawl_engine.socket.getaddrinfo", side_effect=_fake_public_dns):
+                res_sc = asyncio.run(telegram_dot.run_local_command("/scrape 25 roofing | Dallas"))
+                self.assertIn("BloodBrowser Scrape Complete", "\n".join(m.get("text", "") for m in res_sc))
+                res_in = asyncio.run(telegram_dot.run_local_command("/inspect https://crestroofing.com"))
+                self.assertIn("BloodBrowser Inspect", "\n".join(m.get("text", "") for m in res_in))
+
+            # 5) Dashboard & CRM nav expose BloodBrowser links cleanly
+            client = TestClient(app)
+            dash = client.get("/")
+            self.assertEqual(dash.status_code, 200)
+            self.assertIn("/crm#blood", dash.text)
+
 
 if __name__ == "__main__":
     unittest.main()
