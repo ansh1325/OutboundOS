@@ -174,6 +174,17 @@ class TestSecurityAndRedTeamRegressions(unittest.TestCase):
                                     overflow["iw"] + 2,
                                     f"Horizontal overflow on {rt} ({vp_name}): {overflow}",
                                 )
+                                if rt == "/crm":
+                                    page.click("#tab-blood")
+                                    page.wait_for_timeout(350)
+                                    visible = page.evaluate("(!document.getElementById('view-blood').classList.contains('hidden'))")
+                                    self.assertTrue(visible, f"Blood Browser tab view did not open ({vp_name})")
+                                    overflow_bb = page.evaluate("({ sw: document.documentElement.scrollWidth, iw: window.innerWidth })")
+                                    self.assertLessEqual(
+                                        overflow_bb["sw"],
+                                        overflow_bb["iw"] + 2,
+                                        f"Horizontal overflow on /crm#blood ({vp_name}): {overflow_bb}",
+                                    )
                                 if shot_dir and rt in ("/", "/social"):
                                     Path(shot_dir).mkdir(parents=True, exist_ok=True)
                                     slug = "root" if rt == "/" else rt.strip("/")

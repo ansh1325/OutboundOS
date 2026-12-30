@@ -1,0 +1,366 @@
+import asyncio
+import json
+import socket
+import tempfile
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+
+from app import app
+from config import settings
+from core.account_pool import account_pool
+from core.blood_browser import (
+    BloodBrowserEngine,
+    _get_capture_root,
+    find_blood_browser_binary,
+    get_capture_file,
+    normalize_public_url,
+)
+from database import get_connection, init_db
+from scrapers.crawl_engine import crawl_website
+
+
+def _fake_public_dns(host, *args, **kwargs):
+    clean = (host or "").strip().lower()
+    if clean in ("127.0.0.1", "localhost", "::1") or clean.startswith("169.254.") or clean.startswith("10."):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (clean if clean != "localhost" else "127.0.0.1", 0))]
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+
+@contextmanager
+def isolated_bb_db():
+    prev_db = settings.DATABASE_PATH
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        settings.DATABASE_PATH = str(Path(tmpdir) / "test_blood_browser.db")
+        account_pool.invalidate_cache()
+        init_db()
+        try:
+            yield tmpdir
+        finally:
+            account_pool.invalidate_cache()
+            settings.DATABASE_PATH = prev_db
+
+
+class TestBloodBrowserIntegration(unittest.TestCase):
+    def test_binary_discovery_and_doctor_status(self):
+        bin_path = find_blood_browser_binary()
+        self.assertIsNotNone(bin_path, "blood-browser binary must be installed under repos/blood-browser/bin")
+        self.assertTrue(bin_path.is_file())
+
+        eng = BloodBrowserEngine()
+        st = eng.get_status(force_refresh=True)
+        self.assertTrue(st["installed"])
+        self.assertTrue(st["ready"])
+        self.assertIn("blood-browser", (st.get("version") or "").lower())
+        self.assertIn("contacts", st.get("presets", []))
+
+    def test_ssrf_and_cli_injection_blocked(self):
+        eng = BloodBrowserEngine()
+        bad_urls = [
+            "",
+            "http://127.0.0.1:8000/admin",
+            "http://localhost/internal",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/",
+            "http://10.0.0.5/secret",
+            "file:///C:/Windows/win.ini",
+            "--allow-private-networks https://example.com",
+            "https://example.com\n--proxy=evil",
+        ]
+        for bad in bad_urls:
+            with self.assertRaises(ValueError, msg=f"Expected SSRF/validation block for {bad!r}"):
+                normalize_public_url(bad)
+
+        # Ensure batch_command rejects unsafe URLs cleanly without invoking subprocess
+        with patch.object(eng, "_run_cli_sync") as mock_cli:
+            out = asyncio.run(eng.batch_command("markdown", ["http://127.0.0.1:8000", "http://169.254.169.254/"]))
+            mock_cli.assert_not_called()
+            self.assertEqual(len(out), 2)
+            self.assertFalse(out[0]["ok"])
+            self.assertIn("Blocked", out[0]["error"])
+
+    def test_capture_file_traversal_guard(self):
+        with isolated_bb_db():
+            root = _get_capture_root()
+            valid = root / "bb_12345_abcdef.png"
+            valid.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+            resolved = get_capture_file("bb_12345_abcdef.png")
+            self.assertEqual(resolved, valid.resolve())
+
+            for bad_name in ("../../app.py", "../test.png", "sub/file.png", "evil.exe", "", "..\\secret.png"):
+                with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad_name!r}"):
+                    get_capture_file(bad_name)
+
+            with self.assertRaises(FileNotFoundError):
+                get_capture_file("bb_missing_123456.png")
+
+    def test_live_cli_render_with_inline_html(self):
+        """Executes the real blood-browser.exe engine offline via --html to verify JS DOM + JSONL extraction."""
+        eng = BloodBrowserEngine()
+        html = (
+            "<!doctype html><html><head><title>Apex Water Pros | Austin TX</title>"
+            "<script type='application/ld+json'>"
+            "{\"@context\":\"https://schema.org\",\"@type\":\"LocalBusiness\",\"name\":\"Apex Water Pros\","
+            "\"founder\":{\"@type\":\"Person\",\"name\":\"Sarah Jenkins\"},\"telephone\":\"+1-512-555-0192\"}"
+            "</script></head><body>"
+            "<h1>24/7 Emergency Restoration</h1>"
+            "<a href='mailto:sarah@apexwaterpros.org'>Email Sarah</a>"
+            "<a href='https://linkedin.com/company/apexwaterpros'>LinkedIn</a>"
+            "<a href='/contact'>Contact Us</a>"
+            "<script>window.__rendered = true;</script>"
+            "</body></html>"
+        )
+        with patch("scrapers.crawl_engine.socket.getaddrinfo", side_effect=_fake_public_dns):
+            res = asyncio.run(eng.batch_render_with_intel(
+                ["https://apexwaterpros.org/"],
+                concurrency=1,
+                timeout_ms=15000,
+                extra_flags=["--html", html],
+            ))
+        self.assertEqual(len(res), 1)
+        self.assertTrue(res[0]["ok"], f"Live blood-browser render failed: {res[0]}")
+        intel = eng._extract_contacts_from_page_record(res[0])
+        self.assertEqual(intel["company_name"], "Apex Water Pros")
+        self.assertEqual(intel["decision_maker"], "Sarah Jenkins")
+        self.assertIn("sarah@apexwaterpros.org", intel["emails"])
+        self.assertTrue(any("512" in p for p in intel["phones"]))
+        self.assertIn("linkedin", intel["socials"])
+        self.assertTrue(any("/contact" in u for u in intel["contact_links"]))
+
+    def test_harvest_unlimited_leads_multi_wave_dedup_mx_and_db_save(self):
+        with isolated_bb_db():
+            eng = BloodBrowserEngine()
+
+            def fake_cli_sync(args, timeout_seconds=45):
+                # Distinguish directory expansion, Wave-1 homepage, and Wave-2 /contact hops
+                urls = [a for a in args if a.startswith("http")]
+                lines = []
+                for idx, u in enumerate(urls, start=1):
+                    if "clutch.co" in u:
+                        lines.append(json.dumps({
+                            "url": u,
+                            "status": 200,
+                            "title": "Top Roofers Directory",
+                            "data": {
+                                "markdown": "Directory listing",
+                                "text": "Directory listing",
+                                "data": {
+                                    "external_links": [
+                                        {"href": "https://alpharoof.org", "text": "Alpha Roofers"},
+                                        {"href": "https://betabuild.org", "text": "Beta Build"},
+                                        {"href": "https://blockedcf.org", "text": "Blocked Site"},
+                                    ],
+                                    "contact_links": [],
+                                    "mailto": [],
+                                    "tel": [],
+                                    "socials": {},
+                                    "json_ld": [],
+                                    "meta": {},
+                                    "headings": [],
+                                },
+                            },
+                            "request_id": str(idx),
+                        }))
+                    elif "alpharoof.org/contact" in u:
+                        lines.append(json.dumps({
+                            "url": u,
+                            "status": 200,
+                            "title": "Contact Alpha Roofers",
+                            "data": {
+                                "markdown": "Founder Mike Vance - Reach mike [at] alpharoof.org",
+                                "text": "Founder Mike Vance - Reach mike [at] alpharoof.org or call (512) 555-0101",
+                                "data": {
+                                    "mailto": ["mike@alpharoof.org"],
+                                    "tel": ["+15125550101"],
+                                    "socials": {"linkedin": "https://linkedin.com/in/mikevance-alpha"},
+                                    "json_ld": [],
+                                    "meta": {},
+                                    "contact_links": [],
+                                    "external_links": [],
+                                    "headings": ["Contact Alpha"],
+                                },
+                            },
+                            "request_id": str(idx),
+                        }))
+                    elif "alpharoof.org" in u:
+                        lines.append(json.dumps({
+                            "url": u,
+                            "status": 200,
+                            "title": "Alpha Roofers | Austin",
+                            "data": {
+                                "markdown": "Commercial roofing experts",
+                                "text": "Commercial roofing experts",
+                                "data": {
+                                    "mailto": [],
+                                    "tel": [],
+                                    "socials": {"instagram": "https://instagram.com/alpharoofaustin"},
+                                    "json_ld": [],
+                                    "meta": {"description": "24/7 storm roof repair"},
+                                    "contact_links": ["https://alpharoof.org/contact"],
+                                    "external_links": [],
+                                    "headings": ["Alpha Roofers"],
+                                },
+                            },
+                            "request_id": str(idx),
+                        }))
+                    elif "betabuild.org/contact" in u:
+                        lines.append(json.dumps({
+                            "url": u,
+                            "status": 404,
+                            "title": "Not Found",
+                            "data": {"markdown": "", "text": "", "data": {"mailto": [], "tel": [], "socials": {}, "json_ld": [], "meta": {}, "contact_links": [], "external_links": [], "headings": []}},
+                            "request_id": str(idx),
+                        }))
+                    elif "betabuild.org" in u:
+                        # Invalid MX domain BUT has phone -> should keep phone lead and strip bad email!
+                        lines.append(json.dumps({
+                            "url": u,
+                            "status": 200,
+                            "title": "Beta Build Co",
+                            "data": {
+                                "markdown": "Call (512) 555-0202",
+                                "text": "Call (512) 555-0202 Email: info@betabuild.org",
+                                "data": {
+                                    "mailto": ["info@betabuild.org"],
+                                    "tel": ["+15125550202"],
+                                    "socials": {},
+                                    "json_ld": [],
+                                    "meta": {},
+                                    "contact_links": [],
+                                    "external_links": [],
+                                    "headings": ["Beta Build"],
+                                },
+                            },
+                            "request_id": str(idx),
+                        }))
+                    elif "blockedcf.org" in u:
+                        lines.append(json.dumps({
+                            "url": u,
+                            "status": 403,
+                            "title": "Just a moment...",
+                            "data": {
+                                "markdown": "Just a moment... Checking if the site connection is secure (Cloudflare)",
+                                "text": "Just a moment... verify you are human",
+                                "data": {"mailto": [], "tel": [], "socials": {}, "json_ld": [], "meta": {}, "contact_links": [], "external_links": [], "headings": []},
+                            },
+                            "request_id": str(idx),
+                        }))
+                return 0, "\n".join(lines) + "\n", ""
+
+            def fake_mx(email: str):
+                if email.endswith("@alpharoof.org"):
+                    return {"valid": True, "primary_mx": "aspmx.l.google.com", "mx_hosts": ["aspmx.l.google.com"]}
+                return {"valid": False, "reason": "Null/invalid MX record (RFC 7505)"}
+
+            with patch("scrapers.crawl_engine.socket.getaddrinfo", side_effect=_fake_public_dns), \
+                 patch("scrapers.lead_discovery.search_osm_leads", new=AsyncMock(return_value=[])), \
+                 patch("scrapers.lead_discovery.ddg_search_clean", new=AsyncMock(return_value=[])), \
+                 patch("core.human_lead_finder.verify_domain_mx", side_effect=fake_mx), \
+                 patch.object(eng, "_run_cli_sync", side_effect=fake_cli_sync):
+
+                res = asyncio.run(eng.harvest_unlimited_leads(
+                    niche="roofers",
+                    location="Austin, TX",
+                    target_count=10,
+                    concurrency=4,
+                    verify_mx=True,
+                    deep_contact_hop=True,
+                    save_to_campaign_id=0,
+                    sync_social=True,
+                    extra_seed_urls=["https://clutch.co/roofers/austin"],
+                ))
+
+            self.assertTrue(res["success"])
+            self.assertEqual(res["discovered_domains"], 3)
+            self.assertEqual(res["crawled_contact_hops"], 2)  # alpharoof.org/contact + betabuild.org/contact fallback
+            self.assertEqual(res["qualified_count"], 2)  # blockedcf skipped cleanly!
+
+            alpha = next(l for l in res["leads"] if l["host"] == "alpharoof.org")
+            beta = next(l for l in res["leads"] if l["host"] == "betabuild.org")
+            self.assertEqual(alpha["email"], "mike@alpharoof.org")
+            self.assertTrue(alpha["mx_valid"])
+            self.assertIn("linkedin", alpha["socials"])
+            self.assertIn("instagram", alpha["socials"])
+            # Bad MX domain stripped unverified email while preserving phone contact
+            self.assertEqual(beta["email"], "")
+            self.assertTrue(beta["phone"])
+
+            conn = get_connection()
+            try:
+                lead_cnt = conn.execute("SELECT COUNT(*) FROM leads").fetchone()[0]
+                social_cnt = conn.execute("SELECT COUNT(*) FROM social_leads").fetchone()[0]
+                self.assertEqual(lead_cnt, 2)
+                self.assertEqual(social_cnt, 2)  # instagram + linkedin for alpharoof
+            finally:
+                conn.close()
+
+    def test_crawl_website_blood_browser_primary_and_fallback(self):
+        fake_bb = {
+            "success": True,
+            "url": "https://fastsite.org/",
+            "load_seconds": 0.42,
+            "markdown": "# Fast Site\nClean JS markdown",
+            "title": "Fast Site",
+            "description": "Fast",
+            "status_code": 200,
+            "internal_links_count": 3,
+            "external_links": ["https://linkedin.com/company/fast"],
+            "engine": "blood-browser",
+        }
+        with patch("scrapers.crawl_engine.socket.getaddrinfo", side_effect=_fake_public_dns), \
+             patch("core.blood_browser.find_blood_browser_binary", return_value=Path("blood-browser.exe")), \
+             patch("core.blood_browser.blood_browser.fetch_for_crawler", new=AsyncMock(return_value=fake_bb)):
+            res = asyncio.run(crawl_website("https://fastsite.org/"))
+            self.assertTrue(res["success"])
+            self.assertEqual(res["engine"], "blood-browser")
+            self.assertEqual(res["external_links"], ["https://linkedin.com/company/fast"])
+
+        # Fallback path if BloodBrowser fails
+        fail_bb = {"success": False, "url": "https://fallback.org/", "error": "timeout"}
+        with patch("scrapers.crawl_engine.socket.getaddrinfo", side_effect=_fake_public_dns), \
+             patch("core.blood_browser.find_blood_browser_binary", return_value=Path("blood-browser.exe")), \
+             patch("core.blood_browser.blood_browser.fetch_for_crawler", new=AsyncMock(return_value=fail_bb)), \
+             patch("scrapers.crawl_engine.AsyncWebCrawler", side_effect=RuntimeError("skip real browser")):
+            res2 = asyncio.run(crawl_website("https://fallback.org/"))
+            self.assertFalse(res2["success"])
+            self.assertIn("skip real browser", res2["error"])
+
+    def test_http_routes_and_crm_tab_security(self):
+        with isolated_bb_db():
+            client = TestClient(app)
+
+            st = client.get("/api/blood-browser/status")
+            self.assertEqual(st.status_code, 200)
+            self.assertTrue(st.json()["ready"])
+
+            # SSRF guard on inspect / harvest / screenshot routes
+            bad_insp = client.post("/api/blood-browser/inspect", json={"url": "http://127.0.0.1:8000"})
+            self.assertEqual(bad_insp.status_code, 400)
+
+            bad_shot = client.post("/api/blood-browser/screenshot", json={"url": "http://169.254.169.254/latest"})
+            self.assertEqual(bad_shot.status_code, 400)
+
+            bad_harv = client.post("/api/blood-browser/harvest", json={"niche": "roofers", "extra_seed_urls": ["http://10.0.0.1/"]})
+            self.assertEqual(bad_harv.status_code, 400)
+
+            empty_harv = client.post("/api/blood-browser/harvest", json={"niche": "  "})
+            self.assertEqual(empty_harv.status_code, 400)
+
+            # Path traversal rejected on capture media route
+            bad_media = client.get("/api/blood-browser/media/..%2F..%2Fapp.py")
+            self.assertIn(bad_media.status_code, (400, 404))
+
+            # CRM page includes Blood Browser tab and panel cleanly
+            crm = client.get("/crm")
+            self.assertEqual(crm.status_code, 200)
+            self.assertIn("tab-blood", crm.text)
+            self.assertIn("view-blood", crm.text)
+            self.assertIn("runBloodHarvest", crm.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

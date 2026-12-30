@@ -39,8 +39,8 @@ def _is_safe_public_crawl_url(url: str) -> bool:
 
 async def crawl_website(url: str) -> Dict[str, Any]:
     """
-    Crawls a target website using crawl4ai:
-    - Runs headless Chromium
+    Crawls a target website using BloodBrowser (~29MB native JS-capable engine) first,
+    with seamless fallback to Crawl4AI (headless Chromium) when needed:
     - Extracts token-optimized Markdown
     - Measures real response & load time
     - Extracts title, meta description, and contact cues
@@ -57,6 +57,16 @@ async def crawl_website(url: str) -> Dict[str, Any]:
 
     if not _is_safe_public_crawl_url(target_url):
         return _fallback_crawl_result(target_url, 0.1, error="Blocked non-public or internal crawl target")
+
+    # Primary fast path: BloodBrowser native engine (~29 MB RAM, parallel JS + markdown)
+    try:
+        from core.blood_browser import blood_browser, find_blood_browser_binary
+        if find_blood_browser_binary():
+            bb_res = await blood_browser.fetch_for_crawler(target_url)
+            if bb_res.get("success") and (bb_res.get("markdown") or "").strip():
+                return bb_res
+    except Exception:
+        pass
 
     try:
         browser_cfg = BrowserConfig(headless=True, verbose=False)

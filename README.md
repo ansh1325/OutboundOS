@@ -4,7 +4,7 @@
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Next.js 15](https://img.shields.io/badge/Product_UI-Next.js_15_%2B_TS-000000?style=flat-square&logo=nextdotjs&logoColor=white)](products/flowsentinel/)
 [![Storage](https://img.shields.io/badge/Storage-SQLite_WAL_%2B_PostgreSQL-003B57?style=flat-square)](database.py)
-[![Tests](https://img.shields.io/badge/Verified-76_Python_%2B_4_Vitest_%2B_Playwright_E2E-2EA44F?style=flat-square)](#-testing--verification)
+[![Tests](https://img.shields.io/badge/Verified-83_Python_%2B_4_Vitest_%2B_Playwright_E2E-2EA44F?style=flat-square)](#-testing--verification)
 [![Docker Ready](https://img.shields.io/badge/Docker-ARM64_%2F_x86__64-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
@@ -196,13 +196,14 @@ npm run dev            # local PGlite works automatically in dev; PostgreSQL req
 | `/campaigns` | Campaigns Studio: per-campaign rules, personas, Media Vault, analytics & DNS/stakeholder tools |
 | `/social` | Social Cockpit: 30–100+ handle pool, Mass Hunter, 1-Click Assisted DM queue & AI Reels/Shorts Studio |
 | `/dot` | Browser console mirroring Personal Telegram Dot commands, approvals & standing memory |
-| `/crm` | Close/Pipedrive Kanban, thread viewer, Hunter domain enricher & custom video preview drawer |
+| `/crm` | Close/Pipedrive Kanban, thread viewer, Hunter domain enricher, custom video drawer & **🩸 Blood Browser** unlimited scraper/DOM inspector |
 | `/followups` | 4-touch cadence queue, reply triage & account recovery health |
 | `/chat` | Conversational ICP setup & bulk domain onboarding wizard |
 | `/activate/{slug}` / `/audit/{slug}` | Client self-onboarding checkout bridge & dynamic teardown pages |
 
 ### Key API Endpoints ([app.py](app.py))
 - **Core & Campaigns:** `/api/launch-campaign`, `/api/pool-stats`, `/api/campaigns`, `/api/campaigns/analytics`, `/api/campaigns/{id}/rules`, `/api/campaigns/{id}/media`, `/api/campaigns/{id}/media/builtin`, `/api/domains/dns-audit`, `/api/hunter/permute-verify`, `/api/hunter/stakeholders`
+- **BloodBrowser & Unlimited Lead Scraper:** `/api/blood-browser/status`, `/api/blood-browser/harvest`, `/api/blood-browser/inspect`, `/api/blood-browser/screenshot`, `/api/blood-browser/media/{filename}`
 - **Social & AI Video Content:** `/api/social/summary`, `/api/social/accounts`, `/api/social/accounts/bulk`, `/api/social/hunt`, `/api/social/sync-from-email`, `/api/social/wave`, `/api/social/queue`, `/api/social/inbound`, `/api/social/poll-replies`, `/api/social/pause`, `/api/social/content/posts`, `/api/social/content/generate`, `/api/social/content/{id}/engage-wave`, `/api/social/content/{id}/comment`, `/api/social/content/{id}/metrics`, `/api/social/content/evolve`, `/api/social/content/media/{filename}`
 - **Distributed Workers & Scheduler:** `/api/workers/status`, `/api/workers/register`, `/api/workers/lease-jobs`, `/api/workers/report-result`, `/api/workers/lease-email-jobs`, `/api/workers/report-email-result`, `/api/scheduler/status`, `/api/scheduler/trigger`, `/api/kill-switch`
 - **CRM, Replies & Webhooks:** `/api/crm/*`, `/api/imap/poll`, `/api/handle-reply`, `/api/second-brain/evolve`, `/api/webhooks/calendly`, `/api/webhooks/stripe-onboard`, `/api/dot/*`
@@ -235,7 +236,7 @@ Copy `.env.example` to `.env` in root (and `products/flowsentinel/.env.example` 
 
 ## Testing & Verification
 
-### OutboundOS (`76` Automated Unit, Integration, Red-Team & Playwright Browser Tests)
+### OutboundOS (`83` Automated Unit, Integration, Red-Team & Playwright Browser Tests)
 ```powershell
 .\.venv\Scripts\python.exe -m compileall -q app.py database.py core scrapers tests
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -243,6 +244,7 @@ Copy `.env.example` to `.env` in root (and `products/flowsentinel/.env.example` 
 - `tests/test_core_suite.py`: Core deliverability shields, `HealthGate`, P2P warmup, `SalesQAGate`, IMAP poller, `ReplyAgent`, `SecondBrainOS`, `LookalikeEngine`, Telegram Dot, and 60-day checkpoint.
 - `tests/test_campaigns_analytics_media.py`: Isolated campaigns, `CampaignAnalyticsEngine`, Media Vault GIF/image sends, DNS `MX/SPF/DMARC` audits, 4-stakeholder enterprise permutations, `3,334+` inbox scaling (`100k/day` sharding & worker leases), and autonomous warm closer nudges.
 - `tests/test_social_content_engine.py`: Bulk `30+` account loading, `9:16` Pillow GIF rendering, cross-account engagement caps/cooldowns, keyword Comment-to-DM & opt-out suppression, and `SecondBrainOS` hook evolution.
+- `tests/test_blood_browser.py`: `blood-browser v0.1.12` binary discovery/doctor status, offline `--html` JS DOM + JSON-LD extraction, SSRF & CLI flag injection blocking, path-traversal capture guard, multi-wave `harvest_unlimited_leads` (`/contact` hop, bad-MX stripping, DB/social save), `crawl_website` primary+fallback, and `/api/blood-browser/*` + `/crm` routes.
 - `tests/test_security_and_redteam.py`: Security headers, fail-closed worker auth, crawl SSRF blocking, DOM XSS / `safeUrl()` template checks, 4-step sequence caps, and live Uvicorn + Playwright desktop (`1440x900`) & mobile (`390x844`) responsive E2E across all 8 UI pages.
 
 ### FlowSentinel (`TypeScript`, `ESLint`, `Vitest`, `Next.js Build`, `Playwright + @axe-core/playwright`)
@@ -269,6 +271,7 @@ npm run test:e2e  # Live built Next.js desktop (1440x900) + mobile (390x844) + a
 │   ├── account_pool.py                 # O(1) bulk telemetry pool, 1/2/3/5% HealthGate & shard isolation
 │   ├── apollo_engine.py                # 4-stakeholder permutation verifier & Chromium rescue
 │   ├── auto_scheduler.py               # <=150m email waves, 90s IMAP listener, 30m social content loop & 60d check
+│   ├── blood_browser.py                # Native blood-browser v0.1.12 (~29MB) parallel crawler, multi-wave unlimited lead harvester & DOM/screenshot inspector
 │   ├── campaign_analytics.py           # Multi-campaign funnels, step/angle/subject attribution
 │   ├── campaign_media.py               # Per-campaign persona rules & magic-byte validated Media Vault
 │   ├── campaign_profile.py             # Vertical isolation resolver
@@ -291,7 +294,7 @@ npm run test:e2e  # Live built Next.js desktop (1440x900) + mobile (390x844) + a
 ├── auditor/ & generator/               # PainPointEngine, DossierBuilder, Copywriter & FunnelBuilder
 ├── templates/                          # Tailwind/HTML UIs (dashboard, campaigns, social, dot, crm, followups, chat)
 ├── docs/SCALE_100K_AND_AUTONOMOUS_CLOSER.md
-├── tests/                              # 76-test Python unit, integration, red-team & Playwright E2E suite
+├── tests/                              # 83-test Python unit, integration, red-team & Playwright E2E suite
 └── products/flowsentinel/              # Next.js 15 + Drizzle PostgreSQL zero-call self-serve SaaS product + Vitest & E2E
 ```
 

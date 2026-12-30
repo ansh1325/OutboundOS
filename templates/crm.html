@@ -33,6 +33,7 @@
                 <button onclick="switchTab('pipedrive')" id="tab-pipedrive" class="tab-btn px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold transition">📊 Pipedrive Board</button>
                 <button onclick="switchTab('hunter')" id="tab-hunter" class="tab-btn px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold transition">🦊 Hunter Finder</button>
                 <button onclick="switchTab('apollo')" id="tab-apollo" class="tab-btn px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold transition">🚀 Apollo Analytics</button>
+                <button onclick="switchTab('blood')" id="tab-blood" class="tab-btn px-3 py-1.5 rounded-xl border border-slate-700 text-slate-300 hover:bg-slate-800 font-semibold transition">🩸 Blood Browser</button>
                 <span class="mx-1 text-slate-700">|</span>
                 <a href="/" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Dashboard</a>
                 <a href="/chat" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">Targeting Chat</a>
@@ -157,6 +158,82 @@
                 <div id="subjectAttributionTbl" class="text-xs"></div>
             </div>
         </section>
+
+        <!-- TAB 5: BLOOD BROWSER ENGINE & UNLIMITED LEAD HARVESTER -->
+        <section id="view-blood" class="hidden space-y-6">
+            <div class="glass rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-3">
+                    <span class="text-2xl">🩸</span>
+                    <div>
+                        <h2 class="text-base font-extrabold text-white flex items-center gap-2">
+                            Blood Browser Engine
+                            <span id="bloodStatusBadge" class="px-2 py-0.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 text-[11px] font-semibold">Checking...</span>
+                        </h2>
+                        <p id="bloodStatusDetail" class="text-xs text-slate-400">Ultra-fast ~29MB native JS browser engine for parallel lead scraping, contact-hop discovery &amp; structured extraction.</p>
+                    </div>
+                </div>
+                <button type="button" onclick="loadBloodStatus(true)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold border border-slate-700 text-slate-200">↻ Re-check Doctor</button>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                <!-- Left: Unlimited Multi-Wave Lead Harvester -->
+                <div class="lg:col-span-7 glass rounded-2xl p-6 space-y-4">
+                    <div>
+                        <h3 class="text-lg font-extrabold text-white">⚡ Unlimited Multi-Wave Lead Harvester</h3>
+                        <p class="text-xs text-slate-400">Combines geo-sharded search + OpenStreetMap + directory expansion + parallel BloodBrowser rendering + Wave-2 /contact hops + MX verification.</p>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                        <input id="bloodNicheInput" type="text" placeholder="Niche (e.g. roofers, water damage)" class="sm:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
+                        <input id="bloodLocInput" type="text" value="United States" placeholder="Location" class="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
+                        <input id="bloodCountInput" type="number" min="1" max="500" value="25" title="Target Leads (up to 500 per run)" class="bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
+                    </div>
+                    <textarea id="bloodSeedsInput" rows="2" placeholder="Optional Seed URLs / Directories (one per line, e.g. https://directory.example/list)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white"></textarea>
+                    <div class="flex flex-wrap items-center gap-4 text-xs text-slate-300">
+                        <label class="flex items-center gap-1.5 cursor-pointer"><input id="bloodConcInput" type="number" min="1" max="24" value="6" class="w-14 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-white"> Parallel Tabs (-j)</label>
+                        <label class="flex items-center gap-1.5 cursor-pointer"><input id="bloodMxChk" type="checkbox" checked class="accent-rose-500"> Verify MX</label>
+                        <label class="flex items-center gap-1.5 cursor-pointer"><input id="bloodHopChk" type="checkbox" checked class="accent-rose-500"> Wave-2 /contact Hop</label>
+                        <label class="flex items-center gap-1.5 cursor-pointer"><input id="bloodSaveChk" type="checkbox" checked class="accent-emerald-500"> Auto-Save to Campaign</label>
+                        <label class="flex items-center gap-1.5 cursor-pointer"><input id="bloodSocialChk" type="checkbox" checked class="accent-blue-500"> Sync Social Leads</label>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-3">
+                        <button type="button" id="bloodHarvestBtn" onclick="runBloodHarvest()" class="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white transition">🩸 Launch Unlimited Scrape</button>
+                        <span id="bloodHarvestMeta" class="text-xs text-slate-400"></span>
+                    </div>
+                    <div id="bloodHarvestSummary" class="hidden grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
+                    <div id="bloodHarvestResults" class="space-y-2 text-xs max-h-[520px] overflow-y-auto pr-1"></div>
+                </div>
+
+                <!-- Right: Instant Deep Page Inspector, CSS Spec & Screenshot -->
+                <div class="lg:col-span-5 glass rounded-2xl p-6 space-y-4">
+                    <div>
+                        <h3 class="text-lg font-extrabold text-white">🔬 Deep Page Extractor &amp; Screenshot</h3>
+                        <p class="text-xs text-slate-400">Executes live JS, reads JSON-LD/mailto/tel/socials, parses HTML tables &amp; presets, and captures screenshots.</p>
+                    </div>
+                    <div class="space-y-2">
+                        <input id="bloodInspectUrl" type="url" placeholder="https://example.com" onkeydown="if(event.key==='Enter') runBloodInspect()" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white">
+                        <div class="grid grid-cols-2 gap-2">
+                            <select id="bloodPresetSel" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                                <option value="">Full Intel Only</option>
+                                <option value="contacts">Preset: contacts</option>
+                                <option value="pricing">Preset: pricing</option>
+                                <option value="directory">Preset: directory</option>
+                                <option value="jobs">Preset: jobs</option>
+                            </select>
+                            <input id="bloodSelectorInput" type="text" placeholder="Optional CSS selector" class="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white">
+                        </div>
+                        <div class="flex flex-wrap items-center gap-4 text-xs text-slate-300">
+                            <label class="flex items-center gap-1.5 cursor-pointer"><input id="bloodTablesChk" type="checkbox" checked class="accent-rose-500"> Extract Tables</label>
+                            <label class="flex items-center gap-1.5 cursor-pointer"><input id="bloodShotChk" type="checkbox" checked class="accent-rose-500"> Capture Screenshot</label>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-3">
+                        <button type="button" id="bloodInspectBtn" onclick="runBloodInspect()" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold text-white transition">Inspect Live DOM</button>
+                        <span id="bloodInspectMeta" class="text-xs text-slate-400"></span>
+                    </div>
+                    <div id="bloodInspectOutput" class="space-y-3 text-xs max-h-[560px] overflow-y-auto pr-1"></div>
+                </div>
+            </div>
+        </section>
     </main>
 
     <script>
@@ -191,12 +268,13 @@
         }
 
         function switchTab(tab) {
-            ['close', 'pipedrive', 'hunter', 'apollo'].forEach(t => {
+            ['close', 'pipedrive', 'hunter', 'apollo', 'blood'].forEach(t => {
                 document.getElementById('view-' + t).classList.toggle('hidden', t !== tab);
                 const btn = document.getElementById('tab-' + t);
                 btn.classList.toggle('tab-active', t === tab);
             });
             if (tab === 'pipedrive' || tab === 'apollo') loadPipeline();
+            if (tab === 'blood') loadBloodStatus();
         }
 
         function setSmartView(sv) {
@@ -668,8 +746,185 @@
             }
         }
 
+        async function loadBloodStatus(refresh = false) {
+            const badge = document.getElementById('bloodStatusBadge');
+            const detail = document.getElementById('bloodStatusDetail');
+            if (!badge) return;
+            try {
+                const r = await fetch(`/api/blood-browser/status?refresh=${refresh ? 'true' : 'false'}`);
+                const d = await r.json().catch(() => ({}));
+                if (r.ok && d.ready) {
+                    badge.className = 'px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold';
+                    badge.textContent = `${d.version || 'BloodBrowser'} • READY`;
+                    detail.textContent = `${(d.doctor_lines || []).slice(1).join(' • ') || 'Native headless JS engine active'}`;
+                } else {
+                    badge.className = 'px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[11px] font-bold';
+                    badge.textContent = d.installed ? 'ERROR' : 'NOT INSTALLED';
+                    detail.textContent = d.details || 'Check repos/blood-browser/bin/blood-browser.exe';
+                }
+            } catch (err) {
+                badge.className = 'px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[11px] font-bold';
+                badge.textContent = 'UNREACHABLE';
+                detail.textContent = err.message;
+            }
+        }
+
+        async function runBloodHarvest() {
+            const btn = document.getElementById('bloodHarvestBtn');
+            const meta = document.getElementById('bloodHarvestMeta');
+            const sum = document.getElementById('bloodHarvestSummary');
+            const out = document.getElementById('bloodHarvestResults');
+            const niche = (document.getElementById('bloodNicheInput').value || '').trim();
+            const location = (document.getElementById('bloodLocInput').value || 'United States').trim();
+            const target_count = Number(document.getElementById('bloodCountInput').value || 25);
+            const concurrency = Number(document.getElementById('bloodConcInput').value || 6);
+            const seedsRaw = (document.getElementById('bloodSeedsInput').value || '').trim();
+            const extra_seed_urls = seedsRaw ? seedsRaw.split(/\r?\n/).map(s => s.trim()).filter(Boolean) : [];
+
+            if (!niche && !extra_seed_urls.length) {
+                meta.textContent = 'Enter a niche or at least one seed URL.';
+                return;
+            }
+
+            btn.disabled = true;
+            btn.textContent = 'Scraping with BloodBrowser...';
+            meta.textContent = 'Running parallel discovery + JS DOM extraction...';
+            sum.classList.add('hidden');
+            out.innerHTML = '<div class="p-4 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-300">Harvester waves running... this can take 5-30 seconds depending on target volume.</div>';
+
+            try {
+                const r = await fetch('/api/blood-browser/harvest', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        niche,
+                        location,
+                        target_count,
+                        concurrency,
+                        verify_mx: document.getElementById('bloodMxChk').checked,
+                        deep_contact_hop: document.getElementById('bloodHopChk').checked,
+                        auto_save: document.getElementById('bloodSaveChk').checked,
+                        sync_social: document.getElementById('bloodSocialChk').checked,
+                        extra_seed_urls,
+                    }),
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(d.detail || `Harvest failed (${r.status})`);
+
+                sum.classList.remove('hidden');
+                sum.innerHTML = `
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800"><div class="text-[10px] text-slate-400">DISCOVERED</div><div class="text-sm font-extrabold text-white">${Number(d.discovered_domains || 0)} domains</div></div>
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800"><div class="text-[10px] text-slate-400">QUALIFIED</div><div class="text-sm font-extrabold text-emerald-300">${Number(d.qualified_count || 0)} leads</div></div>
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800"><div class="text-[10px] text-slate-400">EMAILS / PHONES</div><div class="text-sm font-extrabold text-blue-300">${Number(d.emails_found || 0)} / ${Number(d.phones_found || 0)}</div></div>
+                    <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800"><div class="text-[10px] text-slate-400">SAVED DB / SOCIAL</div><div class="text-sm font-extrabold text-rose-300">${(d.saved_lead_ids || []).length} / ${(d.saved_social_ids || []).length}</div></div>
+                `;
+                meta.textContent = `Completed in ${Number(d.elapsed_seconds || 0)}s (${Number(d.crawled_homepages || 0)} pages + ${Number(d.crawled_contact_hops || 0)} hops)`;
+
+                const leads = d.leads || [];
+                if (!leads.length) {
+                    out.innerHTML = '<div class="p-4 rounded-xl bg-slate-900/70 border border-slate-800 text-slate-400">No contacts matched in this wave. Try adding seed URLs or broadening location.</div>';
+                    return;
+                }
+
+                out.innerHTML = leads.map(ld => {
+                    const safeSite = _safeHttpUrl(ld.website);
+                    const socialsHtml = Object.entries(ld.socials || {}).map(([k, v]) => {
+                        const su = _safeHttpUrl(v);
+                        return su ? `<a href="${esc(su)}" target="_blank" rel="noopener noreferrer" class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-blue-300 hover:underline">${esc(k)}</a>` : '';
+                    }).join(' ');
+                    return `
+                        <div class="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <span class="font-bold text-white">${esc(ld.company_name)}</span>
+                                    ${safeSite ? `<a href="${esc(safeSite)}" target="_blank" rel="noopener noreferrer" class="ml-2 text-blue-400 hover:underline">${esc(ld.host || safeSite)}</a>` : ''}
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <span class="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 font-bold">Score ${Number(ld.lead_score || 0)}</span>
+                                    ${ld.email ? `<button type="button" data-domain="${esc(ld.host)}" data-email="${esc(ld.email)}" data-dm="${esc(ld.decision_maker)}" onclick="saveHunterLead(this.dataset.domain, this.dataset.email, this.dataset.dm)" class="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">+ Queue</button>` : ''}
+                                </div>
+                            </div>
+                            <div class="text-slate-300 flex flex-wrap gap-x-3 gap-y-1">
+                                <span>DM: <strong>${esc(ld.decision_maker)}</strong></span>
+                                ${ld.email ? `<span class="mono text-emerald-300">${esc(ld.email)}</span>` : '<span class="text-slate-500">No public email</span>'}
+                                ${ld.phone ? `<span class="mono text-amber-300">${esc(ld.phone)}</span>` : ''}
+                                <span>Loc: ${esc(ld.location)}</span>
+                            </div>
+                            ${socialsHtml ? `<div class="flex flex-wrap gap-1 pt-0.5">${socialsHtml}</div>` : ''}
+                        </div>
+                    `;
+                }).join('');
+
+                if ((d.saved_lead_ids || []).length) loadProspects();
+            } catch (err) {
+                meta.textContent = '';
+                out.innerHTML = `<div class="p-4 rounded-xl bg-rose-950/30 border border-rose-500/30 text-rose-300">${esc(err.message)}</div>`;
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '🩸 Launch Unlimited Scrape';
+            }
+        }
+
+        async function runBloodInspect() {
+            const btn = document.getElementById('bloodInspectBtn');
+            const meta = document.getElementById('bloodInspectMeta');
+            const out = document.getElementById('bloodInspectOutput');
+            const url = (document.getElementById('bloodInspectUrl').value || '').trim();
+            if (!url) {
+                meta.textContent = 'Enter a public URL first.';
+                return;
+            }
+            btn.disabled = true;
+            btn.textContent = 'Rendering DOM...';
+            meta.textContent = 'Executing BloodBrowser headless inspect...';
+
+            try {
+                const r = await fetch('/api/blood-browser/inspect', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        url,
+                        preset: document.getElementById('bloodPresetSel').value || null,
+                        selector: (document.getElementById('bloodSelectorInput').value || '').trim() || null,
+                        include_tables: document.getElementById('bloodTablesChk').checked,
+                        include_screenshot: document.getElementById('bloodShotChk').checked,
+                    }),
+                });
+                const d = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(d.detail || `Inspect failed (${r.status})`);
+
+                const intel = d.intel || {};
+                const shotUrl = d.screenshot && d.screenshot.media_url ? _safeHttpUrl(d.screenshot.media_url) : '';
+                const tMs = d.timings && d.timings.total ? `${Math.round(d.timings.total / 1000)}ms` : '';
+                meta.textContent = `HTTP ${Number(d.status || 0)} ${tMs ? '• ' + tMs : ''}`;
+
+                out.innerHTML = `
+                    ${shotUrl ? `<a href="${esc(shotUrl)}" target="_blank" rel="noopener noreferrer" class="block overflow-hidden rounded-xl border border-slate-700"><img src="${esc(shotUrl)}" alt="BloodBrowser capture" class="w-full h-auto"></a>` : ''}
+                    <div class="p-3.5 rounded-xl bg-slate-900 border border-slate-800 space-y-1.5">
+                        <div class="font-bold text-white">${esc(intel.company_name || d.url)} <span class="text-slate-400 font-normal">• DM: ${esc(intel.decision_maker || 'Owner')}</span></div>
+                        <div class="text-emerald-300 mono">Emails (${(intel.emails || []).length}): ${esc((intel.emails || []).join(', ') || 'none')}</div>
+                        <div class="text-amber-300 mono">Phones (${(intel.phones || []).length}): ${esc((intel.phones || []).join(', ') || 'none')}</div>
+                        <div class="text-slate-300">JSON-LD blocks: ${Number(intel.json_ld_count || 0)} • Contact hops: ${(intel.contact_links || []).length}</div>
+                    </div>
+                    ${d.extracted ? `<div class="p-3 rounded-xl bg-slate-900 border border-slate-800"><div class="text-[10px] font-bold uppercase text-rose-300 mb-1">Extracted Preset Data</div><pre class="whitespace-pre-wrap text-[11px] text-slate-300">${esc(JSON.stringify(d.extracted, null, 2))}</pre></div>` : ''}
+                    ${(d.tables && d.tables.length) ? `<div class="p-3 rounded-xl bg-slate-900 border border-slate-800"><div class="text-[10px] font-bold uppercase text-blue-300 mb-1">Extracted Tables (${d.tables.length})</div><pre class="whitespace-pre-wrap text-[11px] text-slate-300">${esc(JSON.stringify(d.tables, null, 2).slice(0, 1500))}</pre></div>` : ''}
+                    <div class="p-3 rounded-xl bg-slate-900 border border-slate-800">
+                        <div class="text-[10px] font-bold uppercase text-slate-400 mb-1">JS-Rendered Markdown</div>
+                        <pre class="whitespace-pre-wrap text-[11px] text-slate-300">${esc(intel.markdown_preview || d.error || '(empty)')}</pre>
+                    </div>
+                `;
+            } catch (err) {
+                meta.textContent = '';
+                out.innerHTML = `<div class="p-4 rounded-xl bg-rose-950/30 border border-rose-500/30 text-rose-300">${esc(err.message)}</div>`;
+            } finally {
+                btn.disabled = false;
+                btn.textContent = 'Inspect Live DOM';
+            }
+        }
+
         loadProspects();
         loadPipeline();
+        loadBloodStatus();
     </script>
 </body>
 </html>

@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request, HTTPException, UploadFile, File, Form
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from datetime import datetime, timedelta, timezone
 
 from config import settings
@@ -3004,6 +3004,130 @@ def api_social_content_media(filename: str):
         raise HTTPException(status_code=400, detail=str(exc))
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Media file not found")
+
+
+class BloodInspectRequest(BaseModel):
+    url: str
+    preset: Optional[str] = None
+    spec: Optional[Dict[str, Any]] = None
+    selector: Optional[str] = None
+    main_only: bool = True
+    include_tables: bool = True
+    include_screenshot: bool = False
+
+
+class BloodHarvestRequest(BaseModel):
+    niche: str = ""
+    location: str = "United States"
+    target_count: int = 25
+    concurrency: int = 6
+    verify_mx: bool = True
+    deep_contact_hop: bool = True
+    save_to_campaign_id: Optional[int] = None
+    auto_save: bool = False
+    sync_social: bool = True
+    extra_seed_urls: Optional[List[str]] = None
+
+
+class BloodScreenshotRequest(BaseModel):
+    url: str
+    full_page: bool = False
+    width: int = 1280
+    height: int = 720
+    dark: bool = False
+
+
+@app.get("/api/blood-browser/status")
+def api_blood_browser_status(refresh: bool = False):
+    from core.blood_browser import blood_browser
+    return {"success": True, **blood_browser.get_status(force_refresh=bool(refresh))}
+
+
+@app.post("/api/blood-browser/inspect")
+async def api_blood_browser_inspect(req: BloodInspectRequest):
+    from core.blood_browser import blood_browser, normalize_public_url
+    try:
+        normalize_public_url(req.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    try:
+        res = await blood_browser.inspect_url(
+            req.url,
+            preset=req.preset,
+            spec=req.spec,
+            selector=req.selector,
+            main_only=req.main_only,
+            include_tables=req.include_tables,
+            include_screenshot=req.include_screenshot,
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"BloodBrowser inspect failed: {str(exc)[:200]}")
+
+
+@app.post("/api/blood-browser/harvest")
+async def api_blood_browser_harvest(req: BloodHarvestRequest):
+    from core.blood_browser import blood_browser, normalize_public_url
+    seeds = [s.strip() for s in (req.extra_seed_urls or []) if (s or "").strip()]
+    for s in seeds:
+        try:
+            normalize_public_url(s)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    if not (req.niche or "").strip() and not seeds:
+        raise HTTPException(status_code=400, detail="Provide either niche or at least one seed URL")
+
+    save_cid = req.save_to_campaign_id
+    if save_cid is None and req.auto_save:
+        save_cid = 0  # Auto-resolve active campaign inside harvest_unlimited_leads
+
+    res = await blood_browser.harvest_unlimited_leads(
+        niche=(req.niche or "").strip(),
+        location=(req.location or "United States").strip(),
+        target_count=req.target_count,
+        concurrency=req.concurrency,
+        verify_mx=req.verify_mx,
+        deep_contact_hop=req.deep_contact_hop,
+        save_to_campaign_id=save_cid,
+        sync_social=req.sync_social,
+        extra_seed_urls=seeds,
+    )
+    return res
+
+
+@app.post("/api/blood-browser/screenshot")
+async def api_blood_browser_screenshot(req: BloodScreenshotRequest):
+    from core.blood_browser import blood_browser, normalize_public_url
+    try:
+        normalize_public_url(req.url)
+        res = await blood_browser.capture_screenshot(
+            req.url,
+            full_page=req.full_page,
+            width=req.width,
+            height=req.height,
+            dark=req.dark,
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Screenshot failed: {str(exc)[:200]}")
+
+
+@app.get("/api/blood-browser/media/{filename}")
+def api_blood_browser_media(filename: str):
+    from core.blood_browser import get_capture_file
+    try:
+        target = get_capture_file(filename)
+        ext = target.suffix.lower()
+        media_type = "image/png" if ext == ".png" else ("image/jpeg" if ext in (".jpg", ".jpeg") else "application/pdf")
+        return FileResponse(path=str(target), media_type=media_type, filename=target.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Capture file not found")
 
 
 if __name__ == "__main__":
