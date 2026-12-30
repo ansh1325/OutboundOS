@@ -4,7 +4,7 @@
 [![FastAPI](https://img.shields.io/badge/Backend-FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Next.js 15](https://img.shields.io/badge/Product_UI-Next.js_15_%2B_TS-000000?style=flat-square&logo=nextdotjs&logoColor=white)](products/flowsentinel/)
 [![Storage](https://img.shields.io/badge/Storage-SQLite_WAL_%2B_PostgreSQL-003B57?style=flat-square)](database.py)
-[![Tests](https://img.shields.io/badge/Verified-85_Python_%2B_4_Vitest_%2B_Playwright_E2E-2EA44F?style=flat-square)](#-testing--verification)
+[![Tests](https://img.shields.io/badge/Verified-87_Python_%2B_4_Vitest_%2B_Playwright_E2E-2EA44F?style=flat-square)](#-testing--verification)
 [![Docker Ready](https://img.shields.io/badge/Docker-ARM64_%2F_x86__64-2496ED?style=flat-square&logo=docker&logoColor=white)](Dockerfile)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
@@ -185,9 +185,10 @@ npm run dev            # local PGlite works automatically in dev; PostgreSQL req
 - **Database (`src/db/schema.ts`, `src/db/index.ts`):** `users`, `workspaces`, `workspace_members`, `sessions`, `monitors`, `check_runs`, `audit_ledger` (SHA-256 hash chain with Postgres advisory locks `pg_advisory_xact_lock`), `alert_channels`, `processed_payment_events`, and `rate_limit_buckets`. Supports Neon/Postgres in production and PGlite in local dev/testing (failing closed in production when `DATABASE_URL` or `AUTH_SECRET` is missing).
 - **Security Controls:** Pinned-DNS SSRF fetcher (`ssrf-fetch.ts`) blocking IPv4/IPv6 private/mapped/NAT64/trailing-dot/port tricks, webhook redirect blocking (`safePostJsonWebhook`), timing-safe HMAC checks across Stripe/Dodo/PayPal/Cron, `X-Forwarded-Host` allowlist CSRF protection (`origin.ts`), CSP & security headers (`next.config.ts`), and responsive WCAG AA UI (`LiveProofWorkbench.tsx`, `DashboardClient.tsx`).
 
-### 7. Unified `BloodBrowser` Discovery & Scraping Layer (`core/blood_browser.py`)
+### 7. Unified `BloodBrowser` Discovery, Tool & MCP Layer (`core/blood_browser.py`, `core/blood_browser_mcp.py`)
 - **Primary Crawler (`scrapers/crawl_engine.py`):** Runs `blood-browser v0.1.12` (~29 MB native headless JS engine) before falling back to Chromium, capturing markdown, structured JSON-LD, external links, and live DOM intelligence (`auditor/pain_point_engine.py`).
-- **Unlimited Lead Harvester & Autopilot:** `harvest_unlimited_leads()` combines geo-sharded DDG + OpenStreetMap + directory outbound-link expansion, parallel Wave-1 JS rendering (`-j N`), Wave-2 `/contact` + `/about` hops, email deobfuscation, and `verify_domain_mx` filtering — integrated into background autopilot (`core/lead_replenisher.py`), `ApolloEngine` (`playwright_extract_contacts_batch` primary pass), `Hunter` (`core/hunter_engine.py`), `SocialMassHunter` (`scrapers/social_mass_hunter.py`), Telegram Dot (`/scrape`, `/inspect`), and `/crm#blood` (accessible from every top nav bar).
+- **Full Capabilities & Native MCP Server:** Exposes all 12 tools (`bb_doctor`, `bb_render`, `bb_markdown`, `bb_extract` + presets, `bb_eval`, `bb_links`, `bb_metadata`, `bb_tables` JSON/CSV, `bb_screenshot`, `bb_pdf`, `bb_inspect_lead_page`, `bb_harvest_leads`) including ordered `--actions` (`fill`/`type`/`click`/`select`/`scroll`/`wait_for`), both natively via stdio JSON-RPC (`core/blood_browser_mcp.py` + `.agents/skills/blood-browser/SKILL.md`) and across OutboundOS API routes + `/crm#blood` workbench.
+- **Unlimited Lead Harvester & Autopilot:** `harvest_unlimited_leads()` combines geo-sharded DDG + OpenStreetMap + directory outbound-link expansion, parallel Wave-1 JS rendering (`-j N`), Wave-2 `/contact` + `/about` hops, email deobfuscation, and `verify_domain_mx` filtering — integrated into background autopilot (`core/lead_replenisher.py`), `ApolloEngine` (`playwright_extract_contacts_batch` primary pass), `Hunter` (`core/hunter_engine.py`), `SocialMassHunter` (`scrapers/social_mass_hunter.py`), Telegram Dot (`/scrape`, `/inspect`), and every top nav bar.
 
 ---
 
@@ -207,7 +208,7 @@ npm run dev            # local PGlite works automatically in dev; PostgreSQL req
 
 ### Key API Endpoints ([app.py](app.py))
 - **Core & Campaigns:** `/api/launch-campaign`, `/api/pool-stats`, `/api/campaigns`, `/api/campaigns/analytics`, `/api/campaigns/{id}/rules`, `/api/campaigns/{id}/media`, `/api/campaigns/{id}/media/builtin`, `/api/domains/dns-audit`, `/api/hunter/permute-verify`, `/api/hunter/stakeholders`
-- **BloodBrowser & Unlimited Lead Scraper:** `/api/blood-browser/status`, `/api/blood-browser/harvest`, `/api/blood-browser/inspect`, `/api/blood-browser/screenshot`, `/api/blood-browser/media/{filename}`
+- **BloodBrowser All-Capabilities & Unlimited Scraper:** `/api/blood-browser/status`, `/api/blood-browser/harvest`, `/api/blood-browser/inspect`, `/api/blood-browser/run`, `/api/blood-browser/screenshot`, `/api/blood-browser/pdf`, `/api/blood-browser/media/{filename}`
 - **Social & AI Video Content:** `/api/social/summary`, `/api/social/accounts`, `/api/social/accounts/bulk`, `/api/social/hunt`, `/api/social/sync-from-email`, `/api/social/wave`, `/api/social/queue`, `/api/social/inbound`, `/api/social/poll-replies`, `/api/social/pause`, `/api/social/content/posts`, `/api/social/content/generate`, `/api/social/content/{id}/engage-wave`, `/api/social/content/{id}/comment`, `/api/social/content/{id}/metrics`, `/api/social/content/evolve`, `/api/social/content/media/{filename}`
 - **Distributed Workers & Scheduler:** `/api/workers/status`, `/api/workers/register`, `/api/workers/lease-jobs`, `/api/workers/report-result`, `/api/workers/lease-email-jobs`, `/api/workers/report-email-result`, `/api/scheduler/status`, `/api/scheduler/trigger`, `/api/kill-switch`
 - **CRM, Replies & Webhooks:** `/api/crm/*`, `/api/imap/poll`, `/api/handle-reply`, `/api/second-brain/evolve`, `/api/webhooks/calendly`, `/api/webhooks/stripe-onboard`, `/api/dot/*`
@@ -240,7 +241,7 @@ Copy `.env.example` to `.env` in root (and `products/flowsentinel/.env.example` 
 
 ## Testing & Verification
 
-### OutboundOS (`85` Automated Unit, Integration, Red-Team & Playwright Browser Tests)
+### OutboundOS (`87` Automated Unit, Integration, Red-Team & Playwright Browser Tests)
 ```powershell
 .\.venv\Scripts\python.exe -m compileall -q app.py database.py core scrapers tests
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -248,7 +249,7 @@ Copy `.env.example` to `.env` in root (and `products/flowsentinel/.env.example` 
 - `tests/test_core_suite.py`: Core deliverability shields, `HealthGate`, P2P warmup, `SalesQAGate`, IMAP poller, `ReplyAgent`, `SecondBrainOS`, `LookalikeEngine`, Telegram Dot, and 60-day checkpoint.
 - `tests/test_campaigns_analytics_media.py`: Isolated campaigns, `CampaignAnalyticsEngine`, Media Vault GIF/image sends, DNS `MX/SPF/DMARC` audits, 4-stakeholder enterprise permutations, `3,334+` inbox scaling (`100k/day` sharding & worker leases), and autonomous warm closer nudges.
 - `tests/test_social_content_engine.py`: Bulk `30+` account loading, `9:16` Pillow GIF rendering, cross-account engagement caps/cooldowns, keyword Comment-to-DM & opt-out suppression, and `SecondBrainOS` hook evolution.
-- `tests/test_blood_browser.py`: `blood-browser v0.1.12` binary discovery/doctor status, offline `--html` JS DOM + JSON-LD extraction, SSRF & CLI flag injection blocking, path-traversal capture guard, multi-wave `harvest_unlimited_leads` (`/contact` hop, bad-MX stripping, DB/social save), `crawl_website` primary+fallback, and `/api/blood-browser/*` + `/crm` routes.
+- `tests/test_blood_browser.py`: `blood-browser v0.1.12` binary discovery/doctor status, offline `--html` JS DOM + JSON-LD extraction, ordered `--actions` (`fill`+`click`), `eval`, `extract`, `tables` CSV, `links`, `metadata`, live PDF + `/api/blood-browser/run` + `/pdf`, live stdio MCP JSON-RPC server (`12` tools), SSRF & CLI flag injection blocking, path-traversal capture guard, multi-wave `harvest_unlimited_leads`, `crawl_website` + `ApolloEngine` + `SocialMassHunter` + `TelegramDot` `/scrape` & `/inspect` + `/crm#blood`.
 - `tests/test_security_and_redteam.py`: Security headers, fail-closed worker auth, crawl SSRF blocking, DOM XSS / `safeUrl()` template checks, 4-step sequence caps, and live Uvicorn + Playwright desktop (`1440x900`) & mobile (`390x844`) responsive E2E across all 8 UI pages.
 
 ### FlowSentinel (`TypeScript`, `ESLint`, `Vitest`, `Next.js Build`, `Playwright + @axe-core/playwright`)

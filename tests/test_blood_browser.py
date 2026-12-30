@@ -519,6 +519,119 @@ class TestBloodBrowserIntegration(unittest.TestCase):
             self.assertEqual(dash.status_code, 200)
             self.assertIn("/crm#blood", dash.text)
 
+    def test_all_capabilities_actions_eval_tables_links_metadata_pdf_and_routes(self):
+        """Exercises real blood-browser.exe capabilities: --actions (fill+click), eval, extract, tables, links, metadata, render, PDF, and REST endpoints."""
+        from core.blood_browser import blood_browser
+
+        with isolated_bb_db():
+            # 1) Ordered --actions (including fill->type normalization) + extract + eval on live HTML
+            interactive_html = (
+                "<!doctype html><html><head><title>Pricing &amp; Plans</title>"
+                "<meta name='description' content='Transparent B2B pricing'></head><body>"
+                "<h1>Plans</h1><form><input id='promo'><button type='button' "
+                "onclick=\"document.body.setAttribute('data-code', document.getElementById('promo').value)\">Apply</button></form>"
+                "<table><tr><th>Tier</th><th>Price</th></tr><tr><td>Starter</td><td>$39</td></tr></table>"
+                "<a href='/docs'>Docs</a><a href='https://iana.org/'>IANA</a>"
+                "</body></html>"
+            )
+
+            ev_res = asyncio.run(blood_browser.run_capability(
+                "eval",
+                html_literal=interactive_html,
+                actions=[{"fill": "#promo", "value": "LAUNCH20"}, {"click": "button"}],
+                script="document.body.getAttribute('data-code')",
+            ))
+            self.assertTrue(ev_res["success"])
+            self.assertEqual(ev_res["results"][0]["data"], "LAUNCH20")
+
+            ext_res = asyncio.run(blood_browser.run_capability(
+                "extract",
+                html_literal=interactive_html,
+                spec={"title": "h1", "rows": {"selector": "table tr", "all": True}},
+            ))
+            self.assertTrue(ext_res["success"])
+            self.assertEqual(ext_res["results"][0]["data"]["title"], "Plans")
+
+            tbl_res = asyncio.run(blood_browser.run_capability(
+                "tables",
+                html_literal=interactive_html,
+                format_opt="csv",
+            ))
+            self.assertTrue(tbl_res["success"])
+            self.assertIn("Tier,Price", tbl_res["results"][0]["content"])
+
+            lnk_res = asyncio.run(blood_browser.run_capability("links", html_literal=interactive_html))
+            self.assertTrue(lnk_res["success"])
+            self.assertTrue(any("iana.org" in item["url"] for item in lnk_res["results"][0]["data"]))
+
+            meta_res = asyncio.run(blood_browser.run_capability("metadata", html_literal=interactive_html))
+            self.assertTrue(meta_res["success"])
+            self.assertEqual(meta_res["results"][0]["data"]["title"], "Pricing & Plans")
+
+            # 2) Live PDF generation + safe download via /api/blood-browser/media/{filename}
+            pdf_out = asyncio.run(blood_browser.export_pdf(html_literal=interactive_html, paper="A4", print_background=True))
+            self.assertTrue(pdf_out["success"])
+            self.assertGreater(pdf_out["bytes"], 1000)
+
+            client = TestClient(app)
+            dl = client.get(pdf_out["media_url"])
+            self.assertEqual(dl.status_code, 200)
+            self.assertEqual(dl.headers.get("content-type"), "application/pdf")
+
+            # 3) REST routes /api/blood-browser/run & /pdf enforce SSRF and serve valid HTML requests
+            self.assertEqual(client.post("/api/blood-browser/run", json={"command": "eval", "urls": ["http://127.0.0.1:8000"], "script": "1+1"}).status_code, 400)
+            self.assertEqual(client.post("/api/blood-browser/pdf", json={"url": "http://169.254.169.254/latest"}).status_code, 400)
+
+            r_eval = client.post("/api/blood-browser/run", json={"command": "eval", "html": "<p>Hi</p>", "script": "2 + 40"})
+            self.assertEqual(r_eval.status_code, 200)
+            self.assertEqual(r_eval.json()["results"][0]["data"], 42)
+
+            r_pdf = client.post("/api/blood-browser/pdf", json={"html": "<h1>Live API PDF</h1>"})
+            self.assertEqual(r_pdf.status_code, 200)
+            self.assertGreater(r_pdf.json()["bytes"], 1000)
+
+    def test_mcp_stdio_server_initialize_list_and_call(self):
+        """Spawns core/blood_browser_mcp.py over real stdio JSON-RPC and verifies initialize, tools/list (all 12 tools), and live tool calls."""
+        import subprocess
+        import sys
+
+        script = str(Path(__file__).resolve().parent.parent / "core" / "blood_browser_mcp.py")
+        payload = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "bb_doctor", "arguments": {}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "bb_eval", "arguments": {"html": "<b>7</b>", "script": "Number(document.querySelector('b').textContent) * 6"}}}),
+        ]) + "\n"
+
+        proc = subprocess.run(
+            [sys.executable, script],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        msgs = [json.loads(line) for line in proc.stdout.splitlines() if line.strip().startswith("{")]
+        by_id = {m.get("id"): m for m in msgs}
+
+        self.assertEqual(by_id[1]["result"]["serverInfo"]["name"], "blood-browser")
+        tool_names = [t["name"] for t in by_id[2]["result"]["tools"]]
+        for expected in (
+            "bb_doctor", "bb_render", "bb_markdown", "bb_extract", "bb_eval",
+            "bb_links", "bb_metadata", "bb_tables", "bb_screenshot", "bb_pdf",
+            "bb_inspect_lead_page", "bb_harvest_leads",
+        ):
+            self.assertIn(expected, tool_names)
+
+        self.assertFalse(by_id[3]["result"]["isError"])
+        doc_data = json.loads(by_id[3]["result"]["content"][0]["text"])
+        self.assertTrue(doc_data["ready"])
+
+        self.assertFalse(by_id[4]["result"]["isError"])
+        eval_data = json.loads(by_id[4]["result"]["content"][0]["text"])
+        self.assertEqual(eval_data["results"][0]["data"], 42)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -400,6 +400,11 @@ class BloodBrowserEngine:
                 "doctor_lines": lines,
                 "exit_code": proc.returncode,
                 "presets": sorted(EXTRACTION_PRESETS.keys()),
+                "supported_commands": [
+                    "render", "markdown", "html", "text", "links", "metadata",
+                    "tables", "extract", "eval", "screenshot", "pdf", "harvest", "doctor",
+                ],
+                "mcp_server_script": str((_PROJECT_ROOT / "core" / "blood_browser_mcp.py")),
             }
         except Exception as exc:
             res = {
@@ -660,22 +665,31 @@ class BloodBrowserEngine:
         width: int = 1280,
         height: int = 720,
         dark: bool = False,
+        fmt: str = "png",
+        selector: Optional[str] = None,
+        actions: Optional[List[Dict[str, Any]]] = None,
+        wait_for: Optional[str] = None,
+        delay_ms: Optional[int] = None,
         timeout_ms: int = 25000,
     ) -> Dict[str, Any]:
         norm = normalize_public_url(url)
         if not find_blood_browser_binary():
             raise RuntimeError("blood-browser binary not installed")
 
+        safe_fmt = "jpeg" if (fmt or "").strip().lower() in ("jpg", "jpeg") else "png"
+        ext = "jpg" if safe_fmt == "jpeg" else "png"
         safe_w = max(320, min(int(width or 1280), 2560))
         safe_h = max(320, min(int(height or 720), 2560))
         digest = hashlib.sha256(f"{norm}|{time.time()}".encode("utf-8")).hexdigest()[:10]
-        filename = f"bb_{int(time.time())}_{digest}.png"
+        filename = f"bb_{int(time.time())}_{digest}.{ext}"
         out_path = (_get_capture_root() / filename).resolve()
 
         args = [
             "screenshot",
             "-o",
             str(out_path),
+            "--format",
+            safe_fmt,
             "--viewport",
             f"{safe_w}x{safe_h}",
             "--timeout-ms",
@@ -685,6 +699,12 @@ class BloodBrowserEngine:
             args.append("--full-page")
         if dark:
             args.append("--dark")
+        args.extend(self._build_common_flags(
+            selector=selector,
+            actions=actions,
+            wait_for=wait_for,
+            delay_ms=delay_ms,
+        ))
         args.append(norm)
 
         rc, stdout, stderr = await asyncio.to_thread(self._run_cli_sync, args, 45)
@@ -695,10 +715,281 @@ class BloodBrowserEngine:
             "success": True,
             "target_url": norm,
             "filename": filename,
+            "format": safe_fmt,
             "media_url": f"/api/blood-browser/media/{filename}",
             "bytes": out_path.stat().st_size,
             "viewport": f"{safe_w}x{safe_h}",
             "full_page": bool(full_page),
+        }
+
+    @staticmethod
+    def _normalize_actions(actions: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        """Validates and adapts ordered browser action steps (supports both `type+text` and `fill+value`)."""
+        if not actions:
+            return []
+        if not isinstance(actions, list):
+            raise ValueError("actions must be a JSON array")
+        allowed_keys = {
+            "click", "type", "text", "press", "select", "value", "hover",
+            "scroll", "x", "y", "selector", "wait_for", "delay_ms", "evaluate", "check", "checked",
+        }
+        out: List[Dict[str, Any]] = []
+        for idx, raw_step in enumerate(actions[:30]):
+            if not isinstance(raw_step, dict):
+                raise ValueError(f"Action #{idx} must be an object")
+            if "fill" in raw_step:
+                sel = str(raw_step.get("fill") or "").strip()
+                val = str(raw_step.get("value") or "")
+                if not sel:
+                    raise ValueError(f"Action #{idx} fill selector missing")
+                out.append({"evaluate": f"(() => {{ const el = document.querySelector({json.dumps(sel)}); if (el) el.value = ''; }})()"})
+                if val:
+                    out.append({"type": sel, "text": val})
+                continue
+            cleaned = {k: v for k, v in raw_step.items() if k in allowed_keys}
+            if not cleaned:
+                raise ValueError(f"Action #{idx} has no supported keys")
+            out.append(cleaned)
+        return out
+
+    def _build_common_flags(
+        self,
+        *,
+        selector: Optional[str] = None,
+        main_only: bool = False,
+        actions: Optional[List[Dict[str, Any]]] = None,
+        spec: Optional[Dict[str, Any]] = None,
+        script: Optional[str] = None,
+        outputs: Optional[str] = None,
+        wait_until: Optional[str] = None,
+        wait_for: Optional[str] = None,
+        wait_function: Optional[str] = None,
+        delay_ms: Optional[int] = None,
+        block: Optional[List[str]] = None,
+        viewport: Optional[str] = None,
+        dark: bool = False,
+        no_javascript: bool = False,
+        no_links: bool = False,
+        no_images: bool = False,
+        format_opt: Optional[str] = None,
+        timings: bool = False,
+        html_literal: Optional[str] = None,
+    ) -> List[str]:
+        flags: List[str] = []
+        if selector and str(selector).strip():
+            flags.extend(["--selector", str(selector).strip()])
+        if main_only:
+            flags.append("--main-only")
+        norm_actions = self._normalize_actions(actions)
+        if norm_actions:
+            flags.extend(["--actions", json.dumps(norm_actions)])
+        if isinstance(spec, dict) and spec:
+            flags.extend(["--spec", json.dumps(spec)])
+        if script and str(script).strip():
+            flags.extend(["--script", str(script)])
+        if outputs and str(outputs).strip():
+            flags.extend(["--outputs", str(outputs).strip()])
+        if wait_until and str(wait_until).strip() in ("settled", "load", "domcontentloaded", "networkidle0", "networkidle2"):
+            flags.extend(["--wait-until", str(wait_until).strip()])
+        if wait_for and str(wait_for).strip():
+            flags.extend(["--wait-for", str(wait_for).strip()])
+        if wait_function and str(wait_function).strip():
+            flags.extend(["--wait-function", str(wait_function).strip()])
+        if delay_ms is not None and int(delay_ms) > 0:
+            flags.extend(["--delay-ms", str(min(30000, int(delay_ms)))])
+        for b in (block or []):
+            clean_b = str(b).strip().lower()
+            if clean_b in ("image", "font", "style", "script", "media"):
+                flags.extend(["--block", clean_b])
+        if viewport and re.match(r"^\d{3,4}x\d{3,4}$", str(viewport).strip()):
+            flags.extend(["--viewport", str(viewport).strip()])
+        if dark:
+            flags.append("--dark")
+        if no_javascript:
+            flags.append("--no-javascript")
+        if no_links:
+            flags.append("--no-links")
+        if no_images:
+            flags.append("--no-images")
+        if format_opt and str(format_opt).strip().lower() in ("json", "csv", "png", "jpeg"):
+            flags.extend(["--format", str(format_opt).strip().lower()])
+        if timings:
+            flags.append("--timings")
+        if html_literal is not None:
+            flags.extend(["--html", str(html_literal)])
+        return flags
+
+    async def run_capability(
+        self,
+        command: str,
+        urls: Optional[List[str]] = None,
+        *,
+        html_literal: Optional[str] = None,
+        preset: Optional[str] = None,
+        spec: Optional[Dict[str, Any]] = None,
+        script: Optional[str] = None,
+        actions: Optional[List[Dict[str, Any]]] = None,
+        outputs: Optional[str] = None,
+        selector: Optional[str] = None,
+        main_only: bool = False,
+        wait_until: Optional[str] = None,
+        wait_for: Optional[str] = None,
+        wait_function: Optional[str] = None,
+        delay_ms: Optional[int] = None,
+        block: Optional[List[str]] = None,
+        viewport: Optional[str] = None,
+        dark: bool = False,
+        no_javascript: bool = False,
+        no_links: bool = False,
+        no_images: bool = False,
+        format_opt: Optional[str] = None,
+        timings: bool = False,
+        concurrency: int = 6,
+        timeout_ms: int = 25000,
+    ) -> Dict[str, Any]:
+        """Executes any BloodBrowser page command (`render`, `markdown`, `html`, `text`, `links`, `metadata`, `tables`, `extract`, `eval`)."""
+        cmd = (command or "").strip().lower()
+        allowed_cmds = ("render", "markdown", "html", "text", "links", "metadata", "tables", "extract", "eval")
+        if cmd not in allowed_cmds:
+            raise ValueError(f"Unsupported BloodBrowser command: {command!r}")
+
+        eff_spec = spec if (isinstance(spec, dict) and spec) else (
+            EXTRACTION_PRESETS.get((preset or "").strip().lower()) if preset else None
+        )
+        if cmd == "extract" and not eff_spec:
+            raise ValueError("extract command requires spec or preset")
+        if cmd == "eval" and not (script and str(script).strip()):
+            raise ValueError("eval command requires JavaScript script")
+        if cmd == "render" and not outputs:
+            outputs = "markdown,text,data" if script else "markdown,html,text"
+
+        extra = self._build_common_flags(
+            selector=selector,
+            main_only=main_only,
+            actions=actions,
+            spec=eff_spec,
+            script=script,
+            outputs=outputs,
+            wait_until=wait_until,
+            wait_for=wait_for,
+            wait_function=wait_function,
+            delay_ms=delay_ms,
+            block=block,
+            viewport=viewport,
+            dark=dark,
+            no_javascript=no_javascript,
+            no_links=no_links,
+            no_images=no_images,
+            format_opt=format_opt,
+            timings=timings,
+            html_literal=html_literal,
+        )
+
+        if html_literal is not None and not urls:
+            if not find_blood_browser_binary():
+                raise RuntimeError("blood-browser binary not installed")
+            base_url = "https://example.org/"
+            args = [cmd, "--json", "--timeout-ms", str(max(3000, min(int(timeout_ms or 25000), 60000))), *extra, base_url]
+            rc, stdout, stderr = await asyncio.to_thread(self._run_cli_sync, args, 45)
+            records = []
+            for ln in (stdout or "").splitlines():
+                ln = ln.strip()
+                if ln.startswith("{"):
+                    try:
+                        obj = json.loads(ln)
+                        obj["ok"] = not bool(obj.get("error"))
+                        records.append(obj)
+                    except json.JSONDecodeError:
+                        continue
+            if not records:
+                raise RuntimeError((stderr or stdout or f"blood-browser exit={rc}")[:240])
+            return {"success": bool(records[0].get("ok")), "command": cmd, "count": len(records), "results": records}
+
+        target_urls = [u.strip() for u in (urls or []) if u and u.strip()]
+        if not target_urls:
+            raise ValueError("Provide at least one public URL or html_literal")
+        records = await self.batch_command(
+            cmd,
+            target_urls,
+            extra_args=extra,
+            concurrency=concurrency,
+            timeout_ms=timeout_ms,
+        )
+        return {
+            "success": any(r.get("ok") for r in records),
+            "command": cmd,
+            "count": len(records),
+            "results": records,
+        }
+
+    async def export_pdf(
+        self,
+        url: Optional[str] = None,
+        *,
+        html_literal: Optional[str] = None,
+        paper: str = "letter",
+        landscape: bool = False,
+        print_background: bool = True,
+        header_footer: bool = False,
+        margin: Optional[str] = None,
+        actions: Optional[List[Dict[str, Any]]] = None,
+        viewport: Optional[str] = None,
+        dark: bool = False,
+        timeout_ms: int = 30000,
+    ) -> Dict[str, Any]:
+        """Prints a live public page (or literal HTML) to PDF cleanly inside blood_captures/."""
+        if not find_blood_browser_binary():
+            raise RuntimeError("blood-browser binary not installed")
+        target = "https://example.org/"
+        if html_literal is None:
+            if not url:
+                raise ValueError("Provide url or html_literal")
+            target = normalize_public_url(url)
+
+        safe_paper = str(paper or "letter").strip()
+        if not re.match(r"^[A-Za-z0-9.]{1,20}$", safe_paper):
+            safe_paper = "letter"
+        digest = hashlib.sha256(f"{target}|{time.time()}".encode("utf-8")).hexdigest()[:10]
+        filename = f"bb_{int(time.time())}_{digest}.pdf"
+        out_path = (_get_capture_root() / filename).resolve()
+
+        args = [
+            "pdf",
+            "-o",
+            str(out_path),
+            "--paper",
+            safe_paper,
+            "--timeout-ms",
+            str(max(5000, min(int(timeout_ms or 30000), 60000))),
+        ]
+        if landscape:
+            args.append("--landscape")
+        if print_background:
+            args.append("--print-background")
+        if header_footer:
+            args.append("--header-footer")
+        if margin and re.match(r"^[A-Za-z0-9.\s]{1,30}$", str(margin).strip()):
+            args.extend(["--margin", str(margin).strip()])
+        args.extend(self._build_common_flags(
+            actions=actions,
+            viewport=viewport,
+            dark=dark,
+            html_literal=html_literal,
+        ))
+        args.append(target)
+
+        rc, stdout, stderr = await asyncio.to_thread(self._run_cli_sync, args, 55)
+        if rc != 0 or not out_path.is_file() or out_path.stat().st_size == 0:
+            raise RuntimeError(f"PDF export failed (exit={rc}): {(stderr or stdout)[:220]}")
+
+        return {
+            "success": True,
+            "target_url": target if html_literal is None else "about:html",
+            "filename": filename,
+            "media_url": f"/api/blood-browser/media/{filename}",
+            "bytes": out_path.stat().st_size,
+            "paper": safe_paper,
+            "landscape": bool(landscape),
         }
 
     def _extract_contacts_from_page_record(self, rec: Dict[str, Any]) -> Dict[str, Any]:

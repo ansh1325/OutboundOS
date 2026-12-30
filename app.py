@@ -3035,6 +3035,50 @@ class BloodScreenshotRequest(BaseModel):
     width: int = 1280
     height: int = 720
     dark: bool = False
+    format: str = "png"
+    selector: Optional[str] = None
+    actions: Optional[List[Dict[str, Any]]] = None
+    wait_for: Optional[str] = None
+    delay_ms: Optional[int] = None
+
+
+class BloodRunRequest(BaseModel):
+    command: str = "render"
+    urls: Optional[List[str]] = None
+    html: Optional[str] = None
+    preset: Optional[str] = None
+    spec: Optional[Dict[str, Any]] = None
+    script: Optional[str] = None
+    actions: Optional[List[Dict[str, Any]]] = None
+    outputs: Optional[str] = None
+    selector: Optional[str] = None
+    main_only: bool = False
+    wait_until: Optional[str] = None
+    wait_for: Optional[str] = None
+    wait_function: Optional[str] = None
+    delay_ms: Optional[int] = None
+    block: Optional[List[str]] = None
+    viewport: Optional[str] = None
+    dark: bool = False
+    no_javascript: bool = False
+    no_links: bool = False
+    no_images: bool = False
+    format: Optional[str] = None
+    timings: bool = True
+    concurrency: int = 6
+
+
+class BloodPdfRequest(BaseModel):
+    url: Optional[str] = None
+    html: Optional[str] = None
+    paper: str = "letter"
+    landscape: bool = False
+    print_background: bool = True
+    header_footer: bool = False
+    margin: Optional[str] = None
+    actions: Optional[List[Dict[str, Any]]] = None
+    viewport: Optional[str] = None
+    dark: bool = False
 
 
 @app.get("/api/blood-browser/status")
@@ -3108,12 +3152,79 @@ async def api_blood_browser_screenshot(req: BloodScreenshotRequest):
             width=req.width,
             height=req.height,
             dark=req.dark,
+            fmt=req.format,
+            selector=req.selector,
+            actions=req.actions,
+            wait_for=req.wait_for,
+            delay_ms=req.delay_ms,
         )
         return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Screenshot failed: {str(exc)[:200]}")
+
+
+@app.post("/api/blood-browser/run")
+async def api_blood_browser_run(req: BloodRunRequest):
+    """Universal runner exposing every BloodBrowser CLI capability (render, markdown, html, text, links, metadata, tables, extract, eval)."""
+    from core.blood_browser import blood_browser, normalize_public_url
+    try:
+        for u in (req.urls or []):
+            if (u or "").strip():
+                normalize_public_url(u)
+        return await blood_browser.run_capability(
+            command=req.command,
+            urls=req.urls,
+            html_literal=req.html,
+            preset=req.preset,
+            spec=req.spec,
+            script=req.script,
+            actions=req.actions,
+            outputs=req.outputs,
+            selector=req.selector,
+            main_only=req.main_only,
+            wait_until=req.wait_until,
+            wait_for=req.wait_for,
+            wait_function=req.wait_function,
+            delay_ms=req.delay_ms,
+            block=req.block,
+            viewport=req.viewport,
+            dark=req.dark,
+            no_javascript=req.no_javascript,
+            no_links=req.no_links,
+            no_images=req.no_images,
+            format_opt=req.format,
+            timings=req.timings,
+            concurrency=req.concurrency,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"BloodBrowser run failed: {str(exc)[:200]}")
+
+
+@app.post("/api/blood-browser/pdf")
+async def api_blood_browser_pdf(req: BloodPdfRequest):
+    """Prints any public URL or literal HTML to PDF cleanly using BloodBrowser."""
+    from core.blood_browser import blood_browser
+    try:
+        return await blood_browser.export_pdf(
+            url=req.url,
+            html_literal=req.html,
+            paper=req.paper,
+            landscape=req.landscape,
+            print_background=req.print_background,
+            header_footer=req.header_footer,
+            margin=req.margin,
+            actions=req.actions,
+            viewport=req.viewport,
+            dark=req.dark,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"PDF export failed: {str(exc)[:200]}")
 
 
 @app.get("/api/blood-browser/media/{filename}")
