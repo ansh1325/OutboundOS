@@ -1374,8 +1374,10 @@ Return JSON: {{"recommended_response": string}}
         )
         # Notify human immediately ONLY when money/purchase is involved, a meeting was requested,
         # human review is required, OR a prospect converted onto a trial/async deal — keep routine Q&A quiet & autonomous!
+        notify_all = bool(profile.get("notify_all_replies"))
         should_notify = bool(
-            requires_human_handoff
+            notify_all
+            or requires_human_handoff
             or intent == "ASYNC_DEAL_READY"
             or (intent in ("MEETING_READY", "NEEDS_HUMAN_REVIEW"))
         )
@@ -1416,7 +1418,7 @@ Return JSON: {{"recommended_response": string}}
                     allow_handoff_confirm=requires_human_handoff,
                 )
             )
-        elif should_notify and (is_hot or intent == "NEEDS_HUMAN_REVIEW"):
+        elif should_notify and (notify_all or is_hot or intent == "NEEDS_HUMAN_REVIEW"):
             from core.notifier import notifier
             self._spawn_bg(notifier.dispatch_hot_lead_alert(
                 company_name=lead.get("company_name", "Prospective Client"),

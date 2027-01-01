@@ -436,6 +436,13 @@ def extract_campaign_rules(strategy_json: Any) -> Dict[str, Any]:
         "media_steps": media_steps,
         "media_files": media_files,
         "media_caption": str(strat.get("media_caption") or "").strip()[:160],
+        "strict_person_email_only": bool(strat.get("strict_person_email_only", False)),
+        "notify_all_replies": bool(strat.get("notify_all_replies", False)),
+        "not_before_local": str(strat.get("not_before_local") or "").strip()[:40],
+        "allow_long_copy": bool(strat.get("allow_long_copy", False)),
+        "max_body_words": max(80, min(280, int(strat.get("max_body_words") or (220 if strat.get("allow_long_copy") else 120)))) if str(strat.get("max_body_words") or "").isdigit() else (220 if strat.get("allow_long_copy") else 120),
+        "preserve_subject_case": bool(strat.get("preserve_subject_case", False)),
+        "new_year_2027": bool(strat.get("new_year_2027", False)),
     }
 
 

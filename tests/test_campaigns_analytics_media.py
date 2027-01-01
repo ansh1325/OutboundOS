@@ -1128,6 +1128,190 @@ class TestCampaignsAnalyticsAndMedia(unittest.TestCase):
             self.assertFalse(auto_scheduler.get_client_checkpoint_state(today_override="2027-02-24")["due_now"])
             self.assertTrue(auto_scheduler.get_client_checkpoint_state(today_override="2027-02-25")["due_now"])
 
+    def test_new_year_2027_owner_only_timezone_image_long_copy_and_reply_notify(self):
+        with isolated_temp_db():
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            import json as _json
+            from core.lead_replenisher import is_personal_owner_email, qualify_buyer_lead
+            from core.timezone_helper import evaluate_prospect_send_timing
+            from core.clean_copywriter import generate_dynamic_touch1
+            from core.campaign_media import save_campaign_media_file, resolve_media_for_step, merge_campaign_rules
+            from core.sales_qa_gate import sales_qa_gate
+            from core.safe_mailer import safe_mailer
+            from core.reply_agent import reply_agent
+
+            # 1. Strict personal owner email gate rejects business/role emails & accepts real owners
+            self.assertTrue(is_personal_owner_email("john@summitdental.com", decision_maker="John Miller"))
+            self.assertTrue(is_personal_owner_email("sarah.chen@brightagency.co", decision_maker="Sarah Chen"))
+            self.assertTrue(is_personal_owner_email("john.miller@gmail.com", decision_maker="John Miller"))
+            self.assertFalse(is_personal_owner_email("info@summitdental.com", decision_maker="John Miller"))
+            self.assertFalse(is_personal_owner_email("contact@brightagency.co", decision_maker="Sarah Chen"))
+            self.assertFalse(is_personal_owner_email("sales@acme.com", decision_maker="Owner"))
+            self.assertFalse(is_personal_owner_email("abcroofing@gmail.com", decision_maker="Owner"))
+            self.assertFalse(is_personal_owner_email("247plumbing@acme.com", decision_maker="John"))
+
+            ok_p, r_p = qualify_buyer_lead(
+                company_name="Summit Dental",
+                website="https://summitdental.com",
+                email="john@summitdental.com",
+                decision_maker="John Miller",
+                verification={"mx_valid": True, "status": "likely_valid", "confidence": 82, "has_spf": True, "has_dmarc": True},
+                is_restoration=False,
+                strict_person_only=True,
+            )
+            self.assertTrue(ok_p, r_p)
+            bad_b, r_b = qualify_buyer_lead(
+                company_name="Summit Dental",
+                website="https://summitdental.com",
+                email="info@summitdental.com",
+                decision_maker="John Miller",
+                verification={"mx_valid": True, "status": "verified", "confidence": 95, "has_spf": True, "has_dmarc": True},
+                is_restoration=False,
+                strict_person_only=True,
+            )
+            self.assertFalse(bad_b)
+            self.assertEqual(r_b, "non_personal_business_email")
+
+            # 2. New Year timezone gate blocks before midnight Jan 1 local & unlocks after Jan 1 starts
+            ny_strat = merge_campaign_rules({}, {
+                "campaign_mode": "general_b2b",
+                "new_year_2027": True,
+                "strict_person_email_only": True,
+                "notify_all_replies": True,
+                "not_before_local": "2027-01-01T00:00:00",
+                "allow_long_copy": True,
+                "max_body_words": 220,
+                "preserve_subject_case": True,
+                "send_windows": [[5.0, 22.0]],
+                "followups_per_lead": 4,
+                "one_company_per_area": False,
+                "media_enabled": True,
+                "media_mode": "inline",
+                "media_steps": [1],
+                "media_files": ["happy_new_year_2027.jpg"],
+                "media_caption": "Happy New Year 2027!",
+            })
+            ny_strat_json = _json.dumps(ny_strat)
+
+            with patch("core.timezone_helper.get_prospect_local_time", return_value=(datetime(2026, 12, 31, 23, 30, tzinfo=ZoneInfo("America/Los_Angeles")), "America/Los_Angeles")):
+                pre_ny = evaluate_prospect_send_timing("Los Angeles, CA", strategy_json=ny_strat_json)
+                self.assertFalse(pre_ny["allowed"])
+                self.assertEqual(pre_ny["tier"], 0)
+
+            with patch("core.timezone_helper.get_prospect_local_time", return_value=(datetime(2027, 1, 1, 9, 30, tzinfo=ZoneInfo("Europe/London")), "Europe/London")):
+                post_ny = evaluate_prospect_send_timing("London, UK", strategy_json=ny_strat_json)
+                self.assertTrue(post_ny["allowed"])
+                self.assertEqual(post_ny["tier"], 2)
+
+            # 3. Warm long-form Happy New Year copy + Touch 1 inline JPEG image + notify on any reply
+            t1 = asyncio.run(
+                generate_dynamic_touch1(
+                    company_name="Summit Dental",
+                    city="Austin, TX",
+                    decision_maker="John Miller",
+                    offer="AI Consulting & Custom Business Automation",
+                    icp="Business Owners",
+                    strategy_json=ny_strat_json,
+                    skip_llm=True,
+                )
+            )
+            self.assertIn("Happy New Year", t1["subject"])
+            self.assertIn("John", t1["subject"])
+            self.assertIn("Summit Dental", t1["body"])
+            self.assertIn("Computer Science", t1["body"])
+            self.assertIn("AI consultant", t1["body"])
+            self.assertIn("first 5", t1["body"].lower())
+            self.assertIn("no cost", t1["body"].lower())
+            self.assertGreater(len(t1["body"].split()), 80)
+
+            qa_subj, qa_body, qa_rep = asyncio.run(
+                sales_qa_gate.ensure_send_ready(
+                    t1["subject"],
+                    t1["body"],
+                    step=1,
+                    company_name="Summit Dental",
+                    mode="general_b2b",
+                    max_words_override=220,
+                    preserve_subject_case=True,
+                    max_exclamations=2,
+                )
+            )
+            self.assertTrue(qa_rep["passed"], qa_rep)
+            self.assertIn("Happy New Year", qa_subj)
+
+            # Attach real JPEG bytes for Touch 1 inline image verification
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO campaigns (name, offer_description, icp_description, target_location, status, strategy_json) VALUES (?, ?, ?, ?, 'active', ?)",
+                ("NY2027 AI Owners", "AI Consulting", "Business Owners", "Austin, TX", ny_strat_json),
+            )
+            ny_cid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, email, decision_maker, location, status, lead_score) VALUES (?, ?, ?, ?, ?, 'contacted', 95)",
+                (ny_cid, "Summit Dental", "john@summitdental.com", "John Miller", "Austin, TX"),
+            )
+            ny_lid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO email_accounts (email, display_name, smtp_host, smtp_port, smtp_user, smtp_password, status, daily_limit, is_warmup_enabled, first_send_date, created_at) VALUES ('sender@testny.io', 'Ansh', 'smtp.gmail.com', 587, 'sender@testny.io', 'real_app_pass_ny2027', 'active', 30, 0, '2025-01-01', '2025-01-01 00:00:00')"
+            )
+            conn.commit()
+            conn.close()
+            account_pool.invalidate_cache()
+
+            tiny_jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+            save_campaign_media_file(ny_cid, "happy_new_year_2027.jpg", tiny_jpg)
+            m_t1 = resolve_media_for_step(ny_cid, ny_strat_json, step=1)
+            self.assertTrue(m_t1["enabled"])
+            att_t1 = [{**a, "allow_on_cold": True, "media_mode": "inline", "caption": "Happy New Year 2027!"} for a in m_t1["attachments"]]
+
+            captured_msgs = []
+            class _FakeSMTPNY:
+                def __init__(self, *a, **kw): pass
+                def ehlo(self): pass
+                def starttls(self, *a, **kw): pass
+                def login(self, u, p): pass
+                def send_message(self, msg, *a, **kw): captured_msgs.append(msg.as_string())
+                def sendmail(self, s, r, msg_str): captured_msgs.append(msg_str)
+                def quit(self): pass
+
+            with patch("smtplib.SMTP", _FakeSMTPNY), \
+                 patch("core.safe_mailer.verify_mx_detailed", return_value={"valid": True, "mx_records": ["mx.summitdental.com"]}), \
+                 patch("core.lead_replenisher.verify_email_before_send", return_value={"valid": True, "state": "valid", "status": "verified", "reason": "mx_ok", "confidence": 95}):
+                send_res = asyncio.run(safe_mailer.send_plain_email("john@summitdental.com", qa_subj, qa_body, attachments=att_t1))
+            self.assertTrue(send_res["success"], send_res)
+            self.assertEqual(len(captured_msgs), 1)
+            parsed_ny = email.message_from_string(captured_msgs[0], policy=policy.default)
+            ny_html = next(p for p in parsed_ny.walk() if p.get_content_type() == "text/html").get_content()
+            self.assertIn("cid:outbound_media_", ny_html)
+            self.assertIn("Happy New Year 2027", ny_html)
+            self.assertIn("image/jpeg", captured_msgs[0])
+
+            # 4. Any casual reply notifies Telegram immediately when notify_all_replies=True
+            dispatched_alerts = []
+            async def _fake_alert(**kwargs):
+                dispatched_alerts.append(kwargs)
+                return True
+
+            async def _run_ny_reply():
+                with patch("core.reply_agent.llm.generate_json", return_value={
+                    "intent": "ACKNOWLEDGEMENT",
+                    "requires_human_handoff": False,
+                    "chosen_actions": ["NONE"],
+                    "recommended_response": "Happy New Year John! Happy to learn about one manual bottleneck anytime.\n\n- Ansh",
+                    "send_ok": True,
+                }), \
+                     patch("core.notifier.notifier.dispatch_hot_lead_alert", side_effect=_fake_alert), \
+                     patch("core.reply_agent.settings.AUTO_REPLY_ENABLED", False):
+                    await reply_agent.analyze_and_respond(ny_lid, "Thanks, Happy New Year 2027 to you too!")
+                if reply_agent._background_tasks:
+                    await asyncio.gather(*list(reply_agent._background_tasks), return_exceptions=True)
+
+            asyncio.run(_run_ny_reply())
+            self.assertEqual(len(dispatched_alerts), 1)
+            self.assertIn("Happy New Year 2027 to you too", dispatched_alerts[0]["prospect_reply"])
+
 
 if __name__ == "__main__":
     unittest.main()

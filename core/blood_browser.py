@@ -1204,6 +1204,7 @@ class BloodBrowserEngine:
         save_to_campaign_id: Optional[int] = None,
         sync_social: bool = True,
         extra_seed_urls: Optional[List[str]] = None,
+        strict_person_only: bool = False,
     ) -> Dict[str, Any]:
         """
         Unlimited multi-wave B2B lead scraper powered by `blood-browser`:
@@ -1215,18 +1216,30 @@ class BloodBrowserEngine:
         4. MX validation, buyer scoring, optional DB persistence into `leads` & `social_leads`.
         """
         from core.human_lead_finder import GENERIC_PREFIXES, verify_domain_mx
-        from scrapers.lead_discovery import ddg_search_clean, is_poisoned_url, sanitize_website_url, search_osm_leads
+        from core.lead_replenisher import is_personal_owner_email
+        from scrapers.lead_discovery import (
+            ddg_search_clean,
+            is_poisoned_url,
+            sanitize_website_url,
+            search_osm_leads,
+            search_overpass_businesses,
+        )
 
         t0 = time.time()
         cap = max(1, min(int(target_count or 50), 500))
         eff_conc = max(1, min(int(concurrency or 6), 24))
+        is_global_location = any(
+            tok in str(location or "").lower()
+            for tok in ("uk", "london", "manchester", "toronto", "vancouver", "canada", "sydney", "melbourne", "australia", "dublin", "berlin", "singapore", "dubai", "global", "worldwide")
+        )
 
         candidate_map: Dict[str, Dict[str, Any]] = {}  # root_host -> seed metadata
         directory_urls: List[str] = []
 
-        def _register_candidate(raw_url: str, company_hint: str = "", source: str = "discovery", loc_hint: str = ""):
+        def _register_candidate(raw_url: str, company_hint: str = "", source: str = "discovery", loc_hint: str = "", allow_global_flag: Optional[bool] = None):
             clean_u = sanitize_website_url(raw_url)
-            if not clean_u or is_poisoned_url(clean_u):
+            use_global = is_global_location if allow_global_flag is None else bool(allow_global_flag)
+            if not clean_u or is_poisoned_url(clean_u, allow_global=use_global):
                 return
             try:
                 norm_u = normalize_public_url(clean_u)
@@ -1261,15 +1274,33 @@ class BloodBrowserEngine:
                     _register_candidate(href, company_hint=txt, source="directory_expansion", loc_hint=location)
 
         # Step 1B: OpenStreetMap Overpass API discovery (if a city/niche yields verified businesses)
-        if niche.strip():
+        if niche.strip() or location.strip():
             try:
-                osm_rows = await search_osm_leads(niche, location, limit=min(120, cap * 2))
-                for r in osm_rows or []:
+                overpass_rows = await search_overpass_businesses(
+                    location,
+                    limit=min(240, cap * 2),
+                    niche=niche,
+                    allow_global=is_global_location,
+                )
+                for r in overpass_rows or []:
                     _register_candidate(
                         r.get("website") or "",
                         company_hint=r.get("company_name") or "",
                         source="osm_overpass",
                         loc_hint=r.get("location") or location,
+                        allow_global_flag=is_global_location,
+                    )
+            except Exception as exc:
+                logger.warning(f"[BloodBrowser] Overpass discovery error: {exc}")
+            try:
+                osm_rows = await search_osm_leads(niche, location, limit=min(120, cap * 2), allow_global=is_global_location)
+                for r in osm_rows or []:
+                    _register_candidate(
+                        r.get("website") or "",
+                        company_hint=r.get("company_name") or "",
+                        source="osm_nominatim",
+                        loc_hint=r.get("location") or location,
+                        allow_global_flag=is_global_location,
                     )
             except Exception as exc:
                 logger.warning(f"[BloodBrowser] OSM discovery error: {exc}")
@@ -1284,13 +1315,18 @@ class BloodBrowserEngine:
             waves_executed += 1
             try:
                 import inspect as _inspect
+                is_global_geo = any(
+                    tok in str(geo_lbl or location or "").lower()
+                    for tok in ("uk", "london", "manchester", "toronto", "vancouver", "canada", "sydney", "melbourne", "australia", "dublin", "berlin", "singapore", "dubai", "global", "worldwide")
+                )
                 if _inspect.iscoroutinefunction(ddg_search_clean):
-                    serp = await ddg_search_clean(q, max_results=min(20, max(10, cap)))
+                    serp = await ddg_search_clean(q, max_results=min(20, max(10, cap)), allow_global=is_global_geo)
                 else:
                     serp = await asyncio.to_thread(
                         ddg_search_clean,
                         q,
                         max_results=min(20, max(10, cap)),
+                        allow_global=is_global_geo,
                     )
                     if _inspect.iscoroutine(serp):
                         serp = await serp
@@ -1300,6 +1336,7 @@ class BloodBrowserEngine:
                         company_hint=item.get("title") or "",
                         source="ddg_shard",
                         loc_hint=geo_lbl,
+                        allow_global_flag=is_global_geo,
                     )
             except Exception as exc:
                 logger.warning(f"[BloodBrowser] DDG shard failed ({q}): {exc}")
@@ -1311,7 +1348,7 @@ class BloodBrowserEngine:
         wave1_records = await self.batch_render_with_intel(
             wave1_urls,
             concurrency=eff_conc,
-            timeout_ms=20000,
+            timeout_ms=10000,
             extra_flags=["--block", "image", "--block", "media", "--block", "font"],
         )
 
@@ -1352,7 +1389,7 @@ class BloodBrowserEngine:
             wave2_records = await self.batch_render_with_intel(
                 wave2_hop_urls[: pool_target * 2],
                 concurrency=eff_conc,
-                timeout_ms=18000,
+                timeout_ms=10000,
                 extra_flags=["--block", "image", "--block", "media", "--block", "font"],
             )
             for rec in wave2_records:
@@ -1373,46 +1410,58 @@ class BloodBrowserEngine:
                 if cur["decision_maker"] in ("", "Owner") and parsed2.get("decision_maker") not in ("", "Owner"):
                     cur["decision_maker"] = parsed2["decision_maker"]
 
-        # Step 4: Cached MX / SMTP verification + quality ranking
+        # Step 4: Cached parallel MX / SMTP verification + quality ranking
         mx_cache: Dict[str, Tuple[bool, str]] = {}
-        qualified_leads: List[Dict[str, Any]] = []
+        pre_candidates: List[Tuple[str, Dict[str, Any], str, List[str], str, Dict[str, str]]] = []
         skipped_no_contact = 0
         skipped_bad_mx = 0
 
         for host, item in by_host.items():
-            emails = item.get("emails") or []
+            emails = list(item.get("emails") or [])
             phones = item.get("phones") or []
             socials = item.get("socials") or {}
 
             # Keep personal emails ahead of role emails after Wave 2 merge
-            personal = [e for e in emails if e.split("@")[0] not in GENERIC_PREFIXES]
-            generic = [e for e in emails if e.split("@")[0] in GENERIC_PREFIXES]
-            emails = personal + generic
+            dm_curr = item.get("decision_maker") or ""
+            personal = [e for e in emails if is_personal_owner_email(e, decision_maker=dm_curr)]
+            generic = [e for e in emails if e not in personal]
+            emails = personal if strict_person_only else (personal + generic)
             best_email = emails[0] if emails else ""
             best_phone = phones[0] if phones else ""
 
+            if strict_person_only and not best_email:
+                skipped_no_contact += 1
+                continue
             if not best_email and not best_phone and not socials:
                 skipped_no_contact += 1
                 continue
+            pre_candidates.append((host, item, best_email, emails, best_phone, socials))
 
+        if verify_mx and pre_candidates:
+            unique_emails = sorted({c[2].lower() for c in pre_candidates if c[2]})
+            mx_sem = asyncio.Semaphore(12)
+
+            async def _check_mx(em_str: str):
+                async with mx_sem:
+                    try:
+                        mx_res = await asyncio.to_thread(verify_domain_mx, em_str)
+                        if isinstance(mx_res, dict):
+                            return em_str, (bool(mx_res.get("valid", False)), str(mx_res.get("reason") or f"ok_mx:{mx_res.get('primary_mx', '')}"))
+                        if isinstance(mx_res, tuple) and len(mx_res) >= 2:
+                            return em_str, (bool(mx_res[0]), str(mx_res[1]))
+                        return em_str, (bool(mx_res), "mx_checked")
+                    except Exception as exc:
+                        return em_str, (False, f"mx_error:{exc}")
+
+            for em_k, mx_pair in await asyncio.gather(*[_check_mx(u) for u in unique_emails]):
+                mx_cache[em_k] = mx_pair
+
+        qualified_leads: List[Dict[str, Any]] = []
+        for host, item, best_email, emails, best_phone, socials in pre_candidates:
             mx_ok = True
             mx_reason = "no_email_social_or_phone_only"
             if best_email and verify_mx:
-                em_key = best_email.lower()
-                if em_key not in mx_cache:
-                    try:
-                        mx_res = await asyncio.to_thread(verify_domain_mx, best_email)
-                        if isinstance(mx_res, dict):
-                            is_ok = bool(mx_res.get("valid", False))
-                            why = str(mx_res.get("reason") or f"ok_mx:{mx_res.get('primary_mx', '')}")
-                            mx_cache[em_key] = (is_ok, why)
-                        elif isinstance(mx_res, tuple) and len(mx_res) >= 2:
-                            mx_cache[em_key] = (bool(mx_res[0]), str(mx_res[1]))
-                        else:
-                            mx_cache[em_key] = (bool(mx_res), "mx_checked")
-                    except Exception as exc:
-                        mx_cache[em_key] = (False, f"mx_error:{exc}")
-                mx_ok, mx_reason = mx_cache[em_key]
+                mx_ok, mx_reason = mx_cache.get(best_email.lower(), (False, "mx_unchecked"))
                 if not mx_ok and not best_phone and not socials:
                     skipped_bad_mx += 1
                     continue
@@ -1420,6 +1469,9 @@ class BloodBrowserEngine:
                     # Drop unverified email rather than bouncing later, keep phone/social lead
                     best_email = ""
                     emails = []
+                if strict_person_only and not best_email:
+                    skipped_bad_mx += 1
+                    continue
 
             score = 35
             if best_email:

@@ -218,7 +218,16 @@ class SalesQAGate:
     - Word count ceiling (Touch 1-5 <= 100 words max)
     """
 
-    def grade_email(self, subject: str, body: str, step: int = 1, company_intel: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def grade_email(
+        self,
+        subject: str,
+        body: str,
+        step: int = 1,
+        company_intel: Optional[Dict[str, Any]] = None,
+        max_words_override: Optional[int] = None,
+        preserve_subject_case: bool = False,
+        max_exclamations: int = 1,
+    ) -> Dict[str, Any]:
         subj = (subject or "").strip()
         txt = (body or "").strip()
         low_all = f"{subj}\n{txt}".lower()
@@ -281,7 +290,8 @@ class SalesQAGate:
                 score -= 20
 
         # 4. Exclamation / ALL CAPS / raw URLs
-        if txt.count("!") > 1 or "!!" in txt:
+        allowed_excl = max(1, int(max_exclamations or 1))
+        if txt.count("!") > allowed_excl or "!!" in txt:
             issues.append("excessive_exclamation")
             score -= 10
         caps_words = [w for w in re.findall(r"\b[A-Z]{5,}\b", txt) if w not in ("HVAC", "WATER", "CRM", "SMS", "ASAP")]
@@ -294,16 +304,17 @@ class SalesQAGate:
         if re.search(r"<\s*(?:a|div|p|span|img|br|html|body|table|tracking)\b[^>]*>", txt, re.IGNORECASE):
             issues.append("html_markup_in_cold_email")
             score -= 45
-        if subj and subj != subj.lower():
+        if subj and (not preserve_subject_case) and subj != subj.lower():
             issues.append("uppercase_in_subject")
             score -= 10
         if step in (1, 2, 3) and txt.count("?") != 1:
             issues.append("question_count_not_one")
             score -= 15
 
-        # 5. Word count ceiling (Touch 1 allows up to 125 words for full pain+proof clarity; follow-ups <= 100 words)
+        # 5. Word count ceiling (Touch 1 allows up to 125 words by default, or campaign max_words_override)
         words = len(txt.split())
-        max_words = 125 if step == 1 else 100
+        default_limit = 125 if step == 1 else 100
+        max_words = max(default_limit, int(max_words_override)) if max_words_override else default_limit
         if words > max_words:
             issues.append(f"too_long:{words}_words")
             score -= 15
@@ -323,6 +334,7 @@ class SalesQAGate:
         company_name: str = "your team",
         sender_name: str = "Ansh",
         mode: str = "missed_call_restoration",
+        preserve_subject_case: bool = False,
     ) -> Tuple[str, str]:
         """Fast deterministic cleanup of placeholders, URLs, and spam punctuation."""
         eff_sender = (sender_name or "Ansh").strip() or "Ansh"
@@ -355,8 +367,9 @@ class SalesQAGate:
                 lines[0] = "Hi there,"
             txt = "\n".join(lines).strip()
 
-        # Remove raw URLs/HTML tags in cold body, lowercase subject, normalize dashes & exclamation marks
-        subj = subj.lower()
+        # Remove raw URLs/HTML tags in cold body, lowercase subject unless preserved, normalize dashes
+        if not preserve_subject_case:
+            subj = subj.lower()
         txt = re.sub(r"<img\b[^>]*>", "", txt, flags=re.IGNORECASE)
         txt = re.sub(r"<br\s*/?>", "\n", txt, flags=re.IGNORECASE)
         txt = re.sub(r"</?(?:p|div|span|b|strong|i|em|u|a|html|body|table|tr|td)\b[^>]*>", "", txt, flags=re.IGNORECASE)
@@ -394,14 +407,30 @@ class SalesQAGate:
         offer: str = "",
         icp: str = "",
         company_intel: Optional[Dict[str, Any]] = None,
+        max_words_override: Optional[int] = None,
+        preserve_subject_case: bool = False,
+        max_exclamations: int = 1,
     ) -> Tuple[str, str, Dict[str, Any]]:
         """Grades copy and runs deterministic cleanup + optional LLM tighten if QA fails."""
         eff_sender = (sender_name or "Ansh").strip() or "Ansh"
         eff_mode = (mode or "missed_call_restoration").strip().lower()
         subj, txt = self.sanitize_deterministic(
-            subject, body, company_name=company_name, sender_name=eff_sender, mode=eff_mode
+            subject,
+            body,
+            company_name=company_name,
+            sender_name=eff_sender,
+            mode=eff_mode,
+            preserve_subject_case=preserve_subject_case,
         )
-        report = self.grade_email(subj, txt, step=step, company_intel=company_intel)
+        report = self.grade_email(
+            subj,
+            txt,
+            step=step,
+            company_intel=company_intel,
+            max_words_override=max_words_override,
+            preserve_subject_case=preserve_subject_case,
+            max_exclamations=max_exclamations,
+        )
         if report["passed"]:
             return subj, txt, report
 
@@ -411,8 +440,9 @@ class SalesQAGate:
                 f"focused on {offer or 'shipping production systems'}, ending with '- {eff_sender}'. Zero agency pricing, zero missed-call pitches, end with ONE simple question.\n"
             )
         elif eff_mode == "general_b2b":
+            word_target = f"up to {int(max_words_override)} words max" if max_words_override else "35 to 75 words max"
             voice_rule = (
-                f"- Keep it crisp and human (35 to 75 words max): speak directly like {eff_sender} offering {offer or 'a practical B2B workflow improvement'} "
+                f"- Keep it warm and human ({word_target}): speak directly like {eff_sender} offering {offer or 'a practical B2B workflow improvement'} "
                 f"to {icp or company_name}, ending with '- {eff_sender}'. NEVER mention water damage, homeowners, or missed-call SMS unless stated in the offer, and end with ONE simple question.\n"
             )
         else:
@@ -430,7 +460,7 @@ class SalesQAGate:
                 f"Original Subject: {subj}\n"
                 f"Original Body:\n{txt}\n\n"
                 f"Rules:\n"
-                f"- Plain text only, zero URLs/links, zero spam words, zero exclamation marks, zero unicode em-dashes.\n"
+                f"- Plain text only, zero URLs/links, zero spam words, zero unicode em-dashes.\n"
                 f"{voice_rule}"
                 f"- ZERO jargon ('intake log', 'dispatch ticket', 'capture flow', 'photo text-back', 'our system works quietly', 'plain-text walkthrough').\n"
                 f"- STRICT ZERO-LIE RULE: NEVER invent floods, storms, cleanups, dates, streets, or awards.\n"
@@ -447,8 +477,17 @@ class SalesQAGate:
                     company_name=company_name,
                     sender_name=eff_sender,
                     mode=eff_mode,
+                    preserve_subject_case=preserve_subject_case,
                 )
-                new_report = self.grade_email(new_subj, new_txt, step=step, company_intel=company_intel)
+                new_report = self.grade_email(
+                    new_subj,
+                    new_txt,
+                    step=step,
+                    company_intel=company_intel,
+                    max_words_override=max_words_override,
+                    preserve_subject_case=preserve_subject_case,
+                    max_exclamations=max_exclamations,
+                )
                 if new_report["score"] >= report["score"]:
                     return new_subj, new_txt, new_report
         except Exception:

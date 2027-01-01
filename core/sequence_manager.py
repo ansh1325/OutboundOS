@@ -717,6 +717,9 @@ class SequenceManager:
                         offer=prof_cad["offer"],
                         icp=prof_cad["icp"],
                         company_intel=lead_intel_cad,
+                        max_words_override=prof_cad.get("max_body_words"),
+                        preserve_subject_case=bool(prof_cad.get("preserve_subject_case")),
+                        max_exclamations=(2 if prof_cad.get("new_year_2027") else 1),
                     )
                     if not qa_report.get("passed"):
                         print(f"[SalesQAGate] 🛑 Blocked & clearing Touch {next_step} draft for {latest['company_name']}: {qa_report.get('issues')}")
@@ -733,6 +736,9 @@ class SequenceManager:
                                 offer=prof_cad["offer"],
                                 icp=prof_cad["icp"],
                                 company_intel=lead_intel_cad,
+                                max_words_override=prof_cad.get("max_body_words"),
+                                preserve_subject_case=bool(prof_cad.get("preserve_subject_case")),
+                                max_exclamations=(2 if prof_cad.get("new_year_2027") else 1),
                             )
                             if r_report.get("passed"):
                                 draft = regen_draft
@@ -787,7 +793,7 @@ class SequenceManager:
         held_cooldown = followup_results.get("held_cooldown", 0)
 
         # Step 2: Fill remaining quota with fresh Touch 1 leads
-        from core.lead_replenisher import FREE_EMAIL_DOMAINS, GENERIC_ROLE_PREFIXES, _is_generic_brand, is_blocked_candidate_url, is_clean_lead_email
+        from core.lead_replenisher import FREE_EMAIL_DOMAINS, GENERIC_ROLE_PREFIXES, _is_generic_brand, is_blocked_candidate_url, is_clean_lead_email, is_personal_owner_email
         new_leads_sent = 0
         conn = get_connection()
         try:
@@ -871,6 +877,11 @@ class SequenceManager:
                 allow_career_roles=prof_rec["allow_career_roles"],
                 allow_global_tlds=prof_rec["allow_global_tlds"],
                 is_restoration=prof_rec["is_restoration"],
+            ):
+                return False
+            if prof_rec.get("strict_person_email_only") and not is_personal_owner_email(
+                em_v,
+                decision_maker=lead_rec.get("decision_maker") or "",
             ):
                 return False
             if _is_generic_brand(lead_rec.get("company_name") or ""):
@@ -1187,6 +1198,9 @@ class SequenceManager:
                 offer=prof_new["offer"],
                 icp=prof_new["icp"],
                 company_intel=lead_intel_new,
+                max_words_override=prof_new.get("max_body_words"),
+                preserve_subject_case=bool(prof_new.get("preserve_subject_case")),
+                max_exclamations=(2 if prof_new.get("new_year_2027") else 1),
             )
             if not qa_report.get("passed"):
                 print(f"[SalesQAGate] 🛑 Blocked Touch 1 for {lead['company_name']}: {qa_report.get('issues')}")
@@ -1217,6 +1231,9 @@ class SequenceManager:
                                 offer=prof_new["offer"],
                                 icp=prof_new["icp"],
                                 company_intel=lead_intel_new,
+                                max_words_override=prof_new.get("max_body_words"),
+                                preserve_subject_case=bool(prof_new.get("preserve_subject_case")),
+                                max_exclamations=(2 if prof_new.get("new_year_2027") else 1),
                             )
                             if r_rep.get("passed"):
                                 _exec_new_write([(
@@ -1311,6 +1328,8 @@ class SequenceManager:
                 orig_subject = f"missed water calls in {city.lower()}"
             elif profile["is_job_search"]:
                 orig_subject = f"{company.lower()} engineering team"
+            elif profile.get("new_year_2027"):
+                orig_subject = f"Happy New Year 2027, {company}"
             else:
                 orig_subject = f"{company.lower()} question"
         else:
@@ -1320,6 +1339,7 @@ class SequenceManager:
         sender_name = profile["sender_name"]
         is_water = profile["is_restoration"]
         is_job = profile["is_job_search"]
+        is_ny27 = bool(profile.get("new_year_2027"))
         heuristics = second_brain.get_second_brain_heuristics(
             campaign_id=lead.get("campaign_id"),
             mode=profile["mode"],
@@ -1342,7 +1362,14 @@ class SequenceManager:
                 2: f"Touch 2: Brief 25-45 word follow-up from candidate {sender_name} to {safe_company}: concisely mention one relevant technical focus ({profile['offer'][:110]}) and ask politely if they're open to taking a quick look at my work or sharing who handles engineering/internship roles.",
                 3: f"Touch 3: Respectful 20-35 word final candidate note thanking {safe_company} for their time and letting them know they can reply anytime if an engineering/internship spot opens up later.",
             }
-        else:
+        elif is_ny27:
+            step_goals = {
+                2: f"Touch 2 (Follow-up 1): Brief, genuine 30-55 word New Year follow-up from {sender_name} (Computer Science & Engineering student & AI consultant) to {safe_company} checking if they spotted the New Year note and asking if there is one manual workflow they want custom AI automation for.",
+                3: f"Touch 3 (Follow-up 2): Brief 25-50 word follow-up noting I'm reserving my first 5 business builds at no cost to prove results first around {safe_company}'s bottlenecks so you get more family time & freedom back.",
+                4: f"Touch 4 (Follow-up 3): Brief 25-40 word check-in asking if automating an everyday bottleneck inside {safe_company} is worth exploring while an open zero-cost spot remains.",
+                5: f"Touch 5 (Follow-up 4 - Final Note): Polite 20-35 word New Year closing note letting {safe_company} know {sender_name} won't keep crowding their inbox and wishing them an amazing 2027."
+            }
+        elif not is_water:
             offer_clean = profile["offer"][:130]
             step_goals = {
                 2: f"Touch 2 (Follow-up 1): Concise 28-50 word B2B follow-up to {safe_company} on {offer_clean} - zero links, address adoption/disruption fear upfront, offer one concrete detail relevant to {profile['icp']} and end with ONE easy question.",
@@ -1426,6 +1453,15 @@ HUMAN VOICE & UTILITY RULES:
                     body = sanitize_body(f"{greeting}\n\nWanted to follow up briefly in case this slipped down your inbox - happy to share a quick link to relevant systems and projects I've built if helpful.\n\nWorth sending that over?\n\n- {sender_name}", max_words=80, sender_name=sender_name)
                 else:
                     body = sanitize_body(f"{greeting}\n\nRespect your team's time at {safe_company}, so I won't keep nudging here. Feel free to reach back out anytime if an engineering or internship spot opens up.\n\nThanks,\n{sender_name}", max_words=80, sender_name=sender_name)
+            elif is_ny27:
+                if step == 2:
+                    body = sanitize_body(f"{greeting}\n\nJust following up briefly on my New Year note for {safe_company} - as a Computer Science engineering student building custom AI tools, I'd love to take one repetitive bottleneck off your plate (zero cost among my first 5 businesses).\n\nWorth chatting briefly about what slows your week down most?\n\n- {sender_name}", max_words=100, sender_name=sender_name)
+                elif step == 3:
+                    body = sanitize_body(f"{greeting}\n\nWanted to check back once for {safe_company} - I build custom automation around your existing workflow so you get more time with your family, and still have spots in my first 5 zero-cost builds.\n\nOpen to a quick note about one workflow?\n\n- {sender_name}", max_words=100, sender_name=sender_name)
+                elif step == 4:
+                    body = sanitize_body(f"{greeting}\n\nChecking in one last time while a no-cost spot is still open - should custom AI automation stay on the radar for {safe_company} early this year?\n\n- {sender_name}", max_words=100, sender_name=sender_name)
+                else:
+                    body = sanitize_body(f"{greeting}\n\nWon't keep crowding your inbox at {safe_company} - wishing you and your family a healthy, successful 2027 ahead. Feel free to reply anytime.\n\nBest,\n{sender_name}", max_words=100, sender_name=sender_name)
             elif not is_water:
                 offer_bit = (profile["offer"] or "our previous note").strip()[:120]
                 area_bit = (city or "").split(",")[0].strip()

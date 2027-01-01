@@ -67,7 +67,7 @@ async def hunt_hiring_intent_leads(
                     None,
                     lambda: ddg_search_clean(
                         q,
-                        backends=("yahoo", "bing"),
+                        backends=("auto", "yahoo", "google", "bing"),
                         max_results=max(15, limit * 2),
                         timeout=6,
                         region="us-en",

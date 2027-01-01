@@ -1,6 +1,6 @@
 import re
 import random
-from typing import Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple
 from core.llm_client import llm
 
 # Spam trigger phrases and canned corporate openings strictly forbidden in cold outreach
@@ -181,6 +181,9 @@ BAD_NAME_TOKENS = {
     "operations", "finance", "department", "division", "emergency", "dispatching", "trust",
     "partner", "partners", "brothers", "bros", "sons", "son", "crew", "crews",
     "meet", "subscribe", "founded", "one", "two", "three", "four", "five", "six", "guido",
+    "certs", "cert", "corporate", "development", "braces", "ortho", "boston", "brooklyn",
+    "manhattan", "queens", "chicago", "dallas", "houston", "miami", "seattle", "denver",
+    "phoenix", "portland", "toronto", "london", "sydney", "melbourne", "trump",
 }
 
 
@@ -195,7 +198,7 @@ _GENERIC_SINGLE_COMPANY_WORDS = {
 }
 
 
-def _safe_first_name(decision_maker: Optional[str], company_name: str = "") -> str:
+def _safe_first_name(decision_maker: Optional[str], company_name: str = "", *, allow_owner_in_brand: bool = False) -> str:
     """Extracts a clean human first name only if it looks like a real person name."""
     raw = (decision_maker or "").strip()
     if not raw or any(ch in raw for ch in ("@", "_")) or re.search(r"\d", raw):
@@ -230,7 +233,7 @@ def _safe_first_name(decision_maker: Optional[str], company_name: str = "") -> s
     if not re.search(r"[aeiouy]", f_low):
         return ""
     co_compact = re.sub(r"[^a-z]", "", (company_name or "").lower())
-    if co_compact and len(f_low) >= 4 and (f_low == co_compact[:len(f_low)] or f_low in co_compact):
+    if (not allow_owner_in_brand) and co_compact and len(f_low) >= 4 and (f_low == co_compact[:len(f_low)] or f_low in co_compact):
         return ""
     if any(t.lower() in ("yemailform", "document", "operated", "ship", "shipfundinginfo") for t in tokens):
         return ""
@@ -333,9 +336,16 @@ def spin_text(text: str) -> str:
         text = text[:match.start()] + random.choice(options) + text[match.end():]
     return text
 
-def sanitize_subject(raw_subject: str, company_name: str, city: str = "") -> str:
-    """Enforces 2-5 word casual lowercase subject line containing their town when known, zero spam punctuation."""
-    clean = (raw_subject or "").strip().lower()
+def sanitize_subject(raw_subject: str, company_name: str, city: str = "", preserve_case: bool = False) -> str:
+    """Enforces clean subject line containing their town when known (or preserved proper case when explicitly enabled)."""
+    raw = (raw_subject or "").strip()
+    if preserve_case and raw:
+        clean_p = re.sub(r'["\'!?:;]', '', raw)
+        clean_p = re.sub(r'\s+', ' ', clean_p).strip()
+        if len(clean_p) > 58:
+            clean_p = clean_p[:58].rsplit(' ', 1)[0].strip()
+        return clean_p
+    clean = raw.lower()
     clean = re.sub(r'["\'!?:;]', '', clean)
     clean = re.sub(r'\s+', ' ', clean)
 
@@ -390,9 +400,15 @@ def _strip_leading_greeting(text: str) -> str:
     return m_inline.group(1).strip() if m_inline else raw
 
 
-def sanitize_body(body: str, max_words: int = 120, append_signature: bool = True, sender_name: str = "Ansh") -> str:
+def sanitize_body(
+    body: str,
+    max_words: int = 120,
+    append_signature: bool = True,
+    sender_name: str = "Ansh",
+    max_words_cap: int = 130,
+) -> str:
     """Strips URLs, markdown links, banned cliches, normalizes dashes/paragraphs, and preserves clean sender signature."""
-    max_words = min(max_words, 130)
+    max_words = min(max_words, max(130, int(max_words_cap or 130)))
     text = spin_text((body or "").strip())
     text = text.replace("\u2014", " - ").replace("\u2013", "-").replace("\u2011", "-")
 
@@ -400,12 +416,15 @@ def sanitize_body(body: str, max_words: int = 120, append_signature: bool = True
     text = re.sub(r'<img\b[^>]*>', '', text, flags=re.IGNORECASE)
     text = re.sub(r'<br\s*/?>', '\n', text, flags=re.IGNORECASE)
     text = re.sub(r'</?(?:p|div|span|b|strong|i|em|u|a|html|body|table|tr|td)\b[^>]*>', '', text, flags=re.IGNORECASE)
+    import html as _html
+    text = _html.unescape(text)
     text = re.sub(r'\[([^\]]+)\]\([^\)]+\)', r'\1', text)
     text = re.sub(r'mailto:\S+', '', text, flags=re.IGNORECASE)
     text = re.sub(r'https?://\S+', '', text, flags=re.IGNORECASE)
     text = re.sub(r'www\.\S+', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\b[a-z0-9\-]+\.(?:com|net|org|io|co|us|ai|app)/\S+', '', text, flags=re.IGNORECASE)
 
+    text = re.sub(r'(?i)\bmy name is\s+([A-Z][a-z]+)\b', r"I'm \1", text)
     for phrase in BANNED_PHRASES:
         pattern = re.compile(re.escape(phrase), re.IGNORECASE)
         text = pattern.sub('', text)
@@ -759,6 +778,25 @@ Return a valid JSON object with keys:
     return steps
 
 
+def _is_valid_ny27_copy(subject: str, body: str, first_name: str = "") -> bool:
+    """Validate that New Year 2027 outreach contains every personalized requirement."""
+    s_low = (subject or "").lower()
+    b_low = (body or "").lower()
+    if "happy new year" not in s_low or "happy new year" not in b_low:
+        return False
+    if first_name and len(first_name) >= 2 and first_name.lower() not in s_low:
+        return False
+    if not ("computer science" in b_low or "engineering student" in b_low):
+        return False
+    if not ("ai consultant" in b_low or "ai consulting" in b_low or "custom" in b_low):
+        return False
+    if not ("family" in b_low or "freedom" in b_low):
+        return False
+    if not ("first 5" in b_low or "first five" in b_low or "no cost" in b_low):
+        return False
+    return len(body.split()) >= 85
+
+
 async def generate_dynamic_touch1(
     company_name: str,
     city: str,
@@ -802,6 +840,15 @@ async def generate_dynamic_touch1(
     custom_rule_t1 = f"- CAMPAIGN-SPECIFIC RULES (MUST FOLLOW): {' | '.join(t1_rule_parts)}\n" if t1_rule_parts else ""
     is_water = profile["is_restoration"]
     is_job = profile["is_job_search"]
+    is_ny27 = bool(profile.get("new_year_2027"))
+    if is_ny27:
+        safe_first = _safe_first_name(decision_maker, company_name=clean_company, allow_owner_in_brand=True)
+        greeting = _safe_company_greeting(clean_company, safe_first)
+        if clean_company and clean_company.lower() not in ("your team", "unknown", "owner", "home", "contact"):
+            has_real_brand = True
+            prompt_company = clean_company[:55].strip()
+    max_w = int(profile.get("max_body_words") or 120)
+    preserve_subj_case = bool(profile.get("preserve_subject_case"))
     sender_name = profile["sender_name"]
     heuristics = second_brain.get_second_brain_heuristics() if is_water else ""
 
@@ -891,6 +938,12 @@ async def generate_dynamic_touch1(
             f"{co_short} - {city_short}",
             f"{city_short} dispatch",
         ]
+    elif is_ny27:
+        ny_target = safe_first or prompt_company
+        subj_hints = [
+            f"Happy New Year 2027, {ny_target}",
+            f"Happy New Year {ny_target}",
+        ]
     elif is_job:
         subj_hints = [
             f"{co_short} engineering team",
@@ -903,7 +956,12 @@ async def generate_dynamic_touch1(
             f"{city_short} - {co_short}",
             f"question - {city_short}",
         ]
-    default_subj_hint = sanitize_subject(subj_hints[lead_idx % len(subj_hints)], prompt_company, city=city_clean)
+    default_subj_hint = sanitize_subject(
+        subj_hints[lead_idx % len(subj_hints)],
+        prompt_company,
+        city=city_clean,
+        preserve_case=preserve_subj_case,
+    )
 
     target_role = icp or ("US water damage restoration business owner" if is_water else profile["icp"])
     safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer or profile["offer"]).strip()
@@ -925,43 +983,63 @@ async def generate_dynamic_touch1(
             "(NEVER write 'Saw {Company} handles {service} in {City}', NEVER invent floods, NEVER claim you already wired their phone line)."
         )
         identity_rule = f'2. NEVER write "Saw {prompt_company} handles", "Noticed {prompt_company} offers", repeat "curious" twice, misspell the city ({city_clean or ""}), or say "instant chat widget", "SMS widget", "zero crew apps", "without disrupting your current workflow", "60-second look", "plain-text walkthrough", "plain text walkthrough", "plain-text example", "plain-text demo", "custom demo", "demo video", "money-back guarantee", "software builder", "developer", "slips through the cracks", "dial the next shop", "intake log", "capture flow", "text path", "1-tap", or "within 60 seconds".'
+    elif is_ny27:
+        ny_target = safe_first or prompt_company
+        clarity_rule = (
+            f"1. WARM NEW YEAR 2027 + GENUINE CS STUDENT & AI CONSULTANT NOTE: Open warmly wishing {ny_target} a Happy New Year 2027 so they genuinely feel good someone reached out to wish them well. "
+            f"Introduce {sender_name} honestly as a Computer Science and Engineering student in college and an AI consultant. "
+            f"Speak specifically to {prompt_company}'s workflows and site context (if present): say you would love to help solve {prompt_company}'s operational bottlenecks, implement practical AI in their business, "
+            f"and build custom AI solutions tailored specifically to {prompt_company} and their needs to automate repetitive work so they gain more time with their family and freedom. "
+            f"Tastefully mention that to start 2027 right, you are building for the first 5 businesses completely at no cost. End with ONE warm, low-pressure question."
+        )
+        identity_rule = '2. Do NOT squeeze into 30-40 words - write a natural, sincere 115-175 word message with zero links, zero spam hype, zero invented facts, and zero plumbing/missed-call restoration talk.'
+        word_window = "115 to 175 words across 3-4 warm scannable paragraphs"
+        subj_req_line = f'- Subject line MUST include their name ({ny_target}) and Happy New Year (e.g. "{default_subj_hint}")'
     elif is_job:
         clarity_rule = f"1. AUTHENTIC CANDIDATE VOICE: Write first-person as {sender_name} reaching out directly to {prompt_company}. Tie naturally to one real fact about their product/work, remove onboarding/ramp-up friction upfront, summarize {safe_offer} concisely with zero salesy fluff, and end with ONE easy question."
         identity_rule = f'2. NEVER write agency sales talk ("money-back guarantee", "missed-call SMS", "homeowner", "damage photo", "dispatch"), NEVER misspell {city_clean or "their city"}, and keep it humble, sharp, and genuine.'
+        word_window = "70 to 105 words across 3 short scannable paragraphs"
+        subj_req_line = f"- Subject requirement (2-4 strictly lowercase words INCLUDING their town '{city_short}' when known, no punctuation): \"{default_subj_hint}\""
     else:
         clarity_rule = f"1. REAL FACT + FEAR FIRST + 1 PER AREA + 1 EASY QUESTION: Sentence 1 opens with ONE verifiable fact about {prompt_company}. Sentence 2 removes their biggest adoption fear upfront (no workflow overhaul or lock-in). State calmly that we only work with one company per area ({city_clean or 'your area'}), explain {safe_offer} cleanly, and end with ONE easy question. NEVER invent missed-call SMS / water damage pitches unless in the offer."
         identity_rule = f'2. NEVER repeat an adjective twice, NEVER say "plain-text walkthrough", "money-back guarantee", "missed-call recovery" (unless in offer), "intake log", or "capture flow".'
+        word_window = "70 to 105 words across 3 short scannable paragraphs"
+        subj_req_line = f"- Subject requirement (2-4 strictly lowercase words INCLUDING their town '{city_short}' when known, no punctuation): \"{default_subj_hint}\""
+
+    if is_water:
+        word_window = "70 to 105 words across 3 short scannable paragraphs"
+        subj_req_line = f"- Subject requirement (2-4 strictly lowercase words INCLUDING their town '{city_short}' when known, no punctuation): \"{default_subj_hint}\""
 
     prompt = f"""
-Write a clear, substantive, high-reply human first-touch plain-text email (70 to 105 words across 3 short scannable paragraphs, including greeting and "- {sender_name}" signature) from {sender_name} to a {target_role}.
+Write a clear, substantive, high-reply human first-touch plain-text email ({word_window}, including greeting and "- {sender_name}" signature) from {sender_name} to a {target_role}.
 
 PROSPECT:
 - Exact greeting line to start with: "{greeting}"
 {f"- Brand: {prompt_company}" if has_real_brand else "- Address 'your team' naturally without inventing a company name."}
 - Town / City: {city_clean or 'Remote / Local'}
 {offer_hint}{custom_rule_t1}{signal_hint}- Angle: {focus_angle}
-- Subject requirement (2-4 strictly lowercase words INCLUDING their town '{city_short}' when known, no punctuation): "{default_subj_hint}"
+{subj_req_line}
 {kb_hint}{f"SECOND BRAIN ADAPTIVE MEMORY:\n{heuristics}" if heuristics else ""}
 
 HIGH-REPLY RULES (CRITICAL):
 {clarity_rule}
 {identity_rule}
-3. Open with one real fact, diffuse their biggest fear BEFORE explaining how it works in plain 1st/2nd person ("I" and "you"), note you only partner with one company per area (for B2B/restoration), and end with ONE easy question.
+{"3. Write sincerely in 1st/2nd person ('I' and 'you'), avoid sales cliches, keep links/URLs out of the body, and close with ONE genuine question." if is_ny27 else "3. Open with one real fact, diffuse their biggest fear BEFORE explaining how it works in plain 1st/2nd person (\"I\" and \"you\"), note you only partner with one company per area (for B2B/restoration), and end with ONE easy question."}
 4. Sound like a real person ({sender_name}) typing carefully in Gmail - plain ASCII hyphens '-' only (zero unicode em-dashes), zero flattery ("trusted partner", "top-notch"), and zero fabricated events or concrete numbers.
-5. Plain text ONLY, ZERO URLs/links, zero dollar numbers, EXACTLY 1 question mark '?' at the end, and ALWAYS put "- {sender_name}" or "Thanks,\n{sender_name}" on its own final signature line.
+5. Plain text ONLY, ZERO URLs/links, zero dollar numbers, EXACTLY 1 question mark '?' at the end, and ALWAYS put "- {sender_name}" or "Wishing you the best,\n{sender_name}" on its own final signature line.
 6. Return ONLY JSON with keys: "subject", "body".
 """
     if not skip_llm:
         try:
             from core.sales_qa_gate import FAKE_EVENT_REGEX
-            res = await llm.generate_json(prompt, f"You write clear, natural 70-105 word human outreach emails with concrete clarity and zero fabricated events.")
-            subj = sanitize_subject(res.get("subject", "") or default_subj_hint, clean_company, city=city_clean)
-            if city_short and len(city_short) >= 4 and city_short not in subj and any(
+            res = await llm.generate_json(prompt, f"You write clear, natural human outreach emails with concrete clarity and zero fabricated events.")
+            subj = sanitize_subject(res.get("subject", "") or default_subj_hint, clean_company, city=city_clean, preserve_case=preserve_subj_case)
+            if (not is_ny27) and city_short and len(city_short) >= 4 and city_short not in subj and any(
                 abs(len(w) - len(city_short)) <= 1 and w[:2] == city_short[:2] and w != city_short
                 for w in subj.split()
             ):
                 subj = default_subj_hint
-            if subj in ("overflow calls", "missed calls", "quick question") or "flood" in subj:
+            if subj in ("overflow calls", "missed calls", "quick question") or "flood" in subj.lower():
                 subj = default_subj_hint
             raw_body = (res.get("body") or "").strip()
             stripped = _strip_leading_greeting(raw_body)
@@ -973,7 +1051,7 @@ HIGH-REPLY RULES (CRITICAL):
                 if raw_body[0].islower():
                     raw_body = raw_body[0].upper() + raw_body[1:]
                 raw_body = f"{greeting}\n\n{raw_body}"
-            body = sanitize_body(raw_body, max_words=120, sender_name=sender_name)
+            body = sanitize_body(raw_body, max_words=max_w, sender_name=sender_name, max_words_cap=max_w)
             b_low = body.lower()
             body_no_sig = "\n".join(body.splitlines()[:-1]).lower() if len(body.splitlines()) > 2 else b_low
             has_mid_sig = any(tok in body_no_sig for tok in (f"- {sender_name.lower()}.", "- ansh.", "if they want to try", "concrete benefit for you"))
@@ -1022,9 +1100,10 @@ HIGH-REPLY RULES (CRITICAL):
             )
             has_fake_event = bool(FAKE_EVENT_REGEX.search(body))
             has_jargon = any(j in b_low for j in JARGON_PHRASES)
-            min_llm_words = 48 if is_water else 28
-            if subj and body and len(body.split()) >= min_llm_words and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
-                return {"subject": subj, "body": body, "angle_tag": angle_tag}
+            min_llm_words = 85 if is_ny27 else (48 if is_water else 28)
+            ny_ok = True if not is_ny27 else _is_valid_ny27_copy(subj, body, first_name=safe_first)
+            if ny_ok and subj and body and len(body.split()) >= min_llm_words and "http" not in b_low and not has_bad and not has_fake_event and not has_jargon:
+                return {"subject": subj, "body": body, "angle_tag": "new_year_2027" if is_ny27 else angle_tag}
         except Exception:
             pass
 
@@ -1047,6 +1126,19 @@ HIGH-REPLY RULES (CRITICAL):
             (
                 f"quick note - {co_short}",
                 f"{greeting}\n\n{sig_hook}Reaching out because I focus on {offer_bit} and like how {prompt_company} approaches its product.\n\nWorth sending over a short link to my projects?\n\n- {sender_name}"
+            ),
+        ]
+    elif is_ny27:
+        ny_target = safe_first or prompt_company
+        obs_bit = f" {concrete_fact}" if concrete_fact else ""
+        fallbacks = [
+            (
+                f"Happy New Year 2027, {ny_target}",
+                f"{greeting}\n\nHappy New Year 2027! Wanted to start the year on a warm note and genuinely wish you and everyone at {prompt_company} a great year ahead.{obs_bit}\n\nI'm {sender_name}, a Computer Science and Engineering student in college and an AI consultant. Looking ahead at 2027, I would love to help solve real operational bottlenecks inside {prompt_company}, implement practical AI in your business, and build custom solutions around your exact needs so the repetitive work runs itself - giving you more time with your family and true freedom.\n\nSince I'm starting the year fresh, I'm partnering with my first 5 business owners completely at no cost to prove real results first.\n\nIf you're open to it, what is one bottleneck at {prompt_company} you would love to automate this year?\n\nWishing you a great 2027,\n{sender_name}"
+            ),
+            (
+                f"Happy New Year, {ny_target}",
+                f"{greeting}\n\nHappy New Year 2027! Hope the start of your year is peaceful and bright at {prompt_company}.{obs_bit}\n\nI'm {sender_name}, a college Computer Science and Engineering student and AI consultant. I love stepping inside real businesses, spotting where manual busywork slows the owner down, and building custom AI solutions specifically around {prompt_company}'s workflow - automating bottlenecks so you get more time with your family and more freedom back in your week.\n\nTo start 2027 on the right foot, I'm helping my first 5 businesses completely at no cost.\n\nWhat is one repetitive part of running {prompt_company} you'd love off your plate in 2027?\n\nHappy New Year again,\n{sender_name}"
             ),
         ]
     elif not is_water:
@@ -1089,9 +1181,9 @@ HIGH-REPLY RULES (CRITICAL):
         ]
     subj_fb, body_fb = fallbacks[lead_idx % len(fallbacks)]
     return {
-        "subject": sanitize_subject(subj_fb, prompt_company, city=city_clean),
-        "body": sanitize_body(body_fb, max_words=125, sender_name=sender_name),
-        "angle_tag": angle_tag,
+        "subject": sanitize_subject(subj_fb, prompt_company, city=city_clean, preserve_case=preserve_subj_case),
+        "body": sanitize_body(body_fb, max_words=max_w, sender_name=sender_name, max_words_cap=max_w),
+        "angle_tag": "new_year_2027" if is_ny27 else angle_tag,
     }
 
 
@@ -1149,6 +1241,9 @@ async def generate_touch1_batch(
     sender_name = profile["sender_name"]
     is_water = profile["is_restoration"]
     is_job = profile["is_job_search"]
+    is_ny27 = bool(profile.get("new_year_2027"))
+    max_w = int(profile.get("max_body_words") or 120)
+    preserve_subj_case = bool(profile.get("preserve_subject_case"))
     safe_offer = re.sub(r"\s*\([^)]*\$\d+[^)]*\)", "", offer or profile["offer"]).strip()
 
     results_out: List[Optional[Dict[str, str]]] = [None] * len(items)
@@ -1158,7 +1253,7 @@ async def generate_touch1_batch(
         prospect_specs = []
         for offset, it in enumerate(chunk):
             c_raw = _normalize_company_label(it.get("company_name") or "") or "your team"
-            s_first = _safe_first_name(it.get("decision_maker"), company_name=c_raw)
+            s_first = _safe_first_name(it.get("decision_maker"), company_name=c_raw, allow_owner_in_brand=is_ny27)
             greet = _safe_company_greeting(c_raw, s_first)
             intel_d = it.get("company_intel") if isinstance(it.get("company_intel"), dict) else {}
             facts = [str(f).strip() for f in (intel_d.get("website_facts") or []) if str(f).strip()]
@@ -1174,18 +1269,27 @@ async def generate_touch1_batch(
                 "site_facts": fact_str[:220],
             })
 
-        area_rule = "" if is_job else "3. Answer their biggest fear FIRST upfront (nothing changes with their phone number, crew tools, or daily routine) AND tell them we only work with one company per area.\n"
+        area_rule = "" if (is_job or is_ny27) else "3. Answer their biggest fear FIRST upfront (nothing changes with their phone number, crew tools, or daily routine) AND tell them we only work with one company per area.\n"
+        ny_batch_rules = (
+            f"1. Start with exact 'greeting'. Open by warmly wishing them Happy New Year 2027 so they feel genuinely appreciated.\n"
+            f"2. Mention {sender_name} is a Computer Science engineering student in college & AI consultant who wants to solve their company's bottlenecks, implement custom AI solutions specific to their business, and give them more family time & freedom.\n"
+            f"3. Mention the first 5 businesses are helped completely at no cost. No 30-40 word cap (write a warm, clear 115-175 word message).\n"
+            f"4. End cleanly with EXACTLY ONE easy question, zero URLs/links, zero invented facts.\n"
+            f"5. Subject MUST contain their first name (from greeting) and Happy New Year (e.g. 'Happy New Year 2027, John'). End with '- {sender_name}'."
+        ) if is_ny27 else (
+            "1. Start with exact 'greeting'. Open Sentence 1 with ONE verifiable real fact from that prospect's 'site_facts' so it is unmistakably written only for THAT business (never reuse an opening sentence across two prospects).\n"
+            "2. Zero lecturing ('when two lines ring', 'callers try the next listing'), zero fake claims ('I built a preview for you'), zero filler ('Hope you are doing well'), zero dollar amounts, zero HTML/links/URLs.\n"
+            f"{area_rule}"
+            "4. End cleanly with EXACTLY ONE easy question in 65-98 words total.\n"
+            "5. Subject: 2-4 strictly lowercase words INCLUDING that prospect's town/city, no punctuation. End with '- " + sender_name + "'."
+        )
         batch_prompt = (
             f"Write {len(chunk)} distinct, genuine 1-of-1 plain-text cold first emails from {sender_name}.\n"
             f"OFFER: {safe_offer}\nICP: {profile['icp']}\n"
             f"{custom_rule_b}"
             f"PROSPECTS JSON:\n{prospect_specs}\n\n"
             "STRICT RULES FOR EVERY SINGLE EMAIL:\n"
-            "1. Start with exact 'greeting'. Open Sentence 1 with ONE verifiable real fact from that prospect's 'site_facts' so it is unmistakably written only for THAT business (never reuse an opening sentence across two prospects).\n"
-            "2. Zero lecturing ('when two lines ring', 'callers try the next listing'), zero fake claims ('I built a preview for you'), zero filler ('Hope you are doing well'), zero dollar amounts, zero HTML/links/URLs.\n"
-            f"{area_rule}"
-            "4. End cleanly with EXACTLY ONE easy question in 65-98 words total.\n"
-            "5. Subject: 2-4 strictly lowercase words INCLUDING that prospect's town/city, no punctuation. End with '- " + sender_name + "'.\n"
+            f"{ny_batch_rules}\n"
             'Return ONLY JSON: {"emails": [{"idx": 0, "subject": "...", "body": "..."}, ...]}'
         )
         llm_map: Dict[int, Dict[str, Any]] = {}
@@ -1209,11 +1313,11 @@ async def generate_touch1_batch(
         for offset, it in enumerate(chunk):
             global_i = start + offset
             c_raw = _normalize_company_label(it.get("company_name") or "") or "your team"
-            s_first = _safe_first_name(it.get("decision_maker"), company_name=c_raw)
+            s_first = _safe_first_name(it.get("decision_maker"), company_name=c_raw, allow_owner_in_brand=is_ny27)
             greet = _safe_company_greeting(c_raw, s_first)
             cand = llm_map.get(offset) or {}
             raw_b = str(cand.get("body") or "").strip()
-            raw_s = sanitize_subject(str(cand.get("subject") or ""), c_raw, city=it.get("city") or "")
+            raw_s = sanitize_subject(str(cand.get("subject") or ""), c_raw, city=it.get("city") or "", preserve_case=preserve_subj_case)
             accepted = None
             if raw_b and "{" not in raw_b and "}" not in raw_b:
                 stripped_b = _strip_leading_greeting(raw_b)
@@ -1223,14 +1327,24 @@ async def generate_touch1_batch(
                     raw_b = f"{greet}\n\n{stripped_b}"
                 elif not raw_b.startswith(greet):
                     raw_b = f"{greet}\n\n{raw_b}"
-                clean_b = sanitize_body(raw_b, max_words=120, sender_name=sender_name)
+                clean_b = sanitize_body(raw_b, max_words=max_w, sender_name=sender_name, max_words_cap=max_w)
                 b_low = clean_b.lower()
                 min_w = 48 if is_water else 28
                 intel_d_item = it.get("company_intel") if isinstance(it.get("company_intel"), dict) else None
-                qa_res = sales_qa_gate.grade_email(raw_s, clean_b, step=1, company_intel=intel_d_item)
+                qa_res = sales_qa_gate.grade_email(
+                    raw_s,
+                    clean_b,
+                    step=1,
+                    company_intel=intel_d_item,
+                    max_words_override=max_w,
+                    preserve_subject_case=preserve_subj_case,
+                    max_exclamations=(2 if is_ny27 else 1),
+                )
+                ny_batch_ok = True if not is_ny27 else _is_valid_ny27_copy(raw_s, clean_b, first_name=s_first)
                 if (
-                    qa_res.get("passed")
-                    and len(clean_b.split()) >= min_w
+                    ny_batch_ok
+                    and qa_res.get("passed")
+                    and len(clean_b.split()) >= (85 if is_ny27 else min_w)
                     and clean_b.count("?") <= 1
                     and "http" not in b_low
                     and not FAKE_TEMPLATE_OPENER_RE.search(clean_b)
@@ -1239,7 +1353,7 @@ async def generate_touch1_batch(
                     accepted = {
                         "subject": raw_s,
                         "body": clean_b,
-                        "angle_tag": "researched_1on1" if not is_job else "builder_proof",
+                        "angle_tag": "new_year_2027" if is_ny27 else ("researched_1on1" if not is_job else "builder_proof"),
                     }
             if accepted is None:
                 accepted = await generate_dynamic_touch1(

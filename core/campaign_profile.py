@@ -213,6 +213,13 @@ def resolve_campaign_profile(
         eff_followups = default_fu
     eff_max_cold_touches = min(5, eff_followups + 1)
 
+    allow_long_copy = bool(strat.get("allow_long_copy", False))
+    try:
+        default_words = 220 if allow_long_copy else 120
+        max_body_words = max(80, min(280, int(strat.get("max_body_words") or default_words)))
+    except (TypeError, ValueError):
+        max_body_words = 220 if allow_long_copy else 120
+
     return {
         "campaign_id": camp_data.get("id") or campaign_id,
         "mode": mode,
@@ -246,6 +253,13 @@ def resolve_campaign_profile(
         "strict_inbox_isolation": strict_isolation,
         "allow_shared_pool": bool(strat.get("allow_shared_pool", not strict_isolation)),
         "allow_shared_fallback": not strict_isolation,
+        "strict_person_email_only": bool(strat.get("strict_person_email_only", False)),
+        "notify_all_replies": bool(strat.get("notify_all_replies", False)),
+        "not_before_local": str(strat.get("not_before_local") or "").strip(),
+        "allow_long_copy": allow_long_copy,
+        "max_body_words": max_body_words,
+        "preserve_subject_case": bool(strat.get("preserve_subject_case", False)),
+        "new_year_2027": bool(strat.get("new_year_2027", False)),
         "strategy": strat,
     }
 

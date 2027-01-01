@@ -502,7 +502,8 @@ def resolve_audience_windows(
     industry_wins = list(INDUSTRY_PEAK_WINDOWS[matched_key]) if matched_key else []
 
     if custom_wins:
-        windows = _merge_windows(custom_wins + learned_wins, max_end=20.5)
+        max_custom_end = max([20.5] + [float(w[1]) for w in custom_wins if len(w) >= 2])
+        windows = _merge_windows(custom_wins + learned_wins, max_end=min(24.0, max_custom_end))
         source = "custom+learned" if learned_wins else "custom"
     elif industry_wins:
         morning_learned = _merge_windows([w for w in learned_wins if w[0] < 12.0], max_end=12.0)
@@ -559,6 +560,32 @@ def evaluate_prospect_send_timing(
     windows = aud["windows"]
     matched_key = aud["industry_key"]
     has_custom_override = aud["source"].startswith("custom")
+
+    # Enforce optional per-campaign local start timestamp (e.g., "2027-01-01T00:00:00" for New Year rollouts)
+    not_before_raw = ""
+    if strategy_json is not None or campaign_id is not None:
+        try:
+            from core.campaign_profile import resolve_campaign_profile
+            _prof_nb = resolve_campaign_profile(campaign_id=campaign_id, icp=industry or "", strategy_json=strategy_json)
+            not_before_raw = str(_prof_nb.get("not_before_local") or "").strip()
+        except Exception:
+            not_before_raw = ""
+    if not_before_raw:
+        try:
+            nb_dt = datetime.fromisoformat(not_before_raw.replace("Z", "+00:00"))
+            wait_needed = (
+                datetime.now(timezone.utc) < nb_dt.astimezone(timezone.utc)
+                if nb_dt.tzinfo is not None
+                else prospect_now.replace(tzinfo=None) < nb_dt
+            )
+            if wait_needed:
+                return {
+                    "allowed": False, "is_peak": False, "tier": 0, "hour_decimal": hour_decimal,
+                    "minutes_to_next_peak": None, "windows": windows, "source": aud["source"],
+                    "reason": f"Waiting for {nb_dt.strftime('%Y-%m-%d %H:%M')} in {tz_name} ({time_str})",
+                }
+        except Exception:
+            pass
 
     # Strict Weekdays Only rule (Mon-Fri) unless explicitly opted-in via allow_sundays
     if prospect_now.weekday() == 5 or (prospect_now.weekday() == 6 and not allow_sundays):

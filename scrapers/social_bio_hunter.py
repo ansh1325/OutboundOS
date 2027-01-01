@@ -433,7 +433,7 @@ async def hunt_social_bio_leads(
     async def _run_q(q: str) -> List[Dict[str, Any]]:
         try:
             return await asyncio.wait_for(
-                loop.run_in_executor(None, ddg_search_clean, q, ("yahoo", "bing"), max(12, limit), 5),
+                loop.run_in_executor(None, ddg_search_clean, q, ("auto", "yahoo", "google", "bing"), max(12, limit), 5),
                 timeout=10.0,
             )
         except Exception as e:

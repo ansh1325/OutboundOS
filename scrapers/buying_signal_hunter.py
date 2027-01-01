@@ -73,7 +73,7 @@ async def hunt_buying_signal_leads(
     async def _run_query(q: str) -> List[Dict[str, Any]]:
         try:
             return await asyncio.wait_for(
-                loop.run_in_executor(None, lambda: ddg_search_clean(q, backends=("bing", "yahoo"), max_results=max(15, limit * 2), timeout=6, region="us-en", allow_global=allow_global)),
+                loop.run_in_executor(None, lambda: ddg_search_clean(q, backends=("auto", "yahoo", "google", "bing"), max_results=max(15, limit * 2), timeout=6, region="us-en", allow_global=allow_global)),
                 timeout=14.0,
             )
         except Exception as e:

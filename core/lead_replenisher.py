@@ -123,6 +123,117 @@ HIGH_BOUNCE_ROLE_PREFIXES = (
 )
 BUREAUCRATIC_PREFIXES = ('custservice@', 'customerservice@', 'customercare@', 'quotes@', 'reception@', 'inquiry@', 'support@')
 
+_NON_PERSONAL_LOCAL_WORDS = {
+    "info", "contact", "office", "support", "admin", "administrator", "service", "services",
+    "sales", "hello", "hi", "hey", "team", "mail", "email", "enquiries", "enquiry",
+    "inquiries", "inquiry", "quotes", "quote", "estimates", "estimate", "booking", "bookings",
+    "appointments", "appointment", "dispatch", "workorders", "frontdesk", "reception",
+    "billing", "accounts", "accounting", "finance", "careers", "career", "jobs", "job",
+    "hr", "hiring", "talent", "recruiting", "recruitment", "press", "media", "pr",
+    "marketing", "partners", "partnership", "founders", "owners", "management", "exec",
+    "board", "help", "care", "customers", "custservice", "customerservice", "customercare",
+    "clients", "client", "feedback", "newsletter", "notifications", "alerts", "noreply",
+    "no-reply", "donotreply", "webmaster", "postmaster", "hostmaster", "legal", "privacy",
+    "compliance", "security", "abuse", "general", "studio", "agency", "clinic", "shop",
+    "store", "orders", "order", "returns", "warranty", "parts", "repair", "repairs",
+    "emergency", "plumbing", "roofing", "hvac", "restoration", "dental", "chiro",
+    "consulting", "solutions", "group", "company", "corp", "llc", "inc", "hq", "desk",
+    "front", "staff", "members", "membership", "community", "events", "ads", "seo", "dev",
+    "tech", "ops", "operations", "connect", "ask", "welcome", "inbox", "concierge",
+    "patient", "patients", "schedule", "scheduling", "vendor", "vendors", "supplier",
+    "directory", "web", "site", "website", "social", "editorial", "editor", "news",
+    "law", "legal", "firm", "tax", "cpa", "practice", "records", "claims", "referrals",
+    "referral", "intake", "payments", "payroll", "audit", "insurance", "associates",
+    "partner", "veterinary", "vet", "doctor", "doctors", "medical", "medicine",
+    "health", "wellness", "therapy", "counseling", "optometry", "chiropractic",
+    "orthodontics", "smile", "smiles", "braces", "ortho", "wealth", "advisors", "advisory",
+    "capital", "realty", "homes", "properties", "property", "leasing", "rentals", "rental",
+    "design", "build", "architects", "architecture", "engineering", "creative", "digital",
+    "consult", "newpatient", "donations", "donate", "volunteer", "apply", "join",
+    "receptionist", "assistant", "desk", "main", "generalinfo", "clinicinfo",
+    "certs", "cert", "corporate", "corp", "development", "dev", "foundation", "alumni",
+    "registrar", "admissions", "policies", "policy", "underwriting", "dispatching",
+    "boston", "brooklyn", "manhattan", "queens", "chicago", "austin", "dallas", "houston",
+    "miami", "orlando", "tampa", "atlanta", "charlotte", "nashville", "denver", "phoenix",
+    "seattle", "portland", "sacramento", "london", "manchester", "birmingham", "edinburgh",
+    "bristol", "dublin", "toronto", "vancouver", "calgary", "montreal", "ottawa", "sydney",
+    "melbourne", "brisbane", "perth", "newyork", "losangeles", "sandiego", "sanfrancisco",
+}
+
+_NON_PERSONAL_SUBSTRINGS = (
+    "contact", "support", "noreply", "no-reply", "donotreply", "billing",
+    "frontdesk", "reception", "webmaster", "postmaster", "cares",
+    "appointments", "membership", "development", "corporate", "admissions",
+    "enquiries", "inquiries", "bookings", "newpatient",
+)
+
+
+def is_personal_owner_email(email: str, decision_maker: str = "") -> bool:
+    """
+    Returns True strictly when an email represents a real human person/owner
+    rather than a generic business, role, department, or service inbox.
+    """
+    em = (email or "").strip().lower()
+    if not em or "@" not in em:
+        return False
+    if not is_clean_lead_email(em, allow_career_roles=False, allow_global_tlds=True, is_restoration=False):
+        return False
+
+    local, dom = em.split("@", 1)
+    local = local.strip().split("+", 1)[0]
+    dom = dom.strip()
+    if not local or len(local) < 2 or len(local) > 36:
+        return False
+    if em.startswith(GENERIC_ROLE_PREFIXES) or em.startswith(HIGH_BOUNCE_ROLE_PREFIXES):
+        return False
+    # Reject numeric-heavy business aliases (e.g. 247plumbing@, service1@, store02@)
+    if sum(ch.isdigit() for ch in local) >= 1:
+        return False
+
+    tokens = [t for t in re.split(r"[._-]+", local) if t]
+    if not tokens or len(tokens) > 3:
+        return False
+    if local in _NON_PERSONAL_LOCAL_WORDS or any(t in _NON_PERSONAL_LOCAL_WORDS for t in tokens):
+        return False
+    if any(sub in local for sub in _NON_PERSONAL_SUBSTRINGS):
+        return False
+
+    dom_root = dom.split(".", 1)[0] if "." in dom else dom
+    from core.clean_copywriter import _safe_first_name
+    dm_clean = (decision_maker or "").strip()
+    dm_first = _safe_first_name(dm_clean)
+    dm_tokens = [re.sub(r"[^a-z]", "", p.lower()) for p in re.split(r"\s+", dm_clean) if len(re.sub(r"[^a-z]", "", p.lower())) >= 2]
+    dm_tokens = [t for t in dm_tokens if t not in {"dr", "mr", "ms", "mrs", "owner", "founder", "team", "unknown", "ceo"}]
+
+    # For free webmail (gmail/yahoo/outlook), strictly require a verified real owner name matching the local-part
+    if dom in FREE_EMAIL_DOMAINS:
+        if not dm_first or not dm_tokens:
+            return False
+        local_alpha = re.sub(r"[^a-z]", "", local)
+        return any(len(tok) >= 3 and tok in local_alpha for tok in dm_tokens)
+
+    # Custom domain: never treat bare company brand/domain alias (acme@acme.com) as a personal email unless verified owner name
+    if len(dom_root) >= 4 and local == dom_root and not (dm_first and dm_first.lower() == local):
+        return False
+
+    if dm_tokens:
+        local_alpha = re.sub(r"[^a-z]", "", local)
+        if any(len(tok) >= 3 and tok in local_alpha for tok in dm_tokens):
+            return True
+        if len(dm_tokens) >= 2 and (local_alpha == (dm_tokens[0][0] + dm_tokens[-1]) or local_alpha == (dm_tokens[0] + dm_tokens[-1][0])):
+            return True
+
+    # Accept crisp single/hyphenated human name handles on custom domains (e.g. john@, sarah.miller@, jsmith@)
+    if re.fullmatch(r"[a-z]{2,15}(?:[._-][a-z]{2,15})?", local):
+        first_tok = tokens[0]
+        if len(tokens) == 2 and all(t.isalpha() for t in tokens):
+            return True
+        if _safe_first_name(first_tok):
+            return True
+        if 3 <= len(first_tok) <= 12 and infer_owner_from_email(em):
+            return True
+    return False
+
 
 def _score_lead_priority(
     email: str,
@@ -376,16 +487,27 @@ def _ddg_search(query: str, max_results: int = 30) -> List[Dict[str, Any]]:
     from urllib.parse import quote_plus, unquote_plus
 
     collected: List[Dict[str, Any]] = []
-    try:
-        with DDGS(timeout=6) as ddg:
-            try:
-                raw = list(ddg.text(query, region="us-en", backend="yahoo", max_results=max_results))
-            except TypeError:
-                raw = list(ddg.text(query, backend="yahoo", max_results=max_results))
-            if not _is_poisoned_serp_batch(raw):
-                collected = _filter_clean_serp_rows(raw)
-    except Exception:
-        collected = []
+    for _backend in ("auto", "yahoo", "google"):
+        if len(collected) >= max_results:
+            break
+        try:
+            with DDGS(timeout=6) as ddg:
+                try:
+                    raw = list(ddg.text(query, region="us-en", backend=_backend, max_results=max_results))
+                except TypeError:
+                    raw = list(ddg.text(query, backend=_backend, max_results=max_results))
+                organic = [
+                    r for r in (raw or [])
+                    if not any(ad in str(r.get("href") or "").lower() for ad in ("bing.com/aclick", "googleadservices.com"))
+                ]
+                if organic and not _is_poisoned_serp_batch(organic):
+                    for r_clean in _filter_clean_serp_rows(organic):
+                        if r_clean.get("href") not in {c.get("href") for c in collected}:
+                            collected.append(r_clean)
+        except Exception:
+            continue
+        if len(collected) >= 6:
+            break
 
     if len(collected) >= 6:
         return collected[:max_results]
@@ -1844,9 +1966,14 @@ async def fetch_site_details(
         chosen = ""
         role_prefixes = GENERIC_ROLE_PREFIXES + ("careers@", "jobs@", "hr@", "talent@", "hiring@")
         for e in clean_emails:
-            if not e.startswith(role_prefixes):
+            if not e.startswith(role_prefixes) and is_personal_owner_email(e):
                 chosen = e
                 break
+        if not chosen:
+            for e in clean_emails:
+                if not e.startswith(role_prefixes):
+                    chosen = e
+                    break
         if not chosen and clean_emails:
             chosen = clean_emails[0]
 
@@ -1933,7 +2060,7 @@ async def fetch_site_details(
                 return False
 
             home_ok = await _get_and_extract(candidate_urls[0])
-            has_personal = bool(details['email']) and (not details['email'].startswith(GENERIC_ROLE_PREFIXES)) and (details['email'].split("@", 1)[-1] not in FREE_EMAIL_DOMAINS)
+            has_personal = bool(details['email']) and is_personal_owner_email(details['email'], details.get('decision_maker', '')) and (details['email'].split("@", 1)[-1] not in FREE_EMAIL_DOMAINS)
             if home_ok:
                 if (not has_personal or not details['decision_maker']) and len(candidate_urls) > 1:
                     await asyncio.gather(*[_get_and_extract(u) for u in candidate_urls[1:7]], return_exceptions=True)
@@ -1999,11 +2126,13 @@ async def fetch_site_details(
         details['email'] = ''
         details['email_on_site'] = False
         details['rejected_icp'] = True
+        details['all_emails'] = list(all_clean_candidates)
         return details
     if require_water_icp and len(joined_all) >= 140 and not _is_relevant_trade_site(joined_all, domain=site_host):
         details['email'] = ''
         details['email_on_site'] = False
         details['rejected_icp'] = True
+        details['all_emails'] = list(all_clean_candidates)
         return details
 
     # Built-in Apollo/Nominative waterfall: upgrade missing, generic role, or freemail addresses when a decision-maker is known
@@ -2086,6 +2215,7 @@ async def fetch_site_details(
             details['email'] = ''
             details['email_on_site'] = False
             details['rejected_icp'] = True
+            details['all_emails'] = list(all_clean_candidates)
             return details
         if intel.get("best_email") and is_clean_lead_email(
             intel["best_email"],
@@ -2148,6 +2278,7 @@ async def fetch_site_details(
         if intel_facts:
             details["pitch_angle"] = "; ".join(intel_facts[:2])[:380]
 
+    details['all_emails'] = list(all_clean_candidates)
     return details
 
 
@@ -2208,6 +2339,7 @@ def qualify_buyer_lead(
     allow_career_roles: bool = False,
     allow_global_tlds: bool = False,
     is_restoration: bool = True,
+    strict_person_only: bool = False,
 ) -> Tuple[bool, str]:
     """
     Strict universal pre-queue buyer & bounce gate:
@@ -2255,6 +2387,12 @@ def qualify_buyer_lead(
         or int(v.get("confidence", 0) or 0) <= 0
     ):
         return False, f"bounce_risk:{v_stat or 'unverified'}"
+
+    if strict_person_only:
+        if not is_personal_owner_email(em, decision_maker=decision_maker):
+            return False, "non_personal_business_email"
+        if int(v.get("confidence", 0) or 0) < 68:
+            return False, f"strict_bounce_confidence:{int(v.get('confidence', 0) or 0)}"
 
     is_role_addr = em.startswith(GENERIC_ROLE_PREFIXES)
     dm_clean = (decision_maker or "").strip().lower()
@@ -2467,6 +2605,7 @@ class LeadReplenisher:
         is_job_search = profile["is_job_search"]
         allow_career = profile["allow_career_roles"]
         allow_global = profile["allow_global_tlds"]
+        strict_person_only = bool(profile.get("strict_person_email_only"))
         camp_strat_raw = camp_dict.get("strategy_json")
 
         existing_domains = self.get_existing_domains(campaign_id=campaign_id)
@@ -2588,6 +2727,7 @@ class LeadReplenisher:
                             deep_contact_hop=True,
                             save_to_campaign_id=None,
                             sync_social=False,
+                            strict_person_only=strict_person_only,
                         )
                         out_rows = []
                         for ld in bb.get("leads") or []:
@@ -2748,6 +2888,7 @@ class LeadReplenisher:
                     allow_career_roles=allow_career,
                     allow_global_tlds=allow_global,
                     is_restoration=is_water_damage,
+                    strict_person_only=strict_person_only,
                 )
                 if not q_ok:
                     continue
@@ -3322,6 +3463,7 @@ class LeadReplenisher:
                     allow_career_roles=allow_career,
                     allow_global_tlds=allow_global,
                     is_restoration=is_water_damage,
+                    strict_person_only=strict_person_only,
                 )
                 if not q_ok:
                     continue
