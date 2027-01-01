@@ -2317,12 +2317,22 @@ class LeadReplenisher:
         finally:
             conn.close()
 
-    def get_existing_domains(self) -> set:
-        """Returns set of all non-free domains already in DB (plus bounced custom domains) to prevent duplicates."""
+    def get_existing_domains(self, campaign_id: Optional[int] = None) -> set:
+        """Returns set of non-free domains already in this campaign (plus globally dead/bounced/suppressed domains)."""
         conn = get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT website, email FROM leads")
+            if campaign_id is not None:
+                cursor.execute(
+                    """
+                    SELECT website, email FROM leads
+                    WHERE campaign_id = ?
+                       OR status IN ('bounced', 'unsubscribed', 'blocked_delivery')
+                    """,
+                    (int(campaign_id),),
+                )
+            else:
+                cursor.execute("SELECT website, email FROM leads")
             rows = cursor.fetchall()
             cursor.execute("SELECT email FROM suppression_list")
             suppressed_rows = cursor.fetchall()
@@ -2349,11 +2359,21 @@ class LeadReplenisher:
                     domains.add(edom)
         return domains
 
-    def _get_existing_emails(self) -> set:
+    def _get_existing_emails(self, campaign_id: Optional[int] = None) -> set:
         conn = get_connection()
         try:
             cursor = conn.cursor()
-            cursor.execute("SELECT LOWER(TRIM(email)) as em FROM leads WHERE email IS NOT NULL AND email != ''")
+            if campaign_id is not None:
+                cursor.execute(
+                    """
+                    SELECT LOWER(TRIM(email)) as em FROM leads
+                    WHERE email IS NOT NULL AND email != ''
+                      AND (campaign_id = ? OR status IN ('bounced', 'unsubscribed', 'blocked_delivery'))
+                    """,
+                    (int(campaign_id),),
+                )
+            else:
+                cursor.execute("SELECT LOWER(TRIM(email)) as em FROM leads WHERE email IS NOT NULL AND email != ''")
             emails = {r["em"] for r in cursor.fetchall()}
             cursor.execute("SELECT LOWER(TRIM(email)) as em FROM suppression_list")
             emails |= {r["em"] for r in cursor.fetchall()}
@@ -2449,8 +2469,8 @@ class LeadReplenisher:
         allow_global = profile["allow_global_tlds"]
         camp_strat_raw = camp_dict.get("strategy_json")
 
-        existing_domains = self.get_existing_domains()
-        existing_emails = self._get_existing_emails()
+        existing_domains = self.get_existing_domains(campaign_id=campaign_id)
+        existing_emails = self._get_existing_emails(campaign_id=campaign_id)
         from core.lookalike_engine import lookalike_engine
         lookalike_prof = lookalike_engine.build_lookalike_profile(campaign_id)
         metro_state_key = f"lead_replenish_metro_idx_{campaign_id}"
@@ -2525,7 +2545,7 @@ class LeadReplenisher:
             if "hiring_intent" in discovery_channels:
                 try:
                     from scrapers.intent_hunter import hunt_hiring_intent_leads
-                    role_kw = re.sub(r"\([^)]*\)", "", hiring_signal or hunt_niche).strip()[:40] or ("software engineer" if is_job_search else "water damage technician")
+                    role_kw = re.sub(r"\([^)]*\)", "", hiring_signal or hunt_niche).strip()[:40] or ("software engineer" if is_job_search else (re.sub(r"\([^)]*\)", "", camp_icp or "hiring manager").strip()[:40] if not is_water_damage else "water damage technician"))
                     hunter_coros.append(hunt_hiring_intent_leads(role_kw, hunt_loc, limit=max(6, rem_needed), mode=profile["mode"]))
                 except Exception as e:
                     print(f"[LeadReplenisher] IntentHunter notice: {e}")
@@ -3015,7 +3035,7 @@ class LeadReplenisher:
                 clean_name = (mc.get("company_name") or "").strip()
                 if not href or not dom or not clean_name:
                     continue
-                if dom in existing_domains or dom in seen_batch_domains or _is_poisoned_host(href) or is_blocked_candidate_url(href):
+                if dom in existing_domains or dom in seen_batch_domains or _is_poisoned_host(href) or is_blocked_candidate_url(href, allow_global_orgs=allow_global, is_restoration=is_water_damage):
                     continue
                 seen_batch_domains.add(dom)
                 candidate_meta[dom] = {
@@ -3028,7 +3048,7 @@ class LeadReplenisher:
 
             # 2. Free BBB + OpenStreetMap directory backfill before touching Yahoo/Bing HTML SERP
             if (not allow_global) and (not is_job_search) and len(candidate_sites) < 20 and batch_metros and time.monotonic() < start_mono + (metro_budget_sec * 0.85):
-                bbb_niche = "water damage restoration" if is_water_damage else ((camp_queries[0] if camp_queries else camp_icp) or "business")[:40]
+                bbb_niche = "water damage restoration" if is_water_damage else (re.sub(r"\([^)]*\)", "", (camp_queries[0] if camp_queries else camp_icp) or "business").strip()[:40] or "business")
                 bbb_batches = await asyncio.gather(
                     *[
                         search_bbb_contractors(
@@ -3100,7 +3120,7 @@ class LeadReplenisher:
                         continue
                     if any(seg in href_lower for seg in ('/blog/', '/blogs/', '/article/', '/articles/', '/news/', 'kin.com/')):
                         continue
-                    if _is_poisoned_host(href) or is_blocked_candidate_url(href, allow_global_orgs=allow_global):
+                    if _is_poisoned_host(href) or is_blocked_candidate_url(href, allow_global_orgs=allow_global, is_restoration=is_water_damage):
                         continue
 
                     domain = href.replace('https://', '').replace('http://', '').split('/')[0].lower().removeprefix('www.')
@@ -3120,6 +3140,7 @@ class LeadReplenisher:
                             website_domain=domain,
                             allow_career_roles=allow_career,
                             allow_global_tlds=allow_global,
+                            is_restoration=is_water_damage,
                         )
                     ]
 

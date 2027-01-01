@@ -245,8 +245,8 @@ class TestCampaignsAnalyticsAndMedia(unittest.TestCase):
                  patch.object(sm_mod.safe_mailer, "wait_human_delay", return_value=None), \
                  patch.object(imap_poller, "poll_all_accounts", return_value={"new_replies_found": 0}), \
                  patch.object(sequence_manager, "_is_immediate_full_day_burst", return_value=True), \
-                 patch("core.timezone_helper.evaluate_prospect_send_timing", return_value={"allowed": True, "is_peak": True, "tier": 2, "reason": "Test peak"}), \
-                 patch("core.timezone_helper.should_hold_for_audience_peak", return_value=(False, "Test peak")):
+                 patch("core.sequence_manager.evaluate_prospect_send_timing", return_value={"allowed": True, "is_peak": True, "tier": 2, "reason": "Test peak"}), \
+                 patch("core.sequence_manager.should_hold_for_audience_peak", return_value=(False, "Test peak")):
                 cycle_res = asyncio.run(sequence_manager.run_daily_outreach_cycle())
 
             self.assertEqual(cycle_res["new_leads_contacted"], 1)
@@ -914,6 +914,219 @@ class TestCampaignsAnalyticsAndMedia(unittest.TestCase):
                 # Immediate second sweep must NOT double-nudge within cooldown window
                 r2 = asyncio.run(reply_agent.follow_up_stalled_warm_prospects(max_per_sweep=10))
                 self.assertEqual(r2["nudged"], 0)
+
+    def test_separate_campaign_launch_hunter_pool_isolation_and_self_serve_saas(self):
+        with isolated_temp_db():
+            client = TestClient(app)
+            hunter_calls = []
+
+            async def _fake_run_pipeline(*args, **kwargs):
+                hunter_calls.append({"args": args, "kwargs": kwargs})
+                return {"status": "ok"}
+
+            with patch("core.orchestrator.GTMOrchestrator.run_pipeline", side_effect=_fake_run_pipeline):
+                resp = client.post(
+                    "/api/campaigns",
+                    json={
+                        "name": "DevTools Self-Serve",
+                        "audience_type": "self_serve_saas",
+                        "campaign_mode": "self_serve_saas",
+                        "offer_description": "Zero-script funnel & DMARC alert monitors",
+                        "icp_description": "SaaS Founders & DevTools Teams",
+                        "target_location": "United States",
+                        "account_tag": "saas",
+                        "strict_inbox_isolation": True,
+                        "followups_per_lead": 2,
+                        "conversion_goal": "free_trial",
+                        "trial_url": "https://flowsentinel.io/signup",
+                        "launch_hunter": True,
+                    },
+                )
+            self.assertEqual(resp.status_code, 200)
+            cid = resp.json()["campaign_id"]
+            self.assertEqual(len(hunter_calls), 1)
+            self.assertEqual(hunter_calls[0]["kwargs"].get("existing_campaign_id"), cid)
+
+            # Verify bidirectional pool isolation: general campaign never steals 'saas' inboxes,
+            # and strict 'saas' never spills into 'general' inboxes
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, account_tag, created_at) "
+                "VALUES ('gen@agency.io', 'Ansh', 'gen@agency.io', 'pw', 30, 0, 'active', 'general', '2025-01-01 00:00:00')"
+            )
+            gen_id = cur.lastrowid
+            cur.execute(
+                "INSERT INTO email_accounts (email, display_name, smtp_user, smtp_password, daily_limit, is_warmup_enabled, status, account_tag, created_at) "
+                "VALUES ('saas1@devmail.io', 'Ansh', 'saas1@devmail.io', 'pw', 30, 0, 'active', 'saas', '2025-01-01 00:00:00')"
+            )
+            saas_id = cur.lastrowid
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, email, website, decision_maker, location, status) "
+                "VALUES (?, 'Acme SaaS', 'founder@acmesaas.io', 'https://acmesaas.io', 'Maya Lin', 'Austin, TX', 'discovered')",
+                (cid,),
+            )
+            lid = cur.lastrowid
+            conn.commit()
+            conn.close()
+            account_pool.invalidate_cache()
+
+            # Untagged general pool must pick gen_id, never saas_id
+            picked_gen = account_pool.get_next_available_account(account_tag=None, allow_shared_fallback=True)
+            self.assertEqual(picked_gen["id"], gen_id)
+            # Strict saas pool picks saas_id; when saas_id excluded, must NOT fall back to gen_id
+            picked_saas = account_pool.get_next_available_account(account_tag="saas", allow_shared_fallback=False)
+            self.assertEqual(picked_saas["id"], saas_id)
+            picked_saas_excl = account_pool.get_next_available_account(
+                exclude_account_ids={saas_id},
+                account_tag="saas",
+                allow_shared_fallback=False,
+            )
+            self.assertIsNone(picked_saas_excl)
+            self.assertFalse(
+                safe_mailer.can_send_today(account_id=gen_id, account_tag="saas", allow_shared_fallback=False)
+            )
+
+            # Sequence endpoint honors followups_per_lead=2 => 3 touches (1 initial + 2 follow-ups)
+            seq_resp = client.get(f"/api/lead/{lid}/sequence")
+            self.assertEqual(seq_resp.status_code, 200)
+            self.assertEqual(len(seq_resp.json()["steps"]), 3)
+
+            # self_serve_saas copywriter avoids restoration leak and feeds trial_active into RevOps
+            from core.clean_copywriter import generate_safe_sequence
+            seq_gen = asyncio.run(
+                generate_safe_sequence(
+                    company_name="Acme SaaS",
+                    website="https://acmesaas.io",
+                    offer="Zero-script funnel & DMARC alert monitors",
+                    detected_pain="Stripe checkout link on pricing page",
+                    decision_maker="Maya Lin",
+                    icp="SaaS Founders",
+                    location="Austin, TX",
+                    campaign_id=cid,
+                )
+            )
+            self.assertNotIn("water damage", seq_gen["step_1"].lower())
+            self.assertNotIn("restoration", seq_gen["step_1"].lower())
+
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("UPDATE leads SET status = 'trial_active' WHERE id = ?", (lid,))
+            cur.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, angle_tag, sent_at) "
+                "VALUES (?, ?, 'email', 'acme saas check', 'body', 1, 'sent', 'saas_hook_q1', CURRENT_TIMESTAMP)",
+                (lid, saas_id),
+            )
+            for idx_r in range(1, 10):
+                cur.execute(
+                    "INSERT INTO leads (campaign_id, company_name, email, status) VALUES (?, ?, ?, ?)",
+                    (cid, f"TrialCo {idx_r}", f"u{idx_r}@trialco{idx_r}.io", "trial_active" if idx_r == 1 else "contacted"),
+                )
+                l_tmp = cur.lastrowid
+                cur.execute(
+                    "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, angle_tag, sent_at) "
+                    "VALUES (?, ?, 'email', 'check', 'body', 1, 'sent', 'saas_hook_q1', CURRENT_TIMESTAMP)",
+                    (l_tmp, saas_id),
+                )
+            conn.commit()
+            conn.close()
+            from core.revops_intel import revops_intel
+            win_angle = revops_intel.get_winning_angle(campaign_id=cid)
+            self.assertEqual(win_angle, "saas_hook_q1")
+            self.assertIsNone(revops_intel.get_winning_angle(campaign_id=cid + 999))
+
+    def test_blood_browser_ddg_harvest_worker_lease_recovery_safemailer_and_pacific_checkpoint(self):
+        with isolated_temp_db():
+            # 1. BloodBrowserEngine.harvest_unlimited_leads calls sync ddg_search_clean safely via thread
+            from core.blood_browser import BloodBrowserEngine
+            bb = BloodBrowserEngine()
+            fake_results = [{"href": "https://cleanb2b.io", "title": "Clean B2B Corp", "body": "B2B SaaS workflows"}]
+            fake_scraped = {
+                "ok": True,
+                "url": "https://cleanb2b.io",
+                "title": "Clean B2B Corp",
+                "emails": ["founder@cleanb2b.io"],
+                "phones": [],
+                "social_links": {},
+                "snippet": "Workflow automation",
+                "tech_hints": ["next.js"],
+            }
+            fake_record = {
+                "ok": True,
+                "url": "https://cleanb2b.io",
+                "status": 200,
+                "title": "Clean B2B Corp",
+                "data": {
+                    "markdown": "Clean B2B Corp — Reach founder@cleanb2b.io",
+                    "text": "Clean B2B Corp founder@cleanb2b.io",
+                    "data": {
+                        "mailto": ["founder@cleanb2b.io"],
+                        "tel": [],
+                        "socials": {},
+                        "json_ld": [],
+                        "meta": {"description": "B2B workflow automation"},
+                        "contact_links": [],
+                        "external_links": [],
+                        "headings": ["Clean B2B Corp"],
+                    },
+                },
+            }
+            with patch("scrapers.crawl_engine.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), \
+                 patch("core.blood_browser.find_blood_browser_binary", return_value=Path("blood-browser.exe")), \
+                 patch("scrapers.lead_discovery.search_osm_leads", return_value=[]), \
+                 patch("scrapers.lead_discovery.ddg_search_clean", return_value=fake_results), \
+                 patch.object(bb, "batch_render_with_intel", return_value=[fake_record]), \
+                 patch("core.human_lead_finder.verify_domain_mx", return_value={"valid": True, "primary_mx": "mx.cleanb2b.io", "mx_hosts": ["mx.cleanb2b.io"]}):
+                harvested = asyncio.run(
+                    bb.harvest_unlimited_leads("saas automation", "Austin TX", target_count=5, deep_contact_hop=False, extra_seed_urls=["https://cleanb2b.io"])
+                )
+            self.assertTrue(harvested["success"])
+            self.assertEqual(len(harvested["leads"]), 1)
+            self.assertEqual(harvested["leads"][0]["email"], "founder@cleanb2b.io")
+
+            # 2. WorkerClusterManager atomic leasing & stale lease recovery
+            from core.worker_cluster import worker_cluster
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("INSERT INTO campaigns (name, offer_description, icp_description, status) VALUES ('WC', 'Offer', 'ICP', 'active')")
+            w_cid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO leads (campaign_id, company_name, email, status, lead_score) VALUES (?, 'LeadCo', 'hi@leadco.io', 'ready_for_outreach', 90)",
+                (w_cid,),
+            )
+            w_lid = cur.lastrowid
+            cur.execute(
+                "INSERT INTO outreach (lead_id, channel, subject, body, sequence_step, status) VALUES (?, 'email', 'hello', 'body', 1, 'drafted')",
+                (w_lid,),
+            )
+            w_oid = cur.lastrowid
+            conn.commit()
+            conn.close()
+
+            lease_a = worker_cluster.lease_email_jobs("worker-A", limit=10, campaign_id=w_cid)
+            lease_b = worker_cluster.lease_email_jobs("worker-B", limit=10, campaign_id=w_cid)
+            self.assertEqual(len(lease_a), 1)
+            self.assertEqual(len(lease_b), 0)
+
+            # Simulate abandoned lease >15 mins ago -> reclaimed cleanly on next lease call
+            conn = get_connection()
+            conn.execute("UPDATE outreach SET action_taken = 'leased:worker-A@100' WHERE id = ?", (w_oid,))
+            conn.commit()
+            conn.close()
+            lease_reclaimed = worker_cluster.lease_email_jobs("worker-C", limit=10, campaign_id=w_cid)
+            self.assertEqual(len(lease_reclaimed), 1)
+            self.assertEqual(lease_reclaimed[0]["outreach_id"], w_oid)
+
+            # 3. SafeMailer pre-send safety guard fails closed on SQL error (does not bypass handoff!)
+            with patch("core.safe_mailer.get_connection", side_effect=RuntimeError("db_locked")):
+                res_fc = asyncio.run(safe_mailer.send_plain_email("lead@leadco.io", "hi", "body", is_reply=False))
+            self.assertFalse(res_fc.get("success"))
+            self.assertTrue(res_fc.get("held"))
+
+            # 4. AutoScheduler Pacific TZ checkpoint cutoff (2027-02-24 -> False, 2027-02-25 -> True)
+            from core.auto_scheduler import auto_scheduler
+            self.assertFalse(auto_scheduler.get_client_checkpoint_state(today_override="2027-02-24")["due_now"])
+            self.assertTrue(auto_scheduler.get_client_checkpoint_state(today_override="2027-02-25")["due_now"])
 
 
 if __name__ == "__main__":

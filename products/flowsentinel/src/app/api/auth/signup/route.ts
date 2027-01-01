@@ -45,39 +45,49 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "An account with that email already exists" }, { status: 409 });
   }
 
-  const created = await db.transaction(async (tx) => {
-    const [u] = await tx
-      .insert(users)
-      .values({
-        email: cleanEmail,
-        name: parsed.data.name,
-        passwordHash: hashPassword(parsed.data.password),
-      })
-      .returning({ id: users.id, email: users.email, name: users.name });
+  const passwordHash = await hashPassword(parsed.data.password);
+  let created: { user: { id: string; email: string; name: string }; workspace: { id: string; name: string; plan: string } };
+  try {
+    created = await db.transaction(async (tx) => {
+      const [u] = await tx
+        .insert(users)
+        .values({
+          email: cleanEmail,
+          name: parsed.data.name,
+          passwordHash,
+        })
+        .returning({ id: users.id, email: users.email, name: users.name });
 
-    const [ws] = await tx
-      .insert(workspaces)
-      .values({
-        name: parsed.data.workspaceName || `${parsed.data.name}'s Workspace`,
-        plan: "free",
-        maxMonitors: 1,
-        checkIntervalMinutes: 1440,
-      })
-      .returning({ id: workspaces.id, name: workspaces.name, plan: workspaces.plan });
+      const [ws] = await tx
+        .insert(workspaces)
+        .values({
+          name: parsed.data.workspaceName || `${parsed.data.name}'s Workspace`,
+          plan: "free",
+          maxMonitors: 1,
+          checkIntervalMinutes: 1440,
+        })
+        .returning({ id: workspaces.id, name: workspaces.name, plan: workspaces.plan });
 
-    await tx.insert(workspaceMembers).values({
-      workspaceId: ws.id,
-      userId: u.id,
-      role: "owner",
+      await tx.insert(workspaceMembers).values({
+        workspaceId: ws.id,
+        userId: u.id,
+        role: "owner",
+      });
+
+      return { user: u, workspace: ws };
     });
-
-    return { user: u, workspace: ws };
-  });
+  } catch (err) {
+    const code = (err as { code?: string; cause?: { code?: string } })?.code || (err as { cause?: { code?: string } })?.cause?.code;
+    if (code === "23505") {
+      return NextResponse.json({ error: "An account with that email already exists" }, { status: 409 });
+    }
+    throw err;
+  }
 
   const { cookieValue, expiresAt } = await createSessionForUser(created.user.id);
   const res = NextResponse.json(
     { ok: true, user: created.user, workspace: created.workspace },
-    { status: 201 },
+    { status: 201, headers: { "Cache-Control": "no-store" } },
   );
   res.headers.set("Set-Cookie", buildSessionSetCookieHeader(cookieValue, expiresAt));
   return res;

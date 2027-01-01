@@ -203,6 +203,7 @@ his <!DOCTYPE html>
                                 <select id="ruleAudienceType" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white">
                                     <option value="local_trades">Home Services &amp; Local Trades</option>
                                     <option value="saas_founders">SaaS &amp; Tech Founders</option>
+                                    <option value="self_serve_saas">Self-Serve PLG SaaS / DevTools</option>
                                     <option value="ecommerce_brands">E-Commerce &amp; DTC Brands</option>
                                     <option value="agencies_consultants">Agencies &amp; Consultants</option>
                                     <option value="enterprise_abm">Enterprise Multi-Thread (Adobe / Salesforce / Shopify)</option>
@@ -426,6 +427,10 @@ his <!DOCTYPE html>
                     <textarea id="newCampRules" rows="2" placeholder="Optional custom writing guidelines or positioning rules for this audience..." class="w-full bg-slate-950 border border-slate-700 rounded-xl p-2.5 text-white"></textarea>
                 </div>
                 <div class="flex flex-wrap items-center gap-4 pt-1">
+                    <label class="flex items-center gap-2 text-slate-200 cursor-pointer">
+                        <input id="newCampStrictPool" type="checkbox" class="rounded">
+                        <span>Strict Inbox Pool Isolation</span>
+                    </label>
                     <label class="flex items-center gap-2 text-slate-200 cursor-pointer">
                         <input id="newCampMediaOn" type="checkbox" class="rounded">
                         <span>Attach Built-In Demo GIF (`outboundos-demo.gif`) on Touch 2 &amp; 3</span>
@@ -755,7 +760,7 @@ his <!DOCTYPE html>
             const payload = {
                 name: document.getElementById("ruleName").value,
                 audience_type: audType,
-                campaign_mode: audType === "local_trades" ? "missed_call_restoration" : (audType === "job_search" ? "job_search" : "general_b2b"),
+                campaign_mode: audType === "local_trades" ? "missed_call_restoration" : (audType === "job_search" ? "job_search" : (audType === "self_serve_saas" ? "self_serve_saas" : "general_b2b")),
                 offer_description: document.getElementById("ruleOffer").value,
                 icp_description: document.getElementById("ruleIcp").value,
                 target_location: document.getElementById("ruleLocation").value,
@@ -892,6 +897,7 @@ his <!DOCTYPE html>
             document.getElementById("newCampIcp").value = p.default_icp;
             document.getElementById("newCampTag").value = p.account_tag;
             document.getElementById("newCampFollowups").value = p.followups_per_lead;
+            document.getElementById("newCampStrictPool").checked = (key === "job_search" || (p.account_tag && p.account_tag !== "general"));
             document.querySelectorAll("[id^='presetBtn_']").forEach(el => {
                 el.className = el.id === `presetBtn_${key}`
                     ? "p-2.5 rounded-xl border text-left transition bg-blue-950/60 border-blue-500"
@@ -912,6 +918,7 @@ his <!DOCTYPE html>
                 daily_cap_override: Number(document.getElementById("newCampCap").value || 0),
                 min_lead_score: Number(document.getElementById("newCampMinScore").value || 0),
                 custom_copy_rules: document.getElementById("newCampRules").value,
+                strict_inbox_isolation: document.getElementById("newCampStrictPool").checked,
                 media_enabled: document.getElementById("newCampMediaOn").checked,
                 builtin_media_assets: document.getElementById("newCampMediaOn").checked ? ["outboundos-demo.gif"] : [],
                 launch_hunter: document.getElementById("newCampHunt").checked,

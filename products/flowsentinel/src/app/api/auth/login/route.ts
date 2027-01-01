@@ -52,15 +52,18 @@ export async function POST(req: Request) {
   const user = rows[0];
   if (!user) {
     // Equalize scrypt work factor so missing vs wrong-password response timing matches
-    verifyDummyPasswordWork(parsed.data.password);
+    await verifyDummyPasswordWork(parsed.data.password);
     return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
   }
-  if (!verifyPassword(parsed.data.password, user.passwordHash)) {
+  if (!(await verifyPassword(parsed.data.password, user.passwordHash))) {
     return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
   }
 
   const { cookieValue, expiresAt } = await createSessionForUser(user.id);
-  const res = NextResponse.json({ ok: true, user: { id: user.id, email: user.email, name: user.name } });
+  const res = NextResponse.json(
+    { ok: true, user: { id: user.id, email: user.email, name: user.name } },
+    { headers: { "Cache-Control": "no-store" } },
+  );
   res.headers.set("Set-Cookie", buildSessionSetCookieHeader(cookieValue, expiresAt));
   return res;
 }

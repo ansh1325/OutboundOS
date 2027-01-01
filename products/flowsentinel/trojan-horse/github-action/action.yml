@@ -12,7 +12,21 @@ runs:
   steps:
     - name: Verify live conversion flow
       shell: bash
+      env:
+        TARGET_URL: ${{ inputs.target_url }}
+        SENTINEL_ENDPOINT: ${{ inputs.sentinel_endpoint }}
       run: |
-        curl -fsS -X POST "${{ inputs.sentinel_endpoint }}" \
+        set -euo pipefail
+        PAYLOAD=$(node -e 'process.stdout.write(JSON.stringify({ url: process.env.TARGET_URL || "" }))')
+        BODY=$(curl -fsS -X POST "$SENTINEL_ENDPOINT" \
           -H "Content-Type: application/json" \
-          -d "{\"url\":\"${{ inputs.target_url }}\"}"
+          -d "$PAYLOAD")
+        node -e '
+          const data = JSON.parse(process.argv[1]);
+          const res = data.result || data;
+          console.log("FlowSentinel status:", res.status, "| summary:", res.summaryText || "");
+          if (!data.ok || res.status === "failing") {
+            console.error("FlowSentinel detected failing conversion funnel:", JSON.stringify(res.findings || [], null, 2));
+            process.exit(1);
+          }
+        ' "$BODY"

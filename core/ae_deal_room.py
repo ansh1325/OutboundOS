@@ -53,7 +53,7 @@ class AEDealRoom:
         if profile and profile.get("is_job_search"):
             return ""
         matched: List[str] = []
-        if any(k in low for k in ("answering service", "call center", "receptionist")):
+        if (not profile or profile.get("is_restoration", True)) and any(k in low for k in ("answering service", "call center", "receptionist")):
             matched.append(OBJECTION_PLAYBOOKS["answering_service"])
         if any(k in low for k in ("too busy", "swamped", "slammed", "no time", "crazy right now", "on a job")):
             matched.append(OBJECTION_PLAYBOOKS["too_busy"])

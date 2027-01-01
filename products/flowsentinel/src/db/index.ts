@@ -12,7 +12,7 @@ type AnyDb = ReturnType<typeof drizzlePg<typeof schema>>;
 
 let cachedDb: AnyDb | null = null;
 let initPromise: Promise<AnyDb> | null = null;
-let schemaReady = false;
+let schemaPromise: Promise<void> | null = null;
 
 function isNeonUrl(url: string): boolean {
   return /neon\.tech/i.test(url) || process.env.USE_NEON_POOL === "1";
@@ -69,17 +69,20 @@ export const db: AnyDb = new Proxy({} as AnyDb, {
 
 export async function getDb(): Promise<AnyDb> {
   const database = await resolveDbDriver();
-  if (!schemaReady) {
-    await ensureSchema(database);
-    schemaReady = true;
+  if (!schemaPromise) {
+    schemaPromise = ensureSchema(database).catch((err) => {
+      schemaPromise = null;
+      throw err;
+    });
   }
+  await schemaPromise;
   return database;
 }
 
 export function resetDbForTests(): void {
   cachedDb = null;
   initPromise = null;
-  schemaReady = false;
+  schemaPromise = null;
 }
 
 export async function ensureSchema(database: AnyDb): Promise<void> {
@@ -197,6 +200,10 @@ export async function ensureSchema(database: AnyDb): Promise<void> {
       PRIMARY KEY (bucket_key, window_start)
     );
   `);
+  await database.execute(sql`CREATE INDEX IF NOT EXISTS monitors_ws_checked_idx ON monitors (workspace_id, is_active, last_checked_at);`);
+  await database.execute(sql`CREATE INDEX IF NOT EXISTS check_runs_mon_checked_idx ON check_runs (monitor_id, checked_at DESC);`);
+  await database.execute(sql`CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions (expires_at);`);
+  await database.execute(sql`CREATE INDEX IF NOT EXISTS rate_limit_window_idx ON rate_limit_buckets (window_start);`);
 }
 
 export async function acquireWorkspaceLock(tx: AnyDb, workspaceId: string): Promise<void> {

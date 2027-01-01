@@ -389,24 +389,34 @@ class AccountPoolManager:
         promoted: Optional[Dict[str, Any]] = None
         failed_email = ""
         try:
+            failed_tag = ""
             if failed_account_id:
-                f_row = conn.execute("SELECT email FROM email_accounts WHERE id = ? LIMIT 1", (int(failed_account_id),)).fetchone()
+                f_row = conn.execute(
+                    "SELECT email, COALESCE(account_tag, 'general') AS account_tag FROM email_accounts WHERE id = ? LIMIT 1",
+                    (int(failed_account_id),),
+                ).fetchone()
                 if f_row:
                     failed_email = str(f_row["email"] or "")
+                    failed_tag = str(f_row["account_tag"] or "general").strip().lower()
             candidates = conn.execute("""
             SELECT * FROM email_accounts
             WHERE (status = 'backup' OR COALESCE(is_backup, 0) = 1)
               AND status != 'auth_required'
               AND id != COALESCE(?, -1)
             ORDER BY
+                CASE WHEN LOWER(COALESCE(account_tag, 'general')) = ? THEN 0 ELSE 1 END ASC,
                 CASE WHEN health_status = 'healthy' THEN 0 ELSE 1 END ASC,
                 COALESCE(is_warmup_enabled, 1) ASC,
                 created_at ASC,
                 id ASC
-            """, (failed_account_id,)).fetchall()
+            """, (failed_account_id, failed_tag or "general")).fetchall()
             ranked: List[Dict[str, Any]] = []
             for r in candidates:
                 acc = dict(r)
+                acc_tag = str(acc.get("account_tag") or "general").strip().lower()
+                # Never promote isolated personal 'career' backups into non-career commercial pools
+                if failed_tag != "career" and acc_tag == "career":
+                    continue
                 if self.is_in_soak_period(acc, soak_hours=12.0):
                     continue
                 mode = acc.get("is_warmup_enabled", 1)
@@ -416,6 +426,9 @@ class AccountPoolManager:
             if not ranked:
                 for r in candidates:
                     acc = dict(r)
+                    acc_tag = str(acc.get("account_tag") or "general").strip().lower()
+                    if failed_tag != "career" and acc_tag == "career":
+                        continue
                     if not self.is_in_soak_period(acc, soak_hours=12.0):
                         ranked.append(acc)
                         break
@@ -750,37 +763,41 @@ class AccountPoolManager:
         """Counts cold outreach emails sent for this account since US Pacific midnight (excludes P2P warmup)."""
         pt_start_utc = get_pacific_day_start_utc_str()
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-        SELECT COUNT(*) as count FROM outreach 
-        WHERE account_id = ? AND status = 'sent' AND COALESCE(is_warmup, 0) = 0 AND sent_at >= ?
-        """, (account_id, pt_start_utc))
-        row = cursor.fetchone()
-        count = row["count"] if row else 0
-        conn.close()
-        return count
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT COUNT(*) as count FROM outreach 
+            WHERE account_id = ? AND status = 'sent' AND COALESCE(is_warmup, 0) = 0 AND sent_at >= ?
+            """, (account_id, pt_start_utc))
+            row = cursor.fetchone()
+            return row["count"] if row else 0
+        finally:
+            conn.close()
 
     def get_account_warmup_sent_today(self, account_id: int) -> int:
         """Counts P2P warmup sends/replies for this account since US Pacific midnight."""
         pt_start_utc = get_pacific_day_start_utc_str()
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-        SELECT COUNT(*) as count FROM outreach 
-        WHERE account_id = ? AND status = 'sent' AND is_warmup = 1 AND sent_at >= ?
-        """, (account_id, pt_start_utc))
-        row = cursor.fetchone()
-        count = row["count"] if row else 0
-        conn.close()
-        return count
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT COUNT(*) as count FROM outreach 
+            WHERE account_id = ? AND status = 'sent' AND is_warmup = 1 AND sent_at >= ?
+            """, (account_id, pt_start_utc))
+            row = cursor.fetchone()
+            return row["count"] if row else 0
+        finally:
+            conn.close()
 
     def get_account_by_id(self, account_id: int) -> Optional[Dict[str, Any]]:
         """Retrieves a specific account with live daily sending counts and limits."""
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM email_accounts WHERE id = ?", (account_id,))
-        row = cursor.fetchone()
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM email_accounts WHERE id = ?", (account_id,))
+            row = cursor.fetchone()
+        finally:
+            conn.close()
         if not row:
             return None
         acc = dict(row)
@@ -868,14 +885,16 @@ class AccountPoolManager:
           Silently bumps last_error_at without noisy logs or spamming Telegram.
         """
         conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("""
-        SELECT * FROM email_accounts 
-        WHERE status = 'auth_required'
-        ORDER BY id ASC
-        """)
-        accounts = [dict(r) for r in cursor.fetchall()]
-        conn.close()
+        try:
+            cursor = conn.cursor()
+            cursor.execute("""
+            SELECT * FROM email_accounts 
+            WHERE status = 'auth_required'
+            ORDER BY id ASC
+            """)
+            accounts = [dict(r) for r in cursor.fetchall()]
+        finally:
+            conn.close()
 
         if not accounts:
             return []
@@ -1033,10 +1052,15 @@ class AccountPoolManager:
             tagged = [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() == req_tag]
             if tagged:
                 return tagged
-            if req_tag == "career" and not allow_shared_fallback:
+            if not allow_shared_fallback:
                 return []
             return [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() in ("general", "", "agency")]
-        # General/agency pools never accidentally pull from isolated personal 'career' accounts
+        # Untargeted/general pools use general/agency inboxes first so dedicated campaign tags remain isolated
+        general_pool = [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() in ("general", "", "agency")]
+        if general_pool:
+            return general_pool
+        if not allow_shared_fallback:
+            return []
         return [a for a in accounts if str(a.get("account_tag") or "general").strip().lower() != "career"]
 
     _FREEMAIL_DOMAINS = frozenset({

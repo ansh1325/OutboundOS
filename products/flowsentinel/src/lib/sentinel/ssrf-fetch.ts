@@ -96,6 +96,9 @@ export function isBlockedIpAddress(rawIp: string): boolean {
     if ((words[0] & 0xff00) === 0xff00) return true; // multicast ff00::/8
     if (words[0] === 0x0100 && words[1] === 0 && words[2] === 0 && words[3] === 0) return true; // 100::/64 discard
     if (words[0] === 0x2001 && words[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+    if (words[0] === 0x2002) return true; // 6to4 IPv4-embedded tunnel (2002::/16)
+    if (words[0] === 0x2001 && words[1] === 0x0000) return true; // Teredo tunnel (2001::/32)
+    if (words[0] === 0x0064 && words[1] === 0xff9b && words[2] === 0x0001) return true; // NAT64 local-use (64:ff9b:1::/48)
     return false;
   }
 
@@ -104,6 +107,9 @@ export function isBlockedIpAddress(rawIp: string): boolean {
 
 export function validatePublicTargetUrl(rawUrl: string): URL {
   let candidate = (rawUrl || "").trim();
+  if (/^[a-z][a-z0-9+.-]*:/i.test(candidate) && !/^https?:\/\//i.test(candidate)) {
+    throw new Error("Only http:// and https:// URLs are allowed");
+  }
   if (!/^https?:\/\//i.test(candidate)) {
     candidate = `https://${candidate}`;
   }
@@ -144,7 +150,13 @@ export function createPinnedLookup(customLookup: DnsResolverFn = dns.lookup) {
     callback: (err: NodeJS.ErrnoException | null, address: string | dns.LookupAddress[], family?: number) => void,
   ): void => {
     const cleanHost = stripBrackets(hostname).replace(/\.+$/, "");
-    if (BLOCKED_HOSTNAMES.has(cleanHost) || cleanHost.endsWith(".local") || cleanHost.endsWith(".internal") || cleanHost.endsWith(".localhost")) {
+    if (
+      BLOCKED_HOSTNAMES.has(cleanHost) ||
+      cleanHost.endsWith(".local") ||
+      cleanHost.endsWith(".internal") ||
+      cleanHost.endsWith(".localhost") ||
+      cleanHost.endsWith(".arpa")
+    ) {
       callback(new Error(`SSRF blocked hostname: ${hostname}`), "");
       return;
     }
@@ -195,8 +207,14 @@ export async function safeFetchHtml(
 
   let currentUrl = validatePublicTargetUrl(rawUrl);
   const start = Date.now();
+  const wallDeadline = start + Math.max(timeoutMs * 2, timeoutMs + 3000);
 
   for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const remainingWallMs = wallDeadline - Date.now();
+    if (remainingWallMs <= 0) {
+      throw new Error("Target inspection exceeded overall wall-clock timeout");
+    }
+    const hopTimeoutMs = Math.min(timeoutMs, remainingWallMs);
     const resp = await new Promise<{
       statusCode: number;
       headers: http.IncomingHttpHeaders;
@@ -205,6 +223,20 @@ export async function safeFetchHtml(
       tlsDaysRemaining: number | null;
     }>((resolve, reject) => {
       const mod = currentUrl.protocol === "https:" ? https : http;
+      let settled = false;
+      const finish = (err?: Error, val?: {
+        statusCode: number;
+        headers: http.IncomingHttpHeaders;
+        body: string;
+        tlsValid: boolean | null;
+        tlsDaysRemaining: number | null;
+      }) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(hardTimer);
+        if (err) reject(err);
+        else if (val) resolve(val);
+      };
       const req = mod.request(
         {
           protocol: currentUrl.protocol,
@@ -213,7 +245,7 @@ export async function safeFetchHtml(
           path: `${currentUrl.pathname}${currentUrl.search}`,
           method: "GET",
           lookup: lookupHook as unknown as typeof dns.lookup,
-          timeout: timeoutMs,
+          timeout: hopTimeoutMs,
           headers: {
             "User-Agent": "FlowSentinel-Check/1.0 (+https://flowsentinel.io)",
             Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
@@ -241,14 +273,14 @@ export async function safeFetchHtml(
 
           if (status >= 300 && status < 400 && headers.location) {
             res.destroy();
-            resolve({ statusCode: status, headers, body: "", tlsValid, tlsDaysRemaining });
+            finish(undefined, { statusCode: status, headers, body: "", tlsValid, tlsDaysRemaining });
             return;
           }
 
           const ct = String(headers["content-type"] || "").toLowerCase();
           if (ct && !ct.includes("text/html") && !ct.includes("application/xhtml") && !ct.includes("text/plain")) {
             res.destroy();
-            reject(new Error(`Rejected non-HTML content-type before reading body: ${ct}`));
+            finish(new Error(`Rejected non-HTML content-type before reading body: ${ct}`));
             return;
           }
 
@@ -258,13 +290,13 @@ export async function safeFetchHtml(
             total += chunk.length;
             if (total > maxBytes) {
               res.destroy();
-              reject(new Error("Response exceeded 1.5 MB byte limit"));
+              finish(new Error("Response exceeded 1.5 MB byte limit"));
               return;
             }
             chunks.push(chunk);
           });
           res.on("end", () => {
-            resolve({
+            finish(undefined, {
               statusCode: status,
               headers,
               body: Buffer.concat(chunks).toString("utf8"),
@@ -272,15 +304,20 @@ export async function safeFetchHtml(
               tlsDaysRemaining,
             });
           });
-          res.on("error", (e) => reject(e));
+          res.on("error", (e) => finish(e));
         },
       );
 
+      const hardTimer = setTimeout(() => {
+        req.destroy();
+        finish(new Error("Target request timed out"));
+      }, hopTimeoutMs);
+
       req.on("timeout", () => {
         req.destroy();
-        reject(new Error("Target request timed out"));
+        finish(new Error("Target request timed out"));
       });
-      req.on("error", (e) => reject(e));
+      req.on("error", (e) => finish(e));
       req.end();
     });
 

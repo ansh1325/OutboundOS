@@ -1,11 +1,15 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
-export function AuthForm({ initialMode = "login" }: { initialMode?: "login" | "signup" }) {
+export function AuthForm({ initialMode = "login", selectedPlan }: { initialMode?: "login" | "signup"; selectedPlan?: "starter" | "growth" }) {
   const router = useRouter();
   const [mode, setMode] = useState<"login" | "signup">(initialMode);
+
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [workspaceName, setWorkspaceName] = useState("");
@@ -34,7 +38,7 @@ export function AuthForm({ initialMode = "login" }: { initialMode?: "login" | "s
         setError(data.error || "Authentication failed");
         return;
       }
-      router.push("/dashboard");
+      router.push(selectedPlan ? `/dashboard?intentPlan=${selectedPlan}` : "/dashboard");
       router.refresh();
     } catch {
       setError("Network error during authentication");
@@ -50,21 +54,31 @@ export function AuthForm({ initialMode = "login" }: { initialMode?: "login" | "s
           {mode === "signup" ? "Create your FlowSentinel workspace" : "Sign in to FlowSentinel"}
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          Self-serve automated monitoring — live in under 60 seconds.
+          {selectedPlan
+            ? `Selected ${selectedPlan.toUpperCase()} tier — activate inside your dashboard in 1 click.`
+            : "Self-serve automated monitoring — live in under 60 seconds."}
         </p>
       </div>
 
       <div className="flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
         <button
           type="button"
-          onClick={() => setMode("login")}
+          aria-pressed={mode === "login"}
+          onClick={() => {
+            setMode("login");
+            setError("");
+          }}
           className={`flex-1 py-2 rounded-lg transition ${mode === "login" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"}`}
         >
           Sign In
         </button>
         <button
           type="button"
-          onClick={() => setMode("signup")}
+          aria-pressed={mode === "signup"}
+          onClick={() => {
+            setMode("signup");
+            setError("");
+          }}
           className={`flex-1 py-2 rounded-lg transition ${mode === "signup" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"}`}
         >
           Create Free Account
@@ -87,6 +101,7 @@ export function AuthForm({ initialMode = "login" }: { initialMode?: "login" | "s
               <input
                 id="authName"
                 type="text"
+                autoComplete="name"
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -117,6 +132,7 @@ export function AuthForm({ initialMode = "login" }: { initialMode?: "login" | "s
           <input
             id="authEmail"
             type="email"
+            autoComplete="email"
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -132,6 +148,7 @@ export function AuthForm({ initialMode = "login" }: { initialMode?: "login" | "s
           <input
             id="authPass"
             type="password"
+            autoComplete={mode === "signup" ? "new-password" : "current-password"}
             required
             minLength={8}
             value={password}

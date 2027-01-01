@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { acquireWorkspaceLock, getDb } from "@/db";
-import { checkRuns, monitors } from "@/db/schema";
+import { checkRuns, monitors, workspaces } from "@/db/schema";
 import { verifyTimingSafeSecret } from "@/lib/security/origin";
 import { dispatchIncidentAlerts } from "@/lib/sentinel/alerts";
-import { analyzeConversionFunnel } from "@/lib/sentinel/analyze-funnel";
+import { analyzeConversionFunnel, buildFailingDiagnostic } from "@/lib/sentinel/analyze-funnel";
 import { appendAuditLedgerTx } from "@/lib/sentinel/ledger";
 
 export async function POST(req: Request) {
@@ -20,11 +20,31 @@ export async function POST(req: Request) {
   }
 
   const db = await getDb();
-  const activeMonitors = await db
-    .select()
+  const nowMs = Date.now();
+  const candidates = await db
+    .select({
+      id: monitors.id,
+      workspaceId: monitors.workspaceId,
+      name: monitors.name,
+      targetUrl: monitors.targetUrl,
+      checkDnsAuth: monitors.checkDnsAuth,
+      lastStatus: monitors.lastStatus,
+      lastCheckedAt: monitors.lastCheckedAt,
+      checkIntervalMinutes: workspaces.checkIntervalMinutes,
+    })
     .from(monitors)
+    .innerJoin(workspaces, eq(monitors.workspaceId, workspaces.id))
     .where(eq(monitors.isActive, true))
-    .limit(30);
+    .orderBy(sql`${monitors.lastCheckedAt} ASC NULLS FIRST`)
+    .limit(100);
+
+  const activeMonitors = candidates
+    .filter((mon) => {
+      if (!mon.lastCheckedAt) return true;
+      const intervalMs = Math.max(1, Number(mon.checkIntervalMinutes || 15)) * 60_000;
+      return nowMs - new Date(mon.lastCheckedAt).getTime() >= intervalMs;
+    })
+    .slice(0, 30);
 
   let checked = 0;
   let alertsSent = 0;
@@ -34,10 +54,16 @@ export async function POST(req: Request) {
     const batch = activeMonitors.slice(i, i + BATCH_SIZE);
     const results = await Promise.allSettled(
       batch.map(async (mon) => {
-        const diag = await analyzeConversionFunnel(mon.targetUrl, {
-          checkDnsAuth: mon.checkDnsAuth,
-          timeoutMs: 4000,
-        });
+        const startedAt = Date.now();
+        let diag;
+        try {
+          diag = await analyzeConversionFunnel(mon.targetUrl, {
+            checkDnsAuth: mon.checkDnsAuth,
+            timeoutMs: 4000,
+          });
+        } catch (err) {
+          diag = buildFailingDiagnostic(mon.targetUrl, err, Date.now() - startedAt);
+        }
 
         const shouldAlert = diag.status !== "healthy" && mon.lastStatus !== diag.status;
         let dispatched = 0;
@@ -98,5 +124,5 @@ export async function POST(req: Request) {
     }
   }
 
-  return NextResponse.json({ ok: true, checked, alertsSent });
+  return NextResponse.json({ ok: true, checked, alertsSent }, { headers: { "Cache-Control": "no-store" } });
 }

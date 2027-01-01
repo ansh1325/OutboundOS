@@ -1,5 +1,5 @@
 import re
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 
 BANNED_SOCIAL_SLOP = (
@@ -44,6 +44,7 @@ def build_social_touch_copy(
     step: int = 1,
     offer_mode: str = "flowsentinel",
     app_base_url: str = "https://flowsentinel.io",
+    campaign_profile: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, str]:
     """
     Generates platform-native conversational outreach copy:
@@ -72,12 +73,19 @@ def build_social_touch_copy(
             from database import get_connection
             conn = get_connection()
             try:
+                modes = ["social_content"]
+                if campaign_profile and campaign_profile.get("mode"):
+                    modes.append(str(campaign_profile["mode"]))
+                else:
+                    modes.append("missed_call_restoration")
+                ph_m = ",".join("?" for _ in modes)
                 row = conn.execute(
-                    """
+                    f"""
                     SELECT sample_quote, content FROM second_brain_memory
-                    WHERE category = 'winning_hook' AND campaign_mode IN ('social_content', 'missed_call_restoration')
+                    WHERE category = 'winning_hook' AND campaign_mode IN ({ph_m})
                     ORDER BY performance_score DESC, id DESC LIMIT 1
-                    """
+                    """,
+                    tuple(modes),
                 ).fetchone()
                 if row:
                     txt = (row["sample_quote"] or row["content"] or "").strip()
@@ -88,15 +96,32 @@ def build_social_touch_copy(
             pass
         return ""
 
+    eff_offer = offer_mode
+    custom_offer_txt = ""
+    if campaign_profile:
+        if campaign_profile.get("is_restoration"):
+            eff_offer = "missed_call_restoration"
+        elif campaign_profile.get("trial_url") or campaign_profile.get("proof_url"):
+            app_base_url = (campaign_profile.get("trial_url") or campaign_profile.get("proof_url") or app_base_url).strip()
+        custom_offer_txt = str(campaign_profile.get("offer") or "").strip()[:140]
+        if not campaign_profile.get("is_restoration") and custom_offer_txt and "flowsentinel" not in custom_offer_txt.lower():
+            eff_offer = "campaign_offer"
+
     if step == 1:
         learned = _get_top_learned_angle()
-        if offer_mode == "flowsentinel":
+        if eff_offer == "flowsentinel":
             core = (
                 f"{greet} — {hook}. "
                 f"quick question: do you already get alerted if your contact form, booking embed, or email DMARC quietly drops a lead after a deploy? "
                 f"nothing changes on your site, zero scripts to install."
             )
             angle = "flowsentinel_learned_q" if learned else "flowsentinel_hook_q"
+        elif eff_offer == "campaign_offer":
+            core = (
+                f"{greet} — {hook}. "
+                f"quick question: are you looking at anything right now around {custom_offer_txt.lower()}?"
+            )
+            angle = f"{campaign_profile.get('mode', 'b2b')}_learned_q" if learned else f"{campaign_profile.get('mode', 'b2b')}_hook_q"
         else:
             core = (
                 f"{greet} — {hook}. "
@@ -112,19 +137,32 @@ def build_social_touch_copy(
             return {"action_type": "connect_note", "message_body": core, "angle_tag": angle}
         return {"action_type": "dm", "message_body": core[:450], "angle_tag": angle}
 
-    proof_link = f"{app_base_url.rstrip('/')}/?url={web}" if web else f"{app_base_url.rstrip('/')}/#proof"
+    proof_link = f"{app_base_url.rstrip('/')}/?url={web}" if (web and eff_offer == "flowsentinel") else app_base_url.rstrip('/')
     if step == 2:
-        body = (
-            f"{greet} quick follow up — most ping tools still say 200 OK green even when a form or DMARC record breaks. "
-            f"want me to drop the free 20-sec check snapshot for {co}?"
-        )
+        if eff_offer == "flowsentinel":
+            body = (
+                f"{greet} quick follow up — most ping tools still say 200 OK green even when a form or DMARC record breaks. "
+                f"want me to drop the free 20-sec check snapshot for {co}?"
+            )
+        else:
+            snippet_offer = custom_offer_txt or "our workflow setup"
+            body = (
+                f"{greet} quick follow up — teams we work with usually test {snippet_offer.lower()[:90]} in under 10 minutes with zero workflow changes. "
+                f"worth sending over a quick 1-min look for {co}?"
+            )
         return {"action_type": "dm", "message_body": body[:420], "angle_tag": "social_fu_2"}
 
     if step == 3:
-        body = f"here's the direct 20s self-check if helpful anytime (no signup needed): {proof_link}"
+        if eff_offer == "flowsentinel":
+            body = f"here's the direct 20s self-check if helpful anytime (no signup needed): {proof_link}"
+        else:
+            body = f"here's the direct walkthrough/link for {co} if useful anytime: {proof_link}"
         return {"action_type": "dm", "message_body": body[:420], "angle_tag": "social_fu_3"}
 
-    body = f"last ping from me — keeping that check open if you ever want automatic form & checkout alerts for {co}. wishing you a strong week!"
+    if eff_offer == "flowsentinel":
+        body = f"last ping from me — keeping that check open if you ever want automatic form & checkout alerts for {co}. wishing you a strong week!"
+    else:
+        body = f"last ping from me — keeping the door open if {co} ever wants to explore this later. wishing you a strong week!"
     return {"action_type": "dm", "message_body": body[:420], "angle_tag": "social_fu_4_close"}
 
 

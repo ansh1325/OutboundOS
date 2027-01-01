@@ -817,7 +817,23 @@ class IMAPPoller:
                             or cand_clean.startswith(("mailer-daemon@", "postmaster@", "noreply@", "no-reply@"))
                         ):
                             continue
-                        cursor.execute("SELECT id, company_name, email FROM leads WHERE lower(email) = ?", (cand_clean,))
+                        poll_id_match = account.get("id")
+                        cursor.execute(
+                            """
+                            SELECT l.id, l.company_name, l.email
+                            FROM leads l
+                            WHERE lower(l.email) = ?
+                            ORDER BY
+                                CASE WHEN EXISTS (
+                                    SELECT 1 FROM outreach o
+                                    WHERE o.lead_id = l.id AND o.account_id = ? AND o.status = 'sent' AND COALESCE(o.is_warmup, 0) = 0
+                                ) THEN 0 ELSE 1 END ASC,
+                                CASE WHEN l.assigned_account_id = ? THEN 0 ELSE 1 END ASC,
+                                l.id DESC
+                            LIMIT 1
+                            """,
+                            (cand_clean, poll_id_match, poll_id_match),
+                        )
                         row = cursor.fetchone()
                         if row:
                             matched_lead = dict(row)

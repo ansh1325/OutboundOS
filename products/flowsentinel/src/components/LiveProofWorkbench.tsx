@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { FunnelDiagnosticResult } from "@/lib/sentinel/analyze-funnel";
 
@@ -104,10 +104,19 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
   const [copiedLink, setCopiedLink] = useState(false);
   const [result, setResult] = useState<FunnelDiagnosticResult>(SAMPLE_PROOFS["saas-pricing"]);
   const [isSample, setIsSample] = useState(!initialUrl);
+  const abortRef = useRef<AbortController | null>(null);
 
   async function runScan(target: string) {
     const clean = target.trim();
-    if (!clean) return;
+    if (!clean) {
+      setErrorMsg("Enter a public URL or domain first (e.g. https://yourdomain.com/pricing).");
+      return;
+    }
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setLoading(true);
     setErrorMsg("");
     try {
@@ -115,18 +124,23 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: clean }),
+        signal: ctrl.signal,
       });
       const data = (await resp.json()) as { ok?: boolean; result?: FunnelDiagnosticResult; error?: string };
+      if (ctrl.signal.aborted) return;
       if (!resp.ok || !data.result) {
         setErrorMsg(data.error || "Unable to inspect that URL right now.");
       } else {
         setResult(data.result);
         setIsSample(false);
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
       setErrorMsg("Network timeout while reaching target URL.");
     } finally {
-      setLoading(false);
+      if (abortRef.current === ctrl) {
+        setLoading(false);
+      }
     }
   }
 
@@ -134,6 +148,7 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
     if (initialUrl) {
       void runScan(initialUrl);
     }
+    return () => abortRef.current?.abort();
   }, [initialUrl]);
 
   const badgeClass =
@@ -156,7 +171,10 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
           <span className="text-slate-600 font-semibold">Sample workbenches:</span>
           <button
             type="button"
+            aria-pressed={isSample && result.companyName === SAMPLE_PROOFS["saas-pricing"].companyName}
             onClick={() => {
+              abortRef.current?.abort();
+              setLoading(false);
               setResult(SAMPLE_PROOFS["saas-pricing"]);
               setIsSample(true);
               setErrorMsg("");
@@ -167,7 +185,10 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
           </button>
           <button
             type="button"
+            aria-pressed={isSample && result.companyName === SAMPLE_PROOFS["dtc-store"].companyName}
             onClick={() => {
+              abortRef.current?.abort();
+              setLoading(false);
               setResult(SAMPLE_PROOFS["dtc-store"]);
               setIsSample(true);
               setErrorMsg("");
@@ -229,11 +250,19 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
             </span>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 const targetShare = `${window.location.origin}/?url=${encodeURIComponent(result.targetUrl)}`;
-                void navigator.clipboard?.writeText(targetShare);
-                setCopiedLink(true);
-                setTimeout(() => setCopiedLink(false), 2000);
+                try {
+                  if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(targetShare);
+                    setCopiedLink(true);
+                    setTimeout(() => setCopiedLink(false), 2000);
+                  } else {
+                    setErrorMsg("Clipboard access unavailable in this browser context.");
+                  }
+                } catch {
+                  setErrorMsg("Could not copy link — copy URL manually from browser bar.");
+                }
               }}
               className="px-2.5 py-1 rounded-full border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800"
             >
@@ -242,7 +271,7 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
           </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
           <div className="bg-white border border-slate-200 rounded-lg p-3">
             <div className="text-slate-600">HTML Forms</div>
             <div className="font-bold text-slate-900 text-sm mt-0.5">
@@ -250,7 +279,19 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
             </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-lg p-3">
-            <div className="text-slate-600">Booking / Lead Widgets</div>
+            <div className="text-slate-600">SSL / TLS Cert</div>
+            <div className="font-bold text-slate-900 text-sm mt-0.5">
+              {result.tlsValid === false
+                ? "Invalid"
+                : result.tlsDaysRemaining !== null
+                  ? `Valid (${result.tlsDaysRemaining}d)`
+                  : result.tlsValid
+                    ? "Valid"
+                    : "HTTP / N/A"}
+            </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-lg p-3">
+            <div className="text-slate-600">Booking Widgets</div>
             <div className="font-bold text-slate-900 text-sm mt-0.5">
               {result.bookingWidgets.length > 0 ? result.bookingWidgets.join(", ") : "None detected"}
             </div>
@@ -262,10 +303,23 @@ export function LiveProofWorkbench({ initialUrl = "" }: { initialUrl?: string })
             </div>
           </div>
           <div className="bg-white border border-slate-200 rounded-lg p-3">
-            <div className="text-slate-600">Email DNS (MX / SPF / DMARC)</div>
+            <div className="text-slate-600">Tracking Pixels</div>
             <div className="font-bold text-slate-900 text-sm mt-0.5">
-              {result.dnsAuth.hasSpf && result.dnsAuth.hasDmarc ? "Verified" : "Needs attention"}
+              {result.trackingTags.length > 0 ? result.trackingTags.join(", ") : "None detected"}
             </div>
+          </div>
+          <div className="bg-white border border-slate-200 rounded-lg p-3">
+            <div className="text-slate-600">MX / SPF / DMARC</div>
+            <div className="font-bold text-slate-900 text-sm mt-0.5">
+              {result.dnsAuth.hasMx && result.dnsAuth.hasSpf && result.dnsAuth.hasDmarc
+                ? "Verified"
+                : result.dnsAuth.hasSpf || result.dnsAuth.hasDmarc
+                  ? "Partial"
+                  : "Needs attention"}
+            </div>
+            {result.dnsAuth.mxRecords.length > 0 && (
+              <div className="font-mono text-[10px] text-slate-600 truncate mt-0.5">{result.dnsAuth.mxRecords[0]}</div>
+            )}
           </div>
         </div>
 

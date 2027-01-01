@@ -1,8 +1,16 @@
 import crypto from "node:crypto";
-import { asc, eq, gt, and } from "drizzle-orm";
+import { promisify } from "node:util";
+import { asc, eq, gt, lt, and } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { getDb } from "@/db";
 import { sessions, users, workspaceMembers, workspaces } from "@/db/schema";
+
+const scryptAsync = promisify(crypto.scrypt) as (
+  password: string | Buffer,
+  salt: string | Buffer,
+  keylen: number,
+  options?: crypto.ScryptOptions,
+) => Promise<Buffer>;
 
 const COOKIE_NAME = "fs_session";
 const SESSION_DAYS = 14;
@@ -16,28 +24,28 @@ function getAuthSecret(): string {
   return "flowsentinel-local-dev-secret-change-in-prod";
 }
 
-export function hashPassword(password: string): string {
+export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString("hex");
-  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
-  return `${salt}:${derived}`;
+  const derived = await scryptAsync(password, salt, 64, { N: 16384, r: 8, p: 1 });
+  return `${salt}:${derived.toString("hex")}`;
 }
 
 const DUMMY_PASSWORD_HASH =
   "00000000000000000000000000000000:00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
 
-export function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
+export async function verifyPassword(password: string, storedHash: string | null | undefined): Promise<boolean> {
   const parts = String(storedHash || DUMMY_PASSWORD_HASH).split(":");
   if (parts.length !== 2) return false;
   const [salt, hexHash] = parts;
   if (!salt || !hexHash) return false;
   const expected = Buffer.from(hexHash, "hex");
-  const actual = crypto.scryptSync(password, salt, 64);
+  const actual = await scryptAsync(password, salt, 64, { N: 16384, r: 8, p: 1 });
   if (expected.length !== actual.length) return false;
   return crypto.timingSafeEqual(expected, actual);
 }
 
-export function verifyDummyPasswordWork(password: string): void {
-  verifyPassword(password, DUMMY_PASSWORD_HASH);
+export async function verifyDummyPasswordWork(password: string): Promise<void> {
+  await verifyPassword(password, DUMMY_PASSWORD_HASH);
 }
 
 function hashSessionToken(token: string): string {
@@ -66,6 +74,7 @@ export async function createSessionForUser(userId: string): Promise<{ cookieValu
   const rawToken = crypto.randomBytes(32).toString("hex");
   const tokenHash = hashSessionToken(rawToken);
   const expiresAt = new Date(Date.now() + SESSION_DAYS * 86400 * 1000);
+  await db.delete(sessions).where(lt(sessions.expiresAt, new Date())).catch(() => undefined);
   await db.insert(sessions).values({
     userId,
     tokenHash,

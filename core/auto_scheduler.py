@@ -110,7 +110,7 @@ class AutoScheduler:
         """Returns persistent 60-day Feb 25, 2027 client checkpoint status."""
         cp_date = (get_system_state("client_checkpoint_date", self.DEFAULT_CLIENT_CHECKPOINT_DATE) or self.DEFAULT_CLIENT_CHECKPOINT_DATE).strip()
         cp_status = (get_system_state("client_checkpoint_status", "active") or "active").strip().lower()
-        today_iso = (today_override or datetime.now().date().isoformat()).strip()
+        today_iso = (today_override or datetime.now(PACIFIC_TZ).date().isoformat()).strip()
         return {
             "date": cp_date,
             "status": cp_status,
@@ -150,7 +150,7 @@ class AutoScheduler:
                     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
                 try:
                     subprocess.Popen(
-                        [py_exe, "-c", f"import time, subprocess; time.sleep(1.0); subprocess.run([{py_exe!r}, {str(runner)!r}, '--stop'], check=False)"],
+                        [py_exe, "-c", f"import time, subprocess; time.sleep(1.0); subprocess.run([{py_exe!r}, {str(runner)!r}, '--stop'], check=False, creationflags={flags})"],
                         cwd=str(BASE_DIR),
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.DEVNULL,
@@ -276,7 +276,7 @@ class AutoScheduler:
         if get_kill_switch_status():
             return False
         cp = self.get_client_checkpoint_state()
-        if cp["status"] in ("awaiting_decision", "shutdown_no"):
+        if cp["status"] in ("awaiting_decision", "shutdown_no", "shutdown_no_client"):
             return False
         if cp["due_now"] and cp["status"] == "active":
             return False
@@ -298,15 +298,20 @@ class AutoScheduler:
                 return True
 
             # If same day, check if pool still has remaining quota and wave retry pacing elapsed
-            from core.account_pool import account_pool
-            pool_summary = account_pool.get_pool_summary()
+            try:
+                from core.account_pool import account_pool
+                pool_summary = account_pool.get_pool_summary()
+            except Exception as pool_err:
+                print(f"[AutoScheduler] Fail-closed: pool summary check failed ({pool_err}); deferring wave.")
+                return False
             min_wave_gap = 0.65 if self._held_retry_until is not None else 3.0
             if pool_summary.get("remaining_capacity", 0) > 0 and elapsed_minutes >= min_wave_gap:
                 return True
 
             return elapsed_minutes >= (20.0 * 60.0)
-        except Exception:
-            return True
+        except Exception as sched_err:
+            print(f"[AutoScheduler] Fail-closed: should_run_today parse error ({sched_err}).")
+            return False
 
     @staticmethod
     def _elapsed_hours_since(state_key: str, min_hours: float = 6.0) -> bool:
@@ -465,10 +470,10 @@ class AutoScheduler:
     async def trigger_cycle_now(self, trigger_source: str = "auto") -> Dict[str, Any]:
         """Executes warmup, lead replenishment (buffer-aware), cold sequence dispatch, and recovery."""
         cp_chk = self.get_client_checkpoint_state()
-        if cp_chk["status"] in ("awaiting_decision", "shutdown_no") or (cp_chk["due_now"] and cp_chk["status"] == "active"):
+        if cp_chk["status"] in ("awaiting_decision", "shutdown_no", "shutdown_no_client") or (cp_chk["due_now"] and cp_chk["status"] == "active"):
             await self._maybe_prompt_60d_client_checkpoint()
             return {"status": "paused_for_60d_checkpoint", "checkpoint": self.get_client_checkpoint_state()}
-        if self._cycle_lock.locked() and trigger_source in ("scheduled_24h", "boot_catchup", "account_pool_updated", "account_resumed", "manual_override"):
+        if self._cycle_lock.locked():
             return {"status": "already_running", "trigger": trigger_source}
 
         async with self._cycle_lock:
@@ -641,6 +646,7 @@ class AutoScheduler:
                 )
                 if not should_replenish:
                     return 0
+                prev_replenish = (get_system_state("last_replenish_run", "") or "").strip()
                 set_system_state("last_replenish_run", now_str)
                 total_added = 0
                 for cid, camp_threshold, current_buf in camp_plans:
@@ -667,13 +673,17 @@ class AutoScheduler:
                 set_system_state("last_replenish_run", datetime.now().isoformat())
                 print("[AutoScheduler] Lead replenishment wave timeboxed cleanly; wrapping.")
             except Exception as e:
+                if total_added == 0:
+                    set_system_state("last_replenish_run", prev_replenish)
+                else:
+                    set_system_state("last_replenish_run", datetime.now().isoformat())
                 print(f"[AutoScheduler] Lead replenishment notice: {e}")
             return 0
 
     async def _run_autonomous_background_jobs(self, now_str: str, include_warmup_and_replenish: bool = False):
         """Runs quota-independent self-healing (warmup, bounce rescue, reactivation, SecondBrain, lead buffer)."""
         cp_bg = self.get_client_checkpoint_state()
-        if cp_bg["status"] in ("awaiting_decision", "shutdown_no") or (cp_bg["due_now"] and cp_bg["status"] == "active"):
+        if cp_bg["status"] in ("awaiting_decision", "shutdown_no", "shutdown_no_client") or (cp_bg["due_now"] and cp_bg["status"] == "active"):
             return
         if include_warmup_and_replenish:
             if self._hours_since_state("last_warmup_run", min_hours=4.0):

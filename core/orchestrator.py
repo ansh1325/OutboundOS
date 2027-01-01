@@ -27,28 +27,48 @@ class GTMOrchestrator:
         location: str = "",
         lead_limit: int = 5,
         auto_send_first_email: bool = False,
-        progress_callback = None
+        progress_callback = None,
+        existing_campaign_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
         Executes the human-first plain-text GTM cycle:
-        Plan -> Discover -> Verify Email -> Crawl4AI -> Agent-Reach -> Audit Pain Points -> Draft 8-Day Sequence -> Build Sales Dossier
+        Plan -> Discover -> Verify Email -> Crawl -> Agent-Reach -> Audit Pain Points -> draft sequence -> Build Sales Dossier
         """
         async def notify(stage: str, message: str):
             print(f"[{stage.upper()}] {message}")
             if progress_callback:
                 await progress_callback(stage, message)
 
-        # 1. Strategy & Planning Node
-        await notify("planning", f"Planning anti-spam outreach strategy for: {offer[:35]}...")
-        strategy = await generate_gtm_strategy(offer, icp, location)
-        
-        campaign_id = save_campaign(
-            offer=offer,
-            icp=icp,
-            location=location,
-            name=f"{icp} - {offer[:25]}",
-            strategy=strategy
-        )
+        # 1. Strategy & Planning Node (reuse existing campaign cleanly when launch_hunter=True)
+        if existing_campaign_id is not None:
+            campaign_id = int(existing_campaign_id)
+            from database import get_connection
+            conn_c = get_connection()
+            try:
+                row_c = conn_c.execute("SELECT * FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
+            finally:
+                conn_c.close()
+            raw_strat = dict(row_c).get("strategy_json") if row_c else "{}"
+            try:
+                strategy = json.loads(raw_strat) if isinstance(raw_strat, str) and raw_strat.strip() else (raw_strat if isinstance(raw_strat, dict) else {})
+            except Exception:
+                strategy = {}
+            if not strategy.get("search_queries"):
+                gen_s = await generate_gtm_strategy(offer, icp, location)
+                strategy = {**(gen_s if isinstance(gen_s, dict) else {}), **strategy}
+        else:
+            await notify("planning", f"Planning anti-spam outreach strategy for: {offer[:35]}...")
+            strategy = await generate_gtm_strategy(offer, icp, location)
+            campaign_id = save_campaign(
+                offer=offer,
+                icp=icp,
+                location=location,
+                name=f"{icp} - {offer[:25]}",
+                strategy=strategy
+            )
+
+        from core.campaign_profile import resolve_campaign_profile
+        camp_prof = resolve_campaign_profile(campaign_id=campaign_id, icp=icp, offer=offer, location=location, strategy_json=strategy)
 
         # 2. Lead Discovery Node
         search_queries = strategy.get("search_queries") or [f"{icp} {location}"]
@@ -80,7 +100,7 @@ class GTMOrchestrator:
                     await notify("crawling", f"Skipped {company_name} ({lead_info['email']}): Zero MX records found. Deliverability protected.")
                     continue
 
-                # Crawl website using Crawl4AI
+                # Crawl website using BloodBrowser / Crawl4AI
                 crawl_data = await crawl_website(website)
 
                 # Inspect genuine multi-channel social footprint using Agent-Reach discovery
@@ -120,10 +140,8 @@ class GTMOrchestrator:
                     score_breakdown=audit_result["score_breakdown"]
                 )
 
-                # 4. Generate Plain-Text Sequence (1 Initial + 4 Follow-Ups over 15 Days; 3 for job_search)
+                # 4. Generate Plain-Text Sequence (respecting campaign rules & mode)
                 strat_json_str = json.dumps(strategy) if isinstance(strategy, dict) else "{}"
-                from core.campaign_profile import resolve_campaign_profile
-                camp_prof = resolve_campaign_profile(campaign_id=campaign_id, icp=icp, offer=offer, location=location, strategy_json=strategy)
                 await notify("copywriting", f"Drafting {camp_prof['max_cold_touches']}-touch high-converting sequence for {company_name}...")
                 primary_pain = audit_result.get("identified_pain_points", ["friction in mobile client intake"])[0]
                 seq = await generate_safe_sequence(
@@ -135,6 +153,7 @@ class GTMOrchestrator:
                     icp=icp,
                     strategy_json=strat_json_str,
                     location=location,
+                    campaign_id=campaign_id,
                 )
 
                 # Save spaced sequence steps (Touch 1 to Touch 5: Days 1, 3, 7, 11, 15; 3 for job_search)
@@ -167,7 +186,11 @@ class GTMOrchestrator:
                 if auto_send_first_email and lead_info["email"]:
                     from core.timezone_helper import is_within_prospect_business_hours
                     in_window, _tz_desc = is_within_prospect_business_hours(location, allow_sundays=camp_prof["allow_sundays"])
-                    if in_window and safe_mailer.can_send_today():
+                    if in_window and safe_mailer.can_send_today(
+                        allowed_account_ids=camp_prof["allowed_account_ids"],
+                        account_tag=camp_prof["account_tag"],
+                        allow_shared_fallback=camp_prof["allow_shared_fallback"],
+                    ):
                         from core.sales_qa_gate import sales_qa_gate
                         qa_subj, qa_body, qa_rep = await sales_qa_gate.ensure_send_ready(
                             seq["subject"],

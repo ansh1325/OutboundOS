@@ -543,6 +543,7 @@ async def generate_safe_sequence(
     extra_context: Optional[Dict[str, Any]] = None,
     strategy_json: Any = None,
     location: str = "",
+    campaign_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Generates a plain-text cold email sequence:
@@ -550,7 +551,13 @@ async def generate_safe_sequence(
     """
     from core.campaign_profile import resolve_campaign_profile
     from core.campaign_media import extract_campaign_rules
-    profile = resolve_campaign_profile(icp=icp or "", offer=offer or "", location=location or "", strategy_json=strategy_json)
+    profile = resolve_campaign_profile(
+        campaign_id=campaign_id,
+        icp=icp or "",
+        offer=offer or "",
+        location=location or "",
+        strategy_json=strategy_json,
+    )
     rules_seq = extract_campaign_rules(strategy_json)
     custom_rule_parts = []
     if rules_seq.get("why_now_hook"):
@@ -567,7 +574,7 @@ async def generate_safe_sequence(
     first_name = _safe_first_name(decision_maker, company_name=company_name)
     salutation = _safe_company_greeting(company_name, first_name)
 
-    if profile["is_job_search"] or profile["is_general_b2b"]:
+    if profile["is_job_search"] or profile["is_general_b2b"] or profile.get("is_self_serve_saas"):
         role_desc = (
             "engineering candidate / builder reaching out about internships or full-time roles"
             if profile["is_job_search"]
@@ -657,9 +664,12 @@ Return ONLY valid JSON with keys: "subject", "step_1", "step_2", "step_3", "step
         "benchmark": f"Focus on peer comparison: {peer_benchmark_text}."
     }.get(angle, f"Focus on the specific friction discovered during site crawl.")
 
-    # Fetch live heuristics from Second Brain (Groq Reinforcement Learning Loop)
+    # Fetch live heuristics from Second Brain scoped cleanly to campaign_id & mode
     from core.feedback_loop import second_brain
-    second_brain_directives = second_brain.get_second_brain_heuristics()
+    second_brain_directives = second_brain.get_second_brain_heuristics(
+        campaign_id=profile.get("campaign_id"),
+        mode=profile.get("mode"),
+    )
 
     prompt = f"""
 You are the world's elite B2B cold outreach copywriter (25%+ reply rate, 0% spam score).
@@ -833,9 +843,10 @@ async def generate_dynamic_touch1(
     retired_tags = set()
     try:
         from core.revops_intel import revops_intel
-        retired_tags = set(revops_intel.get_retired_angles(min_sends=50))
-        if is_water:
-            winner_tag = revops_intel.get_winning_angle(min_replies=2)
+        cid_scope = profile.get("campaign_id")
+        retired_tags = set(revops_intel.get_retired_angles(min_sends=50, campaign_id=cid_scope))
+        if is_water or cid_scope:
+            winner_tag = revops_intel.get_winning_angle(min_replies=2, campaign_id=cid_scope)
     except Exception:
         winner_tag = None
 

@@ -64,12 +64,13 @@ def enable_always_on():
 
     # Enforce AC & DC (battery) powercfg policies so Wi-Fi & CPU never disconnect in Standby
     try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         for idx_cmd in ("/setacvalueindex", "/setdcvalueindex"):
             # Networking connectivity in Standby: 1 = Enabled
-            subprocess.run(["powercfg", idx_cmd, "SCHEME_CURRENT", "SUB_NONE", "f15576e8-98b7-4186-b944-eafa664402d9", "1"], capture_output=True)
+            subprocess.run(["powercfg", idx_cmd, "SCHEME_CURRENT", "SUB_NONE", "f15576e8-98b7-4186-b944-eafa664402d9", "1"], capture_output=True, creationflags=flags)
             # Disconnected Standby Mode: 0 = Normal (not aggressive)
-            subprocess.run(["powercfg", idx_cmd, "SCHEME_CURRENT", "SUB_NONE", "68afb2d9-ee95-47a8-8f50-4115088073b1", "0"], capture_output=True)
-        subprocess.run(["powercfg", "/setactive", "SCHEME_CURRENT"], capture_output=True)
+            subprocess.run(["powercfg", idx_cmd, "SCHEME_CURRENT", "SUB_NONE", "68afb2d9-ee95-47a8-8f50-4115088073b1", "0"], capture_output=True, creationflags=flags)
+        subprocess.run(["powercfg", "/setactive", "SCHEME_CURRENT"], capture_output=True, creationflags=flags)
     except Exception:
         pass
 

@@ -42,10 +42,10 @@ class SecondBrainOS:
             # 2. Total replies & positive replies (excluding auto-form/ticket receipts so metrics stay real)
             cursor.execute(f"""
             SELECT COUNT(l.id) as total_replies,
-                   SUM(CASE WHEN lower(l.status) IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won') THEN 1 ELSE 0 END) as positive_replies,
-                   SUM(CASE WHEN lower(l.status) IN ('meeting_booked', 'call_booked', 'won') THEN 1 ELSE 0 END) as bookings
+                   SUM(CASE WHEN lower(l.status) IN ('replied', 'interested', 'meeting_booked', 'trial_active', 'call_booked', 'hot_deal_in_progress', 'won') THEN 1 ELSE 0 END) as positive_replies,
+                   SUM(CASE WHEN lower(l.status) IN ('meeting_booked', 'trial_active', 'call_booked', 'won') THEN 1 ELSE 0 END) as bookings
             FROM leads l
-            WHERE l.status IN ('replied', 'interested', 'meeting_booked', 'call_booked', 'hot_deal_in_progress', 'won', 'not_interested')
+            WHERE l.status IN ('replied', 'interested', 'meeting_booked', 'trial_active', 'call_booked', 'hot_deal_in_progress', 'won', 'not_interested')
               AND NOT EXISTS (
                   SELECT 1 FROM outreach o_ack
                   WHERE o_ack.lead_id = l.id AND o_ack.sequence_step = 99

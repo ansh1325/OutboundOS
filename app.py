@@ -1064,7 +1064,8 @@ async def handle_reply(req: HandleReplyRequest):
 
 @app.post("/api/run-cadence")
 async def run_cadence():
-    res = await sequence_manager.run_daily_outreach_cycle()
+    async with auto_scheduler._cycle_lock:
+        res = await sequence_manager.run_daily_outreach_cycle()
     return {"success": True, "result": res}
 
 @app.get("/followups", response_class=HTMLResponse)
@@ -1287,7 +1288,7 @@ async def get_lead_sequence(lead_id: int):
             {"step": 4, "name": "Clean Breakup & Close", "offset_days": 10},
         ]
 
-    max_touches = max(1, min(5, int(prof_seq.get("followups_per_lead") or len(step_meta))))
+    max_touches = max(1, min(5, int(prof_seq.get("max_cold_touches") or len(step_meta))))
     step_meta = step_meta[:max_touches]
     if max_touches == 4 and len(step_meta) == 4 and step_meta[-1]["name"].startswith("Concise"):
         step_meta[-1]["name"] = "Clean Breakup & Close"
@@ -1487,10 +1488,33 @@ async def stripe_auto_onboard(request: Request):
         try:
             cur = conn.cursor()
             row = None
+            meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+            pref_cid = None
+            try:
+                if meta.get("campaign_id"):
+                    pref_cid = int(meta.get("campaign_id"))
+            except (TypeError, ValueError):
+                pref_cid = None
             if email:
-                row = cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (email,)).fetchone()
+                row = cur.execute(
+                    """
+                    SELECT id FROM leads
+                    WHERE LOWER(TRIM(email)) = ?
+                    ORDER BY CASE WHEN campaign_id = ? THEN 0 ELSE 1 END ASC, id DESC
+                    LIMIT 1
+                    """,
+                    (email, pref_cid or -1),
+                ).fetchone()
             if not row and company_name and company_name.lower() != "partner":
-                row = cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(company_name)) = LOWER(TRIM(?)) LIMIT 1", (company_name,)).fetchone()
+                row = cur.execute(
+                    """
+                    SELECT id FROM leads
+                    WHERE LOWER(TRIM(company_name)) = LOWER(TRIM(?))
+                    ORDER BY CASE WHEN campaign_id = ? THEN 0 ELSE 1 END ASC, id DESC
+                    LIMIT 1
+                    """,
+                    (company_name, pref_cid or -1),
+                ).fetchone()
             if row:
                 lid = row["id"]
                 cur.execute("UPDATE leads SET status = 'won', human_handoff = 1 WHERE id = ?", (lid,))
@@ -1568,7 +1592,10 @@ async def calendly_webhook(request: Request):
         try:
             cur = conn.cursor()
             if invitee_email:
-                r = cur.execute("SELECT * FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (invitee_email,)).fetchone()
+                r = cur.execute(
+                    "SELECT * FROM leads WHERE LOWER(TRIM(email)) = ? ORDER BY COALESCE(human_last_outbound_at, created_at) DESC, id DESC LIMIT 1",
+                    (invitee_email,),
+                ).fetchone()
                 if r:
                     matched_lead = dict(r)
                 else:
@@ -1712,7 +1739,10 @@ async def submit_activation_page(
         conn = get_connection()
         try:
             cur = conn.cursor()
-            row = cur.execute("SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? LIMIT 1", (em_clean,)).fetchone()
+            row = cur.execute(
+                "SELECT id FROM leads WHERE LOWER(TRIM(email)) = ? ORDER BY id DESC LIMIT 1",
+                (em_clean,),
+            ).fetchone()
             if row:
                 lid = row["id"]
                 cur.execute("UPDATE leads SET status = ?, human_handoff = 1 WHERE id = ?", (target_status, lid))

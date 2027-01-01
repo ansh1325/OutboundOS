@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import {
   applyPaidPlanUpgradeIdempotent,
+  handleSubscriptionCancellationIdempotent,
   type PlanTier,
+  verifyDodoStandardWebhookSignature,
   verifyHmacWebhook,
   verifyStripeWebhookSignature,
 } from "@/lib/billing/providers";
@@ -48,6 +50,8 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
         object?: {
           id?: string;
           payment_status?: string;
+          amount_total?: number;
+          currency?: string;
           customer?: string;
           subscription?: string;
           metadata?: Record<string, string>;
@@ -59,6 +63,18 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
     }
 
     const obj = evt.data?.object || {};
+    if (evt.type === "customer.subscription.deleted") {
+      const workspaceId = obj.metadata?.workspace_id || "";
+      if (!evt.id || !UUID_RE.test(workspaceId)) {
+        return NextResponse.json({ ok: true, ignored: "missing_workspace_id_on_cancel" });
+      }
+      const cancelled = await handleSubscriptionCancellationIdempotent({
+        eventId: evt.id,
+        provider: "stripe",
+        workspaceId,
+      });
+      return NextResponse.json({ ok: true, ...cancelled });
+    }
     if (
       evt.type !== "checkout.session.completed" &&
       evt.type !== "checkout.session.async_payment_succeeded"
@@ -79,6 +95,8 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
       workspaceId,
       plan,
       paymentStatus,
+      amountCents: typeof obj.amount_total === "number" ? obj.amount_total : null,
+      currency: obj.currency || null,
       customerId: obj.customer,
       subscriptionId: obj.subscription,
     });
@@ -92,7 +110,8 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
     }
     const sig = req.headers.get("webhook-signature") || req.headers.get("x-dodo-signature");
     const ts = req.headers.get("webhook-timestamp");
-    if (!verifyHmacWebhook(rawBody, sig, secret, ts)) {
+    const webhookId = req.headers.get("webhook-id");
+    if (!verifyDodoStandardWebhookSignature(rawBody, webhookId, ts, sig, secret)) {
       return NextResponse.json({ error: "Invalid Dodo webhook signature" }, { status: 401 });
     }
 
@@ -104,6 +123,8 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
         payment_id?: string;
         status?: string;
         payment_status?: string;
+        total_amount?: number;
+        currency?: string;
         subscription_id?: string;
         customer_id?: string;
         metadata?: Record<string, string>;
@@ -116,6 +137,18 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
     const status = (data.payment_status || data.status || "").toLowerCase();
     const eventId = evt.id || evt.event_id || data.payment_id || "";
     const workspaceId = data.metadata?.workspace_id || "";
+    if ((evt.type || "").toLowerCase().includes("cancel") || (evt.type || "").toLowerCase().includes("expired") || status === "cancelled") {
+      if (!eventId || !UUID_RE.test(workspaceId)) {
+        return NextResponse.json({ ok: true, ignored: "missing_workspace_id_on_cancel" });
+      }
+      const cancelled = await handleSubscriptionCancellationIdempotent({
+        eventId,
+        provider: "dodo",
+        workspaceId,
+      });
+      return NextResponse.json({ ok: true, ...cancelled });
+    }
+
     const plan = resolveTier(data.metadata?.plan);
     if (!eventId || !UUID_RE.test(workspaceId) || plan === "free") {
       return NextResponse.json({ error: "Missing or invalid workspace/plan metadata" }, { status: 400 });
@@ -127,20 +160,22 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
       workspaceId,
       plan,
       paymentStatus: status === "succeeded" || status === "active" || status === "paid" ? "paid" : status,
+      amountCents: typeof data.total_amount === "number" ? data.total_amount : null,
+      currency: data.currency || null,
       customerId: data.customer_id,
       subscriptionId: data.subscription_id,
     });
     return NextResponse.json({ ok: true, ...applied });
   }
 
-  // PayPal HMAC verification path
+  // PayPal HMAC verification path (requires signed timestamp)
   const secret = (process.env.PAYPAL_WEBHOOK_SECRET || "").trim();
   if (!secret) {
     return NextResponse.json({ error: "PayPal webhook secret not configured" }, { status: 503 });
   }
   const sig = req.headers.get("x-paypal-signature") || req.headers.get("paypal-transmission-sig");
   const ppTs = req.headers.get("x-paypal-timestamp") || req.headers.get("paypal-transmission-time");
-  if (!verifyHmacWebhook(rawBody, sig, secret, ppTs)) {
+  if (!ppTs || !verifyHmacWebhook(rawBody, sig, secret, ppTs)) {
     return NextResponse.json({ error: "Invalid PayPal webhook signature" }, { status: 401 });
   }
 
@@ -157,6 +192,19 @@ export async function POST(req: Request, context: { params: Promise<{ provider: 
     return NextResponse.json({ error: "Invalid JSON payload" }, { status: 400 });
   }
   const [workspaceId = "", planRaw = ""] = (evt.resource?.custom_id || "").split(":");
+  const evType = (evt.event_type || "").toUpperCase();
+  if (evType.includes("CANCELLED") || evType.includes("SUSPENDED") || evType.includes("EXPIRED")) {
+    if (!evt.id || !UUID_RE.test(workspaceId)) {
+      return NextResponse.json({ ok: true, ignored: "missing_workspace_id_on_cancel" });
+    }
+    const cancelled = await handleSubscriptionCancellationIdempotent({
+      eventId: evt.id,
+      provider: "paypal",
+      workspaceId,
+    });
+    return NextResponse.json({ ok: true, ...cancelled });
+  }
+
   const plan = resolveTier(planRaw);
   const statusRaw = (evt.resource?.status || "").toLowerCase();
   const isPaid = statusRaw === "active" || statusRaw === "completed" || statusRaw === "paid";

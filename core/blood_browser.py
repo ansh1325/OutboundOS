@@ -1283,10 +1283,20 @@ class BloodBrowserEngine:
                 break
             waves_executed += 1
             try:
-                serp = await ddg_search_clean(q, num_results=min(20, max(10, cap)))
+                import inspect as _inspect
+                if _inspect.iscoroutinefunction(ddg_search_clean):
+                    serp = await ddg_search_clean(q, max_results=min(20, max(10, cap)))
+                else:
+                    serp = await asyncio.to_thread(
+                        ddg_search_clean,
+                        q,
+                        max_results=min(20, max(10, cap)),
+                    )
+                    if _inspect.iscoroutine(serp):
+                        serp = await serp
                 for item in serp or []:
                     _register_candidate(
-                        item.get("url") or "",
+                        item.get("href") or item.get("url") or "",
                         company_hint=item.get("title") or "",
                         source="ddg_shard",
                         loc_hint=geo_lbl,
@@ -1391,7 +1401,7 @@ class BloodBrowserEngine:
                 em_key = best_email.lower()
                 if em_key not in mx_cache:
                     try:
-                        mx_res = verify_domain_mx(best_email)
+                        mx_res = await asyncio.to_thread(verify_domain_mx, best_email)
                         if isinstance(mx_res, dict):
                             is_ok = bool(mx_res.get("valid", False))
                             why = str(mx_res.get("reason") or f"ok_mx:{mx_res.get('primary_mx', '')}")

@@ -92,9 +92,11 @@ export function resolveSafeCheckoutOrigin(req: Request): { ok: true; origin: str
 
   const reqHost = resolveAuthoritativeHost(req);
   if (reqHost && allowHosts.has(reqHost)) {
-    const proto =
-      reqHost.startsWith("localhost:") || reqHost.startsWith("127.0.0.1:")
-        ? "http"
+    const isLocalHost = reqHost.startsWith("localhost:") || reqHost.startsWith("127.0.0.1:");
+    const proto = isLocalHost
+      ? "http"
+      : process.env.NODE_ENV === "production"
+        ? "https"
         : normalizeHost(req.headers.get("x-forwarded-proto")) === "http"
           ? "http"
           : "https";

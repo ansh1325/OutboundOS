@@ -90,7 +90,7 @@ export default async function HomePage({
                 <li>• GitHub Action post-deploy smoke checks</li>
               </ul>
             </div>
-            <Link href="/login?mode=signup" className="block text-center py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 font-bold text-sm text-white">
+            <Link href="/login?mode=signup&plan=starter" className="block text-center py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 font-bold text-sm text-white">
               Activate Starter Self-Serve →
             </Link>
           </div>
@@ -105,7 +105,7 @@ export default async function HomePage({
                 <li>• White-label public reports (removes FlowSentinel badge)</li>
               </ul>
             </div>
-            <Link href="/login?mode=signup" className="block text-center py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 font-bold text-sm text-white">
+            <Link href="/login?mode=signup&plan=growth" className="block text-center py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 font-bold text-sm text-white">
               Activate Growth Plan →
             </Link>
           </div>

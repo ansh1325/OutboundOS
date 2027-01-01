@@ -95,9 +95,10 @@ class SocialSequenceManager:
     async def run_social_wave(
         self,
         platforms: Optional[List[str]] = None,
-        offer_mode: str = "flowsentinel",
+        offer_mode: Optional[str] = None,
         limit_per_wave: int = 12,
         enforce_daytime: bool = True,
+        campaign_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         if get_kill_switch_status() or get_social_pause_status():
             return {"status": "paused", "sent": 0, "queued_assisted": 0}
@@ -107,22 +108,53 @@ class SocialSequenceManager:
 
         conn = get_connection()
         try:
-            q_sql = """
+            cid_sql = "AND sl.campaign_id = ?" if campaign_id is not None else ""
+            params = (now.isoformat(), int(campaign_id)) if campaign_id is not None else (now.isoformat(),)
+            q_sql = f"""
                 SELECT sl.*,
+                       c.name AS campaign_name, c.offer_description, c.icp_description,
+                       c.target_location AS campaign_location, c.strategy_json,
                        COALESCE(MAX(CASE WHEN so.status = 'sent' THEN so.sequence_step END), -1) AS max_sent_step,
                        EXISTS(SELECT 1 FROM social_outreach q WHERE q.social_lead_id = sl.id AND q.status = 'queued_assisted') AS has_pending_assisted
                 FROM social_leads sl
+                LEFT JOIN campaigns c ON c.id = sl.campaign_id
                 LEFT JOIN social_outreach so ON so.social_lead_id = sl.id
                 WHERE sl.status IN ('discovered', 'warming_engaged', 'contacted')
                   AND COALESCE(sl.human_handoff, 0) = 0
                   AND (sl.next_action_at IS NULL OR sl.next_action_at <= ?)
+                  {cid_sql}
                 GROUP BY sl.id
                 ORDER BY sl.lead_score DESC, sl.id ASC
                 LIMIT 80
             """
-            leads = [dict(r) for r in conn.execute(q_sql, (now.isoformat(),)).fetchall()]
+            leads = [dict(r) for r in conn.execute(q_sql, params).fetchall()]
         finally:
             conn.close()
+
+        from core.campaign_profile import resolve_campaign_profile
+        _soc_prof_cache: Dict[Any, Dict[str, Any]] = {}
+        def _resolve_social_profile_and_mode(ld: Dict[str, Any]):
+            if offer_mode:
+                return None, offer_mode
+            cid_l = ld.get("campaign_id")
+            if not cid_l:
+                return None, "flowsentinel"
+            prof_l = _soc_prof_cache.get(cid_l)
+            if prof_l is None:
+                prof_l = resolve_campaign_profile(
+                    campaign_id=cid_l,
+                    name=ld.get("campaign_name") or "",
+                    icp=ld.get("icp_description") or "",
+                    offer=ld.get("offer_description") or "",
+                    location=ld.get("campaign_location") or "",
+                    strategy_json=ld.get("strategy_json"),
+                )
+                _soc_prof_cache[cid_l] = prof_l
+            if prof_l["is_restoration"]:
+                return prof_l, "missed_call_restoration"
+            if "flowsentinel" in str(prof_l.get("offer") or "").lower():
+                return prof_l, "flowsentinel"
+            return prof_l, "campaign_offer"
 
         sent_count = 0
         queued_assisted = 0
@@ -172,7 +204,13 @@ class SocialSequenceManager:
                 if plat == "facebook_page" or int(cfg.get("dm_limit", 1)) == 0:
                     continue
                 # Check if assisted-only queue fallback makes sense (no automated account needed for draft generation)
-                copy_pack = build_social_touch_copy(lead, step=max(1, next_step), offer_mode=offer_mode)
+                lead_prof_a, lead_mode_a = _resolve_social_profile_and_mode(lead)
+                copy_pack = build_social_touch_copy(
+                    lead,
+                    step=max(1, next_step),
+                    offer_mode=lead_mode_a,
+                    campaign_profile=lead_prof_a,
+                )
                 ok_copy, _ = validate_social_copy(copy_pack["message_body"], max(1, next_step), plat)
                 if ok_copy:
                     _record_social_action(
@@ -227,7 +265,13 @@ class SocialSequenceManager:
                 continue
 
             step_to_send = max(1, next_step)
-            copy_pack = build_social_touch_copy(lead, step=step_to_send, offer_mode=offer_mode)
+            lead_prof_s, lead_mode_s = _resolve_social_profile_and_mode(lead)
+            copy_pack = build_social_touch_copy(
+                lead,
+                step=step_to_send,
+                offer_mode=lead_mode_s,
+                campaign_profile=lead_prof_s,
+            )
             ok_copy, _qa_err = validate_social_copy(copy_pack["message_body"], step_to_send, plat)
             if not ok_copy:
                 continue

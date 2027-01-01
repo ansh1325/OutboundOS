@@ -42,13 +42,22 @@ export async function POST(req: Request) {
     parsed.data.provider ||
     (envDefault === "stripe" || envDefault === "paypal" ? envDefault : "dodo");
 
-  const session = await createSelfServeCheckoutSession({
-    provider,
-    plan: parsed.data.plan,
-    workspaceId: auth.workspaceId,
-    userEmail: auth.email,
-    safeOrigin: originCheck.origin,
-  });
+  let session;
+  try {
+    session = await createSelfServeCheckoutSession({
+      provider,
+      plan: parsed.data.plan,
+      workspaceId: auth.workspaceId,
+      userEmail: auth.email,
+      safeOrigin: originCheck.origin,
+    });
+  } catch (err) {
+    console.error("[CHECKOUT] Upstream provider error:", err instanceof Error ? err.message : String(err));
+    return NextResponse.json(
+      { ok: false, error: "Payment provider temporarily unavailable. Please retry in a moment." },
+      { status: 502 },
+    );
+  }
 
   if (!session.configured) {
     return NextResponse.json(

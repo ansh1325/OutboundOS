@@ -1,4 +1,5 @@
 import json
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -51,6 +52,27 @@ class WorkerClusterManager:
         plats = [normalize_platform(p) for p in (platforms or ["twitter", "instagram", "linkedin"])]
         conn = get_connection()
         try:
+            conn.execute("BEGIN IMMEDIATE")
+            # Reclaim abandoned social leases older than 15 minutes
+            now_ts = int(time.time())
+            stale_rows = conn.execute(
+                "SELECT id, error_message FROM social_outreach WHERE status = 'leased' AND COALESCE(error_message, '') LIKE 'leased:%'"
+            ).fetchall()
+            stale_ids = []
+            for sr in stale_rows:
+                msg_s = str(sr["error_message"] or "")
+                if "@" in msg_s:
+                    try:
+                        if (now_ts - int(msg_s.rsplit("@", 1)[1])) >= 900:
+                            stale_ids.append(int(sr["id"]))
+                    except ValueError:
+                        pass
+            if stale_ids:
+                ph_s = ",".join("?" for _ in stale_ids)
+                conn.execute(
+                    f"UPDATE social_outreach SET status = 'queued_assisted', error_message = 'lease_expired' WHERE id IN ({ph_s}) AND status = 'leased'",
+                    tuple(stale_ids),
+                )
             placeholders = ",".join("?" for _ in plats)
             rows = conn.execute(
                 f"""
@@ -68,16 +90,23 @@ class WorkerClusterManager:
             if jobs:
                 ids = [j["id"] for j in jobs]
                 ph = ",".join("?" for _ in ids)
-                conn.execute(
-                    f"UPDATE social_outreach SET status = 'leased', error_message = ? WHERE id IN ({ph})",
-                    (f"leased:{worker_id}", *ids),
+                cur_u = conn.execute(
+                    f"UPDATE social_outreach SET status = 'leased', error_message = ? WHERE id IN ({ph}) AND status = 'queued_assisted'",
+                    (f"leased:{worker_id}@{now_ts}", *ids),
                 )
+                leased_n = max(0, int(cur_u.rowcount or len(jobs)))
                 conn.execute(
                     "UPDATE outreach_workers SET leased_count = leased_count + ? WHERE worker_id = ?",
-                    (len(jobs), worker_id),
+                    (leased_n, worker_id),
                 )
-                conn.commit()
+            conn.commit()
             return jobs
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             conn.close()
 
@@ -101,6 +130,27 @@ class WorkerClusterManager:
         cap = max(1, min(200, int(limit or 50)))
         conn = get_connection()
         try:
+            conn.execute("BEGIN IMMEDIATE")
+            # Reclaim abandoned email leases older than 15 minutes
+            now_ts = int(time.time())
+            stale_rows = conn.execute(
+                "SELECT id, action_taken FROM outreach WHERE status = 'leased' AND COALESCE(action_taken, '') LIKE 'leased:%'"
+            ).fetchall()
+            stale_ids = []
+            for sr in stale_rows:
+                act_s = str(sr["action_taken"] or "")
+                if "@" in act_s:
+                    try:
+                        if (now_ts - int(act_s.rsplit("@", 1)[1])) >= 900:
+                            stale_ids.append(int(sr["id"]))
+                    except ValueError:
+                        pass
+            if stale_ids:
+                ph_s = ",".join("?" for _ in stale_ids)
+                conn.execute(
+                    f"UPDATE outreach SET status = 'drafted', action_taken = 'lease_expired' WHERE id IN ({ph_s}) AND status = 'leased'",
+                    tuple(stale_ids),
+                )
             c_filter = "AND l.campaign_id = ?" if campaign_id is not None else ""
             params = [int(campaign_id), cap] if campaign_id is not None else [cap]
             rows = conn.execute(
@@ -127,16 +177,23 @@ class WorkerClusterManager:
             if jobs:
                 ids = [int(j["outreach_id"]) for j in jobs]
                 ph = ",".join("?" for _ in ids)
-                conn.execute(
-                    f"UPDATE outreach SET status = 'leased', action_taken = ? WHERE id IN ({ph})",
-                    (f"leased:{worker_id}", *ids),
+                cur_u = conn.execute(
+                    f"UPDATE outreach SET status = 'leased', action_taken = ? WHERE id IN ({ph}) AND status = 'drafted'",
+                    (f"leased:{worker_id}@{now_ts}", *ids),
                 )
+                leased_n = max(0, int(cur_u.rowcount or len(jobs)))
                 conn.execute(
                     "UPDATE outreach_workers SET leased_count = leased_count + ? WHERE worker_id = ?",
-                    (len(jobs), worker_id),
+                    (leased_n, worker_id),
                 )
-                conn.commit()
+            conn.commit()
             return jobs
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
         finally:
             conn.close()
 

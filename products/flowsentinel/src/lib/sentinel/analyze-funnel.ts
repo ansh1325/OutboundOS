@@ -184,11 +184,11 @@ export async function analyzeConversionFunnel(
   }
 
   const bookingWidgets: string[] = [];
-  if (htmlLower.includes("calendly.com")) bookingWidgets.push("Calendly");
-  if (htmlLower.includes("cal.com")) bookingWidgets.push("Cal.com");
+  if (/(?:https?:\/\/|["'/])(?:[a-z0-9-]+\.)?calendly\.com\b/i.test(htmlLower)) bookingWidgets.push("Calendly");
+  if (/(?:https?:\/\/|["'/])(?:app\.)?cal\.com\b/i.test(htmlLower)) bookingWidgets.push("Cal.com");
   if (htmlLower.includes("hubspot.com") || htmlLower.includes("hsforms.net")) bookingWidgets.push("HubSpot Forms");
-  if (htmlLower.includes("typeform.com")) bookingWidgets.push("Typeform");
-  if (htmlLower.includes("acuityscheduling.com")) bookingWidgets.push("Acuity");
+  if (/(?:https?:\/\/|["'/])(?:[a-z0-9-]+\.)?typeform\.com\b/i.test(htmlLower)) bookingWidgets.push("Typeform");
+  if (/(?:https?:\/\/|["'/])(?:[a-z0-9-]+\.)?acuityscheduling\.com\b/i.test(htmlLower)) bookingWidgets.push("Acuity");
 
   if (bookingWidgets.length > 0) {
     findings.push({
@@ -242,7 +242,27 @@ export async function analyzeConversionFunnel(
   const dnsAuth =
     opts.checkDnsAuth === false
       ? { domain: parsed.hostname, hasMx: true, mxRecords: [], hasSpf: true, hasDmarc: true, summary: "DNS check skipped" }
-      : await checkDomainDnsAuth(parsed.hostname);
+      : await (async () => {
+          const primary = await checkDomainDnsAuth(parsed.hostname);
+          const bare = parsed.hostname.replace(/^www\./i, "").toLowerCase();
+          const parts = bare.split(".");
+          if ((!primary.hasDmarc || !primary.hasSpf || !primary.hasMx) && parts.length > 2) {
+            const orgDom = parts.slice(-2).join(".");
+            const parent = await checkDomainDnsAuth(orgDom);
+            return {
+              domain: primary.domain,
+              hasMx: primary.hasMx || parent.hasMx,
+              mxRecords: primary.mxRecords.length ? primary.mxRecords : parent.mxRecords,
+              hasSpf: primary.hasSpf || parent.hasSpf,
+              hasDmarc: primary.hasDmarc || parent.hasDmarc,
+              summary:
+                (primary.hasMx || parent.hasMx) && (primary.hasSpf || parent.hasSpf) && (primary.hasDmarc || parent.hasDmarc)
+                  ? `Verified MX + SPF + DMARC on ${bare} / ${orgDom}`
+                  : primary.summary,
+            };
+          }
+          return primary;
+        })();
 
   if (!dnsAuth.hasSpf || !dnsAuth.hasDmarc) {
     findings.push({
@@ -293,5 +313,42 @@ export async function analyzeConversionFunnel(
     dnsAuth,
     findings,
     summaryText,
+  };
+}
+
+export function buildFailingDiagnostic(rawUrl: string, err: unknown, latencyMs: number = 0): FunnelDiagnosticResult {
+  const msg = err instanceof Error ? err.message : String(err || "Target endpoint unreachable");
+  let host = rawUrl;
+  try {
+    host = new URL(rawUrl.startsWith("http") ? rawUrl : `https://${rawUrl}`).hostname;
+  } catch {
+    host = rawUrl;
+  }
+  const cleanHost = host.replace(/^www\./i, "");
+  return {
+    targetUrl: rawUrl,
+    finalUrl: rawUrl,
+    companyName: deriveCompanyNameFromHtml("", cleanHost),
+    status: "failing",
+    httpCode: 0,
+    latencyMs,
+    tlsValid: /cert|tls|ssl/i.test(msg) ? false : null,
+    tlsDaysRemaining: null,
+    formsDetected: 0,
+    formsInspectable: 0,
+    bookingWidgets: [],
+    checkoutSignals: [],
+    trackingTags: [],
+    hasMobileViewport: false,
+    dnsAuth: { domain: cleanHost, hasMx: false, mxRecords: [], hasSpf: false, hasDmarc: false, summary: "Skipped due to fetch failure" },
+    findings: [
+      {
+        severity: "critical",
+        category: "http",
+        title: "Conversion endpoint unreachable or timed out",
+        detail: msg.slice(0, 220),
+      },
+    ],
+    summaryText: `Unreachable: ${msg.slice(0, 120)}`,
   };
 }

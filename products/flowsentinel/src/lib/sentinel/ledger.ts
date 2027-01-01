@@ -68,7 +68,7 @@ export async function createMonitorWithQuota(params: {
       throw new Error(`QUOTA_EXCEEDED:${currentCount}:${ws.maxMonitors}`);
     }
 
-    const slugSuffix = crypto.randomBytes(4).toString("hex");
+    const slugSuffix = crypto.randomBytes(6).toString("base64url");
     const slugBase = params.name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")

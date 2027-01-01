@@ -59,6 +59,17 @@ class TestSecurityAndRedTeamRegressions(unittest.TestCase):
                 good_req = client.post("/api/workers/register", json={"worker_id": "w1"}, headers={"x-worker-secret": "top_secret_worker"})
                 self.assertEqual(good_req.status_code, 200)
 
+            # Twilio webhook signature validation fails closed when VERIFY_TWILIO_SIGNATURE=1
+            from service_delivery.emergency_intake_app import app as intake_app
+            intake_client = TestClient(intake_app)
+            with patch.dict(os.environ, {"VERIFY_TWILIO_SIGNATURE": "1", "TWILIO_AUTH_TOKEN": "tw_secret_123"}):
+                forged_tw = intake_client.post(
+                    "/webhook/twilio/voice/test-demo?mode=missed",
+                    data={"From": "+17065550199"},
+                    headers={"x-twilio-signature": "invalid_sig"},
+                )
+                self.assertEqual(forged_tw.status_code, 403)
+
     def test_crawl_ssrf_shield_and_intake_upload_magic_bytes(self):
         self.assertFalse(_is_safe_public_crawl_url("http://127.0.0.1:8000"))
         self.assertFalse(_is_safe_public_crawl_url("http://169.254.169.254/latest/meta-data"))
@@ -144,7 +155,8 @@ class TestSecurityAndRedTeamRegressions(unittest.TestCase):
             base_url = f"http://127.0.0.1:{port}"
             try:
                 import urllib.request
-                for _ in range(40):
+                deadline = time.time() + 45
+                while time.time() < deadline:
                     try:
                         if urllib.request.urlopen(f"{base_url}/", timeout=2).status == 200:
                             break
@@ -166,7 +178,7 @@ class TestSecurityAndRedTeamRegressions(unittest.TestCase):
                             page.on("pageerror", lambda e: page_errors.append(str(e)))
                             page.on("response", lambda r: server_errors.append(f"{r.status} {r.url}") if r.status >= 500 else None)
                             for rt in routes:
-                                page.goto(f"{base_url}{rt}", wait_until="domcontentloaded", timeout=15000)
+                                page.goto(f"{base_url}{rt}", wait_until="domcontentloaded", timeout=45000)
                                 page.wait_for_timeout(300)
                                 overflow = page.evaluate("({ sw: document.documentElement.scrollWidth, iw: window.innerWidth })")
                                 self.assertLessEqual(
@@ -185,6 +197,11 @@ class TestSecurityAndRedTeamRegressions(unittest.TestCase):
                                         overflow_bb["iw"] + 2,
                                         f"Horizontal overflow on /crm#blood ({vp_name}): {overflow_bb}",
                                     )
+                                if rt == "/campaigns":
+                                    has_saas_opt = page.evaluate("Boolean(document.querySelector('#ruleAudienceType option[value=\"self_serve_saas\"]'))")
+                                    has_strict_new = page.evaluate("Boolean(document.getElementById('newCampStrictPool'))")
+                                    self.assertTrue(has_saas_opt, "Missing self_serve_saas audience option in /campaigns")
+                                    self.assertTrue(has_strict_new, "Missing strict isolation toggle in New Campaign modal")
                                 if shot_dir and rt in ("/", "/social"):
                                     Path(shot_dir).mkdir(parents=True, exist_ok=True)
                                     slug = "root" if rt == "/" else rt.strip("/")

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import random
 import re
 import smtplib
@@ -72,6 +73,14 @@ class SafeMailer:
         if account_id:
             candidate = account_pool.get_account_by_id(account_id)
             if candidate:
+                matched_cand = account_pool._filter_accounts_for_pool(
+                    [candidate],
+                    allowed_account_ids=allowed_account_ids,
+                    account_tag=account_tag,
+                    allow_shared_fallback=allow_shared_fallback,
+                )
+                if not matched_cand:
+                    return False
                 c_stat = candidate.get("status")
                 if c_stat == "active":
                     return candidate["sent_today"] < candidate["effective_limit"]
@@ -193,8 +202,9 @@ class SafeMailer:
                     if cur_g.fetchone():
                         print(f"[SafeMailer] ⏳ Rapid-fire lock: already emailed {to_email} <3 mins ago.")
                         return {"success": False, "held": True, "error": "Rapid-fire protection: emailed <3 mins ago."}
-        except Exception:
-            pass
+        except Exception as guard_err:
+            print(f"[SafeMailer] Fail-closed: pre-send safety guard unavailable ({guard_err}).")
+            return {"success": False, "held": True, "error": "Pre-send safety verification unavailable."}
         finally:
             if conn_g is not None:
                 try:
@@ -282,6 +292,25 @@ class SafeMailer:
                 }
 
         if not account:
+            pool_kw = {
+                "allowed_account_ids": allowed_account_ids,
+                "account_tag": account_tag,
+                "allow_shared_fallback": allow_shared_fallback,
+            }
+            def _scoped_summary():
+                try:
+                    return account_pool.get_pool_summary(**pool_kw)
+                except TypeError:
+                    return account_pool.get_pool_summary()
+            def _scoped_min_wait():
+                fn_wait = getattr(account_pool, "get_min_wait_for_available_account", None)
+                if fn_wait is None:
+                    return 15
+                try:
+                    return fn_wait(**pool_kw)
+                except TypeError:
+                    return fn_wait()
+
             account = account_pool.get_next_available_account(
                 exclude_account_ids=exclude_account_ids,
                 allowed_account_ids=allowed_account_ids,
@@ -289,9 +318,9 @@ class SafeMailer:
                 allow_shared_fallback=allow_shared_fallback,
             )
             if not account:
-                summary = account_pool.get_pool_summary()
+                summary = _scoped_summary()
                 if summary.get("remaining_capacity", 0) > 0:
-                    raw_wait = getattr(account_pool, "get_min_wait_for_available_account", lambda: 15)()
+                    raw_wait = _scoped_min_wait()
                     wait_sec = min(60, max(5, int(15 if raw_wait is None else raw_wait)))
                     await asyncio.sleep(wait_sec)
                     account = account_pool.get_next_available_account(
@@ -313,7 +342,7 @@ class SafeMailer:
                                     "held": True,
                                     "error": f"Account {fresh_acc['email']} reached hard 30/day cap ({fresh_acc['sent_today']}/{hard_cap}).",
                                 }
-                    if not account and account_pool.get_pool_summary().get("remaining_capacity", 0) > 0:
+                    if not account and _scoped_summary().get("remaining_capacity", 0) > 0:
                         return {
                             "success": False,
                             "held": True,
@@ -334,10 +363,12 @@ class SafeMailer:
         else:
             # Fallback to .env single account configuration
             conn = get_connection()
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) as count FROM email_accounts WHERE status = 'active'")
-            pool_count = cursor.fetchone()["count"]
-            conn.close()
+            try:
+                cursor = conn.cursor()
+                cursor.execute("SELECT COUNT(*) as count FROM email_accounts WHERE status = 'active'")
+                pool_count = cursor.fetchone()["count"]
+            finally:
+                conn.close()
 
             # If accounts exist in pool but all are maxed out today, halt sending
             if pool_count > 0:
@@ -407,9 +438,10 @@ class SafeMailer:
             body = re.sub(r"<br\s*/?>", "\n", body, flags=re.IGNORECASE)
             body = re.sub(r"</?(?:p|div|span|b|strong|i|em|u|a|html|body|table|tr|td)\b[^>]*>", "", body, flags=re.IGNORECASE)
 
-        # Atomic per-inbox 30/day check right before SMTP connection to prevent parallel wave overshoot
-        if acc_id and not is_reply:
-            async with self._get_account_lock(int(acc_id)):
+        # Hold per-inbox lock across final quota check + SMTP dispatch + last_sent_at update
+        lock_ctx = self._get_account_lock(int(acc_id)) if acc_id else contextlib.nullcontext()
+        async with lock_ctx:
+            if acc_id and not is_reply:
                 account_pool.invalidate_cache()
                 latest_acc = account_pool.get_account_by_id(int(acc_id))
                 if not latest_acc or latest_acc.get("status") != "active" or int(latest_acc.get("is_backup") or 0) == 1:
@@ -422,178 +454,182 @@ class SafeMailer:
                         "error": f"Hard 30/day inbox cap reached for {from_email} ({latest_acc['sent_today']}/{hard_cap}).",
                     }
 
-        # If no credentials yet or placeholder test credentials, operate in verified safe simulation mode
-        user_low = (smtp_user or "").strip().lower()
-        is_dummy_pass = (
-            not smtp_pass
-            or smtp_pass in ("pass1", "pass2", "dummy", "test", "password", "your_password", "placeholder")
-            or user_low.endswith(("@example.com", "@test.com", ".example"))
-            or user_low.startswith(("test@", "dummy@", "fake@"))
-        )
-        if not smtp_user or is_dummy_pass:
-            return {
-                "success": True,
-                "simulated": True,
-                "account_used": from_email or "simulated_account@gmail.com",
-                "account_id": acc_id,
-                "message_id": msg_id,
-                "attachments_count": len(valid_attachments),
-                "message": f"Simulated delivery to {to_email}. Ready for live accounts in pool."
-            }
-
-        server = None
-        last_error = None
-        max_attempts = 2  # Automatic retry on transient socket glitch
-        
-        for attempt in range(1, max_attempts + 1):
-            try:
-                if valid_attachments:
-                    use_inline = any(
-                        str((cold_media_specs.get(att["filename"]) or {}).get("media_mode") or "").lower() == "inline"
-                        and str(att.get("mime_type") or "").startswith("image/")
-                        for att in valid_attachments
-                    )
-                    if use_inline:
-                        from core.campaign_media import build_inline_media_html
-                        enriched = []
-                        caption_txt = ""
-                        for idx_att, att in enumerate(valid_attachments):
-                            sp = cold_media_specs.get(att["filename"]) or {}
-                            cid_val = sp.get("cid") or f"media_{idx_att + 1}@outboundos.local"
-                            if not caption_txt and sp.get("caption"):
-                                caption_txt = str(sp.get("caption"))
-                            enriched.append({**att, "cid": cid_val})
-                        msg = MIMEMultipart("related")
-                        alt_part = MIMEMultipart("alternative")
-                        alt_part.attach(MIMEText(body, "plain", "utf-8"))
-                        alt_part.attach(MIMEText(build_inline_media_html(body, enriched, caption=caption_txt), "html", "utf-8"))
-                        msg.attach(alt_part)
-                        for att in enriched:
-                            maintype, subtype = (att["mime_type"].split("/", 1) + ["octet-stream"])[:2]
-                            part = MIMEBase(maintype, subtype)
-                            part.set_payload(att["path"].read_bytes())
-                            encoders.encode_base64(part)
-                            part.add_header("Content-ID", f"<{att['cid']}>")
-                            part.add_header("Content-Disposition", "inline", filename=att["filename"])
-                            msg.attach(part)
-                    else:
-                        msg = MIMEMultipart("mixed")
-                        msg.attach(MIMEText(body, "plain", "utf-8"))
-                        for att in valid_attachments:
-                            maintype, subtype = (att["mime_type"].split("/", 1) + ["octet-stream"])[:2]
-                            part = MIMEBase(maintype, subtype)
-                            part.set_payload(att["path"].read_bytes())
-                            encoders.encode_base64(part)
-                            part.add_header("Content-Disposition", "attachment", filename=att["filename"])
-                            msg.attach(part)
-                else:
-                    msg = MIMEText(body, "plain", "utf-8")
-
-                valid_cc: List[str] = []
-                if cc_emails:
-                    from core.lead_replenisher import verify_email_before_send
-                    seen_cc = {to_email.strip().lower(), (from_email or "").strip().lower()}
-                    for raw_cc in cc_emails:
-                        cc_clean = str(raw_cc or "").strip().lower()
-                        if not cc_clean or "@" not in cc_clean or cc_clean in seen_cc:
-                            continue
-                        if is_email_suppressed(cc_clean):
-                            continue
-                        if not is_reply:
-                            cc_chk = verify_email_before_send(cc_clean, stored_status="", stored_confidence=0)
-                            if not cc_chk.get("valid") or cc_chk.get("state") != "valid":
-                                continue
-                        seen_cc.add(cc_clean)
-                        valid_cc.append(cc_clean)
-                        if len(valid_cc) >= 3:
-                            break
-
-                msg["Subject"] = subject
-                msg["From"] = f"{from_name} <{from_email}>"
-                msg["To"] = to_email
-                if valid_cc:
-                    msg["Cc"] = ", ".join(valid_cc)
-                msg["Message-ID"] = msg_id
-                if in_reply_to:
-                    clean_ref = in_reply_to.strip()
-                    msg["In-Reply-To"] = clean_ref
-                    msg["References"] = clean_ref
-
-                # Dispatch via SMTP inside worker thread so FastAPI & IMAP poller stay responsive
-                def _sync_smtp_send():
-                    local_server = None
-                    try:
-                        if smtp_port == 465:
-                            local_server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=25)
-                        else:
-                            local_server = smtplib.SMTP(smtp_host, smtp_port, timeout=25)
-                            local_server.starttls()
-
-                        local_server.login(smtp_user, smtp_pass)
-                        local_server.send_message(msg)
-                    finally:
-                        if local_server:
-                            try:
-                                local_server.quit()
-                            except Exception:
-                                try:
-                                    local_server.close()
-                                except Exception:
-                                    pass
-
-                await asyncio.get_running_loop().run_in_executor(self._get_smtp_executor(), _sync_smtp_send)
-
-                if acc_id:
-                    conn = get_connection()
-                    try:
-                        cursor = conn.cursor()
-                        cursor.execute("""
-                        UPDATE email_accounts 
-                        SET first_send_date = COALESCE(first_send_date, date('now')),
-                            last_sent_at = CURRENT_TIMESTAMP,
-                            health_status = CASE
-                                WHEN status = 'active'
-                                 AND (cooldown_until IS NULL OR cooldown_until <= CURRENT_TIMESTAMP)
-                                 AND (last_error_at IS NULL OR last_error_at <= datetime('now', '-6 hours'))
-                                THEN 'healthy'
-                                ELSE health_status
-                            END,
-                            last_error_message = CASE 
-                                WHEN last_error_message LIKE '%getaddrinfo%' 
-                                  OR last_error_message LIKE '%timeout%' 
-                                  OR last_error_message LIKE '%11001%' 
-                                  OR last_error_message LIKE '%connection%' 
-                                THEN NULL 
-                                WHEN status = 'active'
-                                 AND (last_error_at IS NULL OR last_error_at <= datetime('now', '-6 hours'))
-                                THEN NULL
-                                ELSE last_error_message 
-                            END
-                        WHERE id = ?
-                        """, (acc_id,))
-                        conn.commit()
-                    finally:
-                        conn.close()
-                    account_pool.invalidate_cache()
-
+            # If no credentials yet or placeholder test credentials, operate in verified safe simulation mode
+            user_low = (smtp_user or "").strip().lower()
+            is_dummy_pass = (
+                not smtp_pass
+                or smtp_pass in ("pass1", "pass2", "dummy", "test", "password", "your_password", "placeholder")
+                or user_low.endswith(("@example.com", "@test.com", ".example"))
+                or user_low.startswith(("test@", "dummy@", "fake@"))
+            )
+            if not smtp_user or is_dummy_pass:
                 return {
                     "success": True,
-                    "simulated": False,
-                    "account_used": from_email,
+                    "simulated": True,
+                    "account_used": from_email or "simulated_account@gmail.com",
                     "account_id": acc_id,
-                    "message_id": msg_id
+                    "message_id": msg_id,
+                    "attachments_count": len(valid_attachments),
+                    "message": f"Simulated delivery to {to_email}. Ready for live accounts in pool."
                 }
-            except Exception as e:
-                last_error = e
-                err_str = str(e).lower()
-                is_hard_error = any(token in err_str for token in [
-                    "550", "user unknown", "recipient address rejected", "mailbox unavailable", 
-                    "no such user", "does not exist", "554", "535", "auth", "denied"
-                ])
-                if is_hard_error or attempt == max_attempts:
-                    break
-                # If transient network timeout, brief backoff then retry
-                await asyncio.sleep(2)
+
+            server = None
+            last_error = None
+            max_attempts = 2  # Automatic retry on transient socket glitch
+            
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    if valid_attachments:
+                        use_inline = any(
+                            str((cold_media_specs.get(att["filename"]) or {}).get("media_mode") or "").lower() == "inline"
+                            and str(att.get("mime_type") or "").startswith("image/")
+                            for att in valid_attachments
+                        )
+                        if use_inline:
+                            from core.campaign_media import build_inline_media_html
+                            enriched = []
+                            caption_txt = ""
+                            for idx_att, att in enumerate(valid_attachments):
+                                sp = cold_media_specs.get(att["filename"]) or {}
+                                cid_val = sp.get("cid") or f"media_{idx_att + 1}@outboundos.local"
+                                if not caption_txt and sp.get("caption"):
+                                    caption_txt = str(sp.get("caption"))
+                                enriched.append({**att, "cid": cid_val})
+                            msg = MIMEMultipart("related")
+                            alt_part = MIMEMultipart("alternative")
+                            alt_part.attach(MIMEText(body, "plain", "utf-8"))
+                            alt_part.attach(MIMEText(build_inline_media_html(body, enriched, caption=caption_txt), "html", "utf-8"))
+                            msg.attach(alt_part)
+                            for att in enriched:
+                                maintype, subtype = (att["mime_type"].split("/", 1) + ["octet-stream"])[:2]
+                                part = MIMEBase(maintype, subtype)
+                                part.set_payload(att["path"].read_bytes())
+                                encoders.encode_base64(part)
+                                part.add_header("Content-ID", f"<{att['cid']}>")
+                                part.add_header("Content-Disposition", "inline", filename=att["filename"])
+                                msg.attach(part)
+                        else:
+                            msg = MIMEMultipart("mixed")
+                            msg.attach(MIMEText(body, "plain", "utf-8"))
+                            for att in valid_attachments:
+                                maintype, subtype = (att["mime_type"].split("/", 1) + ["octet-stream"])[:2]
+                                part = MIMEBase(maintype, subtype)
+                                part.set_payload(att["path"].read_bytes())
+                                encoders.encode_base64(part)
+                                part.add_header("Content-Disposition", "attachment", filename=att["filename"])
+                                msg.attach(part)
+                    else:
+                        msg = MIMEText(body, "plain", "utf-8")
+
+                    valid_cc: List[str] = []
+                    if cc_emails:
+                        from core.lead_replenisher import verify_email_before_send
+                        seen_cc = {to_email.strip().lower(), (from_email or "").strip().lower()}
+                        loop_cc = asyncio.get_running_loop()
+                        for raw_cc in cc_emails:
+                            cc_clean = str(raw_cc or "").strip().lower()
+                            if not cc_clean or "@" not in cc_clean or cc_clean in seen_cc:
+                                continue
+                            if is_email_suppressed(cc_clean):
+                                continue
+                            if not is_reply:
+                                cc_chk = await loop_cc.run_in_executor(
+                                    None,
+                                    lambda c=cc_clean: verify_email_before_send(c, stored_status="", stored_confidence=0),
+                                )
+                                if not cc_chk.get("valid") or cc_chk.get("state") != "valid":
+                                    continue
+                            seen_cc.add(cc_clean)
+                            valid_cc.append(cc_clean)
+                            if len(valid_cc) >= 3:
+                                break
+
+                    msg["Subject"] = subject
+                    msg["From"] = f"{from_name} <{from_email}>"
+                    msg["To"] = to_email
+                    if valid_cc:
+                        msg["Cc"] = ", ".join(valid_cc)
+                    msg["Message-ID"] = msg_id
+                    if in_reply_to:
+                        clean_ref = in_reply_to.strip()
+                        msg["In-Reply-To"] = clean_ref
+                        msg["References"] = clean_ref
+
+                    # Dispatch via SMTP inside worker thread so FastAPI & IMAP poller stay responsive
+                    def _sync_smtp_send():
+                        local_server = None
+                        try:
+                            if smtp_port == 465:
+                                local_server = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=25)
+                            else:
+                                local_server = smtplib.SMTP(smtp_host, smtp_port, timeout=25)
+                                local_server.starttls()
+
+                            local_server.login(smtp_user, smtp_pass)
+                            local_server.send_message(msg)
+                        finally:
+                            if local_server:
+                                try:
+                                    local_server.quit()
+                                except Exception:
+                                    try:
+                                        local_server.close()
+                                    except Exception:
+                                        pass
+
+                    await asyncio.get_running_loop().run_in_executor(self._get_smtp_executor(), _sync_smtp_send)
+
+                    if acc_id:
+                        conn = get_connection()
+                        try:
+                            cursor = conn.cursor()
+                            cursor.execute("""
+                            UPDATE email_accounts 
+                            SET first_send_date = COALESCE(first_send_date, date('now')),
+                                last_sent_at = CURRENT_TIMESTAMP,
+                                health_status = CASE
+                                    WHEN status = 'active'
+                                     AND (cooldown_until IS NULL OR cooldown_until <= CURRENT_TIMESTAMP)
+                                     AND (last_error_at IS NULL OR last_error_at <= datetime('now', '-6 hours'))
+                                    THEN 'healthy'
+                                    ELSE health_status
+                                END,
+                                last_error_message = CASE 
+                                    WHEN last_error_message LIKE '%getaddrinfo%' 
+                                      OR last_error_message LIKE '%timeout%' 
+                                      OR last_error_message LIKE '%11001%' 
+                                      OR last_error_message LIKE '%connection%' 
+                                    THEN NULL 
+                                    WHEN status = 'active'
+                                     AND (last_error_at IS NULL OR last_error_at <= datetime('now', '-6 hours'))
+                                    THEN NULL
+                                    ELSE last_error_message 
+                                END
+                            WHERE id = ?
+                            """, (acc_id,))
+                            conn.commit()
+                        finally:
+                            conn.close()
+                        account_pool.invalidate_cache()
+
+                    return {
+                        "success": True,
+                        "simulated": False,
+                        "account_used": from_email,
+                        "account_id": acc_id,
+                        "message_id": msg_id
+                    }
+                except Exception as e:
+                    last_error = e
+                    err_str = str(e).lower()
+                    is_hard_error = any(token in err_str for token in [
+                        "550", "user unknown", "recipient address rejected", "mailbox unavailable", 
+                        "no such user", "does not exist", "554", "535", "auth", "denied"
+                    ])
+                    if is_hard_error or attempt == max_attempts:
+                        break
+                    # If transient network timeout, brief backoff then retry
+                    await asyncio.sleep(2)
 
         err_msg = str(last_error or "Unknown SMTP error")
         err_low = err_msg.lower()

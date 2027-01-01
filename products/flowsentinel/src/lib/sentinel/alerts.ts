@@ -17,7 +17,8 @@ export async function dispatchIncidentAlerts(params: {
   const channels = await db
     .select()
     .from(alertChannels)
-    .where(and(eq(alertChannels.workspaceId, params.workspaceId), eq(alertChannels.isEnabled, true)));
+    .where(and(eq(alertChannels.workspaceId, params.workspaceId), eq(alertChannels.isEnabled, true)))
+    .limit(10);
 
   let sentCount = 0;
   const textBody = [
@@ -72,6 +73,7 @@ export async function dispatchIncidentAlerts(params: {
           text: textBody,
           html: `<p><strong>${escapeHtml(params.monitorName)}</strong> status: ${escapeHtml(params.status)}</p><p>${escapeHtml(params.summaryText)}</p>`,
         });
+        transporter.close();
         sentCount += 1;
       }
     } catch {

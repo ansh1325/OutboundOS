@@ -3,9 +3,10 @@ import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb } from "@/db";
 import { checkRuns, monitors } from "@/db/schema";
+import { getConfiguredBillingProviders } from "@/lib/billing/providers";
 import { getSessionCookieFromRequest, resolveAuthFromCookieValue } from "@/lib/security/auth";
 import { assertSameOriginMutation } from "@/lib/security/origin";
-import { analyzeConversionFunnel } from "@/lib/sentinel/analyze-funnel";
+import { analyzeConversionFunnel, buildFailingDiagnostic } from "@/lib/sentinel/analyze-funnel";
 import { createMonitorWithQuota } from "@/lib/sentinel/ledger";
 import { validatePublicTargetUrl } from "@/lib/sentinel/ssrf-fetch";
 
@@ -27,17 +28,21 @@ export async function GET(req: Request) {
     .from(monitors)
     .where(eq(monitors.workspaceId, auth.workspaceId))
     .orderBy(desc(monitors.createdAt));
-  return NextResponse.json({
-    ok: true,
-    workspace: {
-      id: auth.workspaceId,
-      name: auth.workspaceName,
-      plan: auth.plan,
-      maxMonitors: auth.maxMonitors,
-      whiteLabel: auth.whiteLabel,
+  return NextResponse.json(
+    {
+      ok: true,
+      workspace: {
+        id: auth.workspaceId,
+        name: auth.workspaceName,
+        plan: auth.plan,
+        maxMonitors: auth.maxMonitors,
+        whiteLabel: auth.whiteLabel,
+      },
+      billingProviders: getConfiguredBillingProviders(),
+      monitors: rows,
     },
-    monitors: rows,
-  });
+    { headers: { "Cache-Control": "no-store" } },
+  );
 }
 
 export async function POST(req: Request) {
@@ -93,38 +98,39 @@ export async function POST(req: Request) {
     throw err;
   }
 
-  // Run initial baseline check immediately (graceful fallback if remote offline during test)
+  // Run initial baseline check immediately and persist structured failure diagnostics if remote is offline
+  let diag;
   try {
-    const diag = await analyzeConversionFunnel(safeUrl, {
+    diag = await analyzeConversionFunnel(safeUrl, {
       checkDnsAuth: parsed.data.checkDnsAuth,
       timeoutMs: 4500,
     });
-    const db = await getDb();
-    await db.insert(checkRuns).values({
-      workspaceId: auth.workspaceId,
-      monitorId: created.id,
-      status: diag.status,
-      httpCode: diag.httpCode,
-      latencyMs: diag.latencyMs,
-      formsDetected: diag.formsDetected,
-      bookingWidgetsJson: JSON.stringify(diag.bookingWidgets),
-      checkoutSignalsJson: JSON.stringify(diag.checkoutSignals),
-      dnsAuthJson: JSON.stringify(diag.dnsAuth),
-      findingsJson: JSON.stringify(diag.findings),
-      alertDispatched: false,
-    });
-    const [updated] = await db
-      .update(monitors)
-      .set({
-        lastStatus: diag.status,
-        lastLatencyMs: diag.latencyMs,
-        lastSummary: diag.summaryText,
-        lastCheckedAt: new Date(),
-      })
-      .where(eq(monitors.id, created.id))
-      .returning();
-    return NextResponse.json({ ok: true, monitor: updated || created, initialCheck: diag }, { status: 201 });
-  } catch {
-    return NextResponse.json({ ok: true, monitor: created }, { status: 201 });
+  } catch (err) {
+    diag = buildFailingDiagnostic(safeUrl, err, 0);
   }
+  const db = await getDb();
+  await db.insert(checkRuns).values({
+    workspaceId: auth.workspaceId,
+    monitorId: created.id,
+    status: diag.status,
+    httpCode: diag.httpCode,
+    latencyMs: diag.latencyMs,
+    formsDetected: diag.formsDetected,
+    bookingWidgetsJson: JSON.stringify(diag.bookingWidgets),
+    checkoutSignalsJson: JSON.stringify(diag.checkoutSignals),
+    dnsAuthJson: JSON.stringify(diag.dnsAuth),
+    findingsJson: JSON.stringify(diag.findings),
+    alertDispatched: false,
+  });
+  const [updated] = await db
+    .update(monitors)
+    .set({
+      lastStatus: diag.status,
+      lastLatencyMs: diag.latencyMs,
+      lastSummary: diag.summaryText,
+      lastCheckedAt: new Date(),
+    })
+    .where(eq(monitors.id, created.id))
+    .returning();
+  return NextResponse.json({ ok: true, monitor: updated || created, initialCheck: diag }, { status: 201 });
 }

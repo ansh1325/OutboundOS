@@ -931,8 +931,14 @@ async def rescue_bounced_leads_batch(max_leads: int = 5) -> Dict[str, Any]:
         try:
             cur_w = c_w.cursor()
             dup = cur_w.execute(
-                "SELECT id FROM leads WHERE LOWER(TRIM(email)) = LOWER(TRIM(?)) AND id != ? LIMIT 1",
-                (new_email, lead["id"]),
+                """
+                SELECT id FROM leads
+                WHERE LOWER(TRIM(email)) = LOWER(TRIM(?))
+                  AND id != ?
+                  AND COALESCE(campaign_id, 0) = COALESCE((SELECT campaign_id FROM leads WHERE id = ?), 0)
+                LIMIT 1
+                """,
+                (new_email, lead["id"], lead["id"]),
             ).fetchone()
             if dup:
                 _mark_rescue_attempted(lead["id"])

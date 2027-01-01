@@ -821,17 +821,29 @@ class TelegramDotAgent:
     async def _stage_new_campaign(self, chat_id: str, raw_spec: str) -> None:
         """Plans a GTM campaign using planner.generate_gtm_strategy and requests Telegram approval."""
         from core.planner import generate_gtm_strategy
+        from core.campaign_profile import resolve_campaign_profile
 
         parts = [p.strip() for p in re.split(r"\s*\|\s*", raw_spec) if p.strip()]
         icp = parts[0] if parts else raw_spec.strip()
         location = parts[1] if len(parts) >= 2 else "United States"
-        offer = parts[2] if len(parts) >= 3 else "24/7 Missed-Call Capture & Automated Dispatch"
+        inferred_prof = resolve_campaign_profile(icp=icp, location=location, name=icp)
+        inferred_mode = inferred_prof["mode"]
+        if len(parts) >= 3:
+            offer = parts[2]
+        elif inferred_mode == "missed_call_restoration":
+            offer = "24/7 Missed-Call Capture & Automated Dispatch"
+        elif inferred_mode == "job_search":
+            offer = f"Full-stack / AI engineering role inquiry with {icp}"
+        else:
+            offer = f"Custom automated workflow & growth solution for {icp}"
         if not icp:
             await self.send_message(chat_id, "Usage: /new_campaign <Target ICP | Location | Offer>")
             return
 
         await self.send_message(chat_id, f"🧠 Planning campaign for '{icp}' in {location}...")
         strategy = await generate_gtm_strategy(offer=offer, icp=icp, location=location)
+        if not strategy.get("campaign_mode"):
+            strategy["campaign_mode"] = resolve_campaign_profile(icp=icp, offer=offer, location=location, name=icp)["mode"]
         cat = strategy.get("target_category") or icp[:40]
         queries = ", ".join((strategy.get("search_queries") or [])[:3])
         summary = (
@@ -1111,7 +1123,16 @@ class TelegramDotAgent:
         camp_ids = auto_scheduler._get_active_campaign_ids()
         campaign_id = camp_ids[0] if camp_ids else 7
         hint_low = (hint or "").lower().strip()
-        if hint_low and len(camp_ids) > 1:
+        explicit_m = re.search(r"#(\d+)", hint_low)
+        if explicit_m:
+            req_cid = int(explicit_m.group(1))
+            conn_ex = get_connection()
+            try:
+                if conn_ex.execute("SELECT 1 FROM campaigns WHERE id = ?", (req_cid,)).fetchone():
+                    campaign_id = req_cid
+            finally:
+                conn_ex.close()
+        elif hint_low and len(camp_ids) > 1:
             conn_c = get_connection()
             try:
                 for cid_cand in camp_ids:

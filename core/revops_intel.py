@@ -4,7 +4,7 @@ from core.account_pool import account_pool
 
 
 _REAL_HUMAN_POSITIVE_SQL = (
-    "l.status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'won') "
+    "l.status IN ('replied', 'hot_deal_in_progress', 'meeting_booked', 'trial_active', 'won') "
     "AND NOT EXISTS ("
     "SELECT 1 FROM processed_inbox_messages pm "
     "WHERE LOWER(TRIM(pm.sender_email)) = LOWER(TRIM(l.email)) "
@@ -205,12 +205,17 @@ class RevOpsIntelligence:
             "recommendations": recommendations,
         }
 
-    def get_winning_angle(self, min_replies: int = 2) -> Optional[str]:
+    def get_winning_angle(self, min_replies: int = 2, campaign_id: Optional[int] = None) -> Optional[str]:
         """Returns highest-converting angle_tag once real human positive replies reach statistical floor."""
         conn = None
         try:
             conn = get_connection()
             cur = conn.cursor()
+            camp_sql = "AND l.campaign_id = ?" if campaign_id is not None else ""
+            params: List[Any] = []
+            if campaign_id is not None:
+                params.append(int(campaign_id))
+            params.append(min_replies)
             cur.execute(f"""
             SELECT
                 o.angle_tag,
@@ -222,11 +227,12 @@ class RevOpsIntelligence:
               AND o.sequence_step = 1
               AND o.status = 'sent'
               AND o.angle_tag IS NOT NULL AND o.angle_tag != ''
+              {camp_sql}
             GROUP BY o.angle_tag
             HAVING replies >= ? AND sends >= 10
             ORDER BY (CAST(replies AS REAL) / sends) DESC, replies DESC
             LIMIT 1
-            """, (min_replies,))
+            """, params)
             row = cur.fetchone()
             return row["angle_tag"] if row else None
         except Exception:

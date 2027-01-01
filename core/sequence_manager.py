@@ -374,6 +374,7 @@ class SequenceManager:
                     em_low_pre,
                     allow_career_roles=prof_pre["allow_career_roles"],
                     allow_global_tlds=prof_pre["allow_global_tlds"],
+                    is_restoration=prof_pre["is_restoration"],
                 )
             ):
                 continue
@@ -506,6 +507,7 @@ class SequenceManager:
                     em_low,
                     allow_career_roles=prof_cad["allow_career_roles"],
                     allow_global_tlds=prof_cad["allow_global_tlds"],
+                    is_restoration=prof_cad["is_restoration"],
                 )
             ):
                 new_status = "bounced" if (em_dom in bounced_domains) else "skipped_low_quality"
@@ -556,9 +558,16 @@ class SequenceManager:
                     continue
 
                 assigned_acc_id = latest.get("assigned_account_id")
-                if prof_cad.get("allowed_account_ids") and assigned_acc_id not in prof_cad["allowed_account_ids"]:
-                    assigned_acc_id = None
                 allow_shared_c = not bool(prof_cad["strategy"].get("strict_inbox_isolation"))
+                if assigned_acc_id:
+                    cand_acc = account_pool.get_account_by_id(int(assigned_acc_id))
+                    if cand_acc and not account_pool._filter_accounts_for_pool(
+                        [cand_acc],
+                        allowed_account_ids=prof_cad["allowed_account_ids"],
+                        account_tag=prof_cad["account_tag"],
+                        allow_shared_fallback=allow_shared_c,
+                    ):
+                        assigned_acc_id = None
                 cs_key = (
                     assigned_acc_id,
                     tuple(sorted(int(x) for x in (prof_cad["allowed_account_ids"] or []))),
@@ -861,12 +870,17 @@ class SequenceManager:
                 em_v,
                 allow_career_roles=prof_rec["allow_career_roles"],
                 allow_global_tlds=prof_rec["allow_global_tlds"],
+                is_restoration=prof_rec["is_restoration"],
             ):
                 return False
             if _is_generic_brand(lead_rec.get("company_name") or ""):
                 return False
             web_v = (lead_rec.get("website") or "").strip()
-            if web_v and is_blocked_candidate_url(web_v, allow_global_orgs=prof_rec["allow_global_tlds"]):
+            if web_v and is_blocked_candidate_url(
+                web_v,
+                allow_global_orgs=prof_rec["allow_global_tlds"],
+                is_restoration=prof_rec["is_restoration"],
+            ):
                 return False
             if prof_rec.get("one_company_per_area") and taken_areas:
                 l_city = (str(lead_rec.get("location") or "").split(",")[0].strip().lower())
@@ -935,6 +949,23 @@ class SequenceManager:
                 has_peak_new_peers = True
             scored_new_leads.append((lead, timing, prof_new))
         scored_new_leads.sort(key=lambda item: (item[1].get("tier", 0), int(item[0].get("lead_score") or 0)), reverse=True)
+        # Round-robin interleave across active campaigns so one high-volume backlog never starves sibling campaigns
+        if len({item[0].get("campaign_id") for item in scored_new_leads}) > 1:
+            by_camp_rr: Dict[Any, List[Any]] = {}
+            for item_rr in scored_new_leads:
+                by_camp_rr.setdefault(item_rr[0].get("campaign_id"), []).append(item_rr)
+            camp_buckets_rr = sorted(
+                by_camp_rr.values(),
+                key=lambda b: (b[0][1].get("tier", 0), int(b[0][0].get("lead_score") or 0)),
+                reverse=True,
+            )
+            interleaved_new: List[Any] = []
+            max_bucket_len = max(len(b) for b in camp_buckets_rr)
+            for idx_rr in range(max_bucket_len):
+                for bucket_rr in camp_buckets_rr:
+                    if idx_rr < len(bucket_rr):
+                        interleaved_new.append(bucket_rr[idx_rr])
+            scored_new_leads = interleaved_new
 
         t1_wave = []
         t1_wave_accs: set = set()
@@ -1251,14 +1282,6 @@ class SequenceManager:
         """
         company = lead.get("company_name", "your team")
         city = (lead.get("location") or "your area").split(",")[0].strip()
-        raw_orig_subj = (lead.get("subject") or "").strip()
-        if not raw_orig_subj or any(tok in raw_orig_subj.lower() for tok in self._BAD_SUBJ_TOKENS):
-            orig_subject = f"missed water calls in {city.lower()}"
-        else:
-            orig_subject = raw_orig_subj
-        orig_body = (lead.get("body") or "")[:360]
-        subject = f"Re: {orig_subject}" if not orig_subject.lower().startswith("re:") else orig_subject
-
         from config import settings
         from core.feedback_loop import second_brain
         from core.llm_client import llm, llm_priority
@@ -1282,6 +1305,18 @@ class SequenceManager:
             location=lead.get("location") or "",
             strategy_json=lead.get("strategy_json"),
         )
+        raw_orig_subj = (lead.get("subject") or "").strip()
+        if not raw_orig_subj or any(tok in raw_orig_subj.lower() for tok in self._BAD_SUBJ_TOKENS):
+            if profile["is_restoration"]:
+                orig_subject = f"missed water calls in {city.lower()}"
+            elif profile["is_job_search"]:
+                orig_subject = f"{company.lower()} engineering team"
+            else:
+                orig_subject = f"{company.lower()} question"
+        else:
+            orig_subject = raw_orig_subj
+        orig_body = (lead.get("body") or "")[:360]
+        subject = f"Re: {orig_subject}" if not orig_subject.lower().startswith("re:") else orig_subject
         sender_name = profile["sender_name"]
         is_water = profile["is_restoration"]
         is_job = profile["is_job_search"]

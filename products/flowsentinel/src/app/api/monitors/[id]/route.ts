@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "@/db";
+import { acquireWorkspaceLock, getDb } from "@/db";
 import { checkRuns, monitors } from "@/db/schema";
 import { getSessionCookieFromRequest, resolveAuthFromCookieValue } from "@/lib/security/auth";
 import { assertSameOriginMutation } from "@/lib/security/origin";
+import { checkRateLimit } from "@/lib/security/rate-limit";
 import { analyzeConversionFunnel } from "@/lib/sentinel/analyze-funnel";
+import { appendAuditLedgerTx } from "@/lib/sentinel/ledger";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -45,7 +47,7 @@ export async function GET(req: Request, context: { params: Promise<{ id: string 
     .orderBy(desc(checkRuns.checkedAt))
     .limit(25);
 
-  return NextResponse.json({ ok: true, monitor, history });
+  return NextResponse.json({ ok: true, monitor, history }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function PATCH(req: Request, context: { params: Promise<{ id: string }> }) {
@@ -92,6 +94,13 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
   if (parsed.data.checkDnsAuth !== undefined) updates.checkDnsAuth = parsed.data.checkDnsAuth;
 
   if (parsed.data.runNow) {
+    const rlRun = await checkRateLimit(`runNow:${auth.workspaceId}`, 12, 60);
+    if (!rlRun.allowed) {
+      return NextResponse.json(
+        { error: `On-demand check rate limit reached. Retry in ${rlRun.resetInSeconds}s.` },
+        { status: 429 },
+      );
+    }
     let diag;
     try {
       diag = await analyzeConversionFunnel(monitor.targetUrl, {
@@ -151,14 +160,24 @@ export async function DELETE(req: Request, context: { params: Promise<{ id: stri
   }
 
   const db = await getDb();
-  const deleted = await db
-    .delete(monitors)
-    .where(and(eq(monitors.id, id), eq(monitors.workspaceId, auth.workspaceId)))
-    .returning({ id: monitors.id });
+  const deleted = await db.transaction(async (tx) => {
+    await acquireWorkspaceLock(tx as unknown as Parameters<typeof acquireWorkspaceLock>[0], auth.workspaceId);
+    const del = await tx
+      .delete(monitors)
+      .where(and(eq(monitors.id, id), eq(monitors.workspaceId, auth.workspaceId)))
+      .returning({ id: monitors.id, targetUrl: monitors.targetUrl });
+    if (del.length > 0) {
+      await appendAuditLedgerTx(tx, auth.workspaceId, "MONITOR_DELETED", {
+        monitorId: del[0].id,
+        targetUrl: del[0].targetUrl,
+      });
+    }
+    return del;
+  });
 
   if (deleted.length === 0) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
 
-  return NextResponse.json({ ok: true, deletedId: id });
+  return NextResponse.json({ ok: true, deletedId: id }, { headers: { "Cache-Control": "no-store" } });
 }

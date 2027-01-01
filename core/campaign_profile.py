@@ -204,12 +204,22 @@ def resolve_campaign_profile(
         else ["google_maps", "web_serp", "hiring_intent", "social_bio"]
     )
 
+    strict_isolation = bool(strat.get("strict_inbox_isolation", mode == "job_search"))
+    default_fu = 2 if mode == "job_search" else 4
+    raw_fu = strat.get("followups_per_lead")
+    try:
+        eff_followups = max(1, min(4, int(raw_fu))) if raw_fu is not None else default_fu
+    except (TypeError, ValueError):
+        eff_followups = default_fu
+    eff_max_cold_touches = min(5, eff_followups + 1)
+
     return {
         "campaign_id": camp_data.get("id") or campaign_id,
         "mode": mode,
         "is_restoration": mode == "missed_call_restoration",
         "is_job_search": mode == "job_search",
         "is_general_b2b": mode == "general_b2b",
+        "is_self_serve_saas": mode == "self_serve_saas",
         "name": eff_name,
         "icp": eff_icp or ("Independent US Water Damage Restoration Contractors" if mode == "missed_call_restoration" else "Target companies"),
         "offer": eff_offer or ("24/7 Missed-Call SMS & Emergency Photo Recovery" if mode == "missed_call_restoration" else "Custom B2B solution"),
@@ -228,12 +238,14 @@ def resolve_campaign_profile(
         "allow_weekends": allow_weekends,
         "allow_career_roles": allow_career_roles,
         "allow_global_tlds": allow_global_tlds,
-        "followups_per_lead": 2 if mode == "job_search" else 4,
-        "max_cold_touches": 3 if mode == "job_search" else 5,
+        "followups_per_lead": eff_followups,
+        "max_cold_touches": eff_max_cold_touches,
         "one_company_per_area": bool(strat.get("one_company_per_area", mode != "job_search")),
         "allowed_account_ids": allowed_account_ids,
         "account_tag": account_tag,
-        "allow_shared_pool": bool(strat.get("allow_shared_pool", False)),
+        "strict_inbox_isolation": strict_isolation,
+        "allow_shared_pool": bool(strat.get("allow_shared_pool", not strict_isolation)),
+        "allow_shared_fallback": not strict_isolation,
         "strategy": strat,
     }
 
