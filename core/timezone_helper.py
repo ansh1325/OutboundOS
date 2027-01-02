@@ -538,6 +538,7 @@ def evaluate_prospect_send_timing(
     in the prospect's local timezone (unless explicitly overridden in strategy_json).
     """
     from config import settings
+    allow_weekends = False
     if allow_sundays is None:
         if strategy_json is not None or campaign_id is not None:
             try:
@@ -548,10 +549,23 @@ def evaluate_prospect_send_timing(
                     strategy_json=strategy_json,
                 )
                 allow_sundays = bool(prof.get("allow_sundays"))
+                allow_weekends = bool(prof.get("allow_weekends", allow_sundays))
             except Exception:
                 allow_sundays = getattr(settings, "SEND_ON_SUNDAYS", False)
+                allow_weekends = bool(allow_sundays)
         else:
             allow_sundays = getattr(settings, "SEND_ON_SUNDAYS", False)
+            allow_weekends = bool(allow_sundays)
+    else:
+        if strategy_json is not None or campaign_id is not None:
+            try:
+                from core.campaign_profile import resolve_campaign_profile
+                prof_w = resolve_campaign_profile(campaign_id=campaign_id, icp=industry or "", strategy_json=strategy_json)
+                allow_weekends = bool(prof_w.get("allow_weekends", allow_sundays))
+            except Exception:
+                allow_weekends = bool(allow_sundays)
+        else:
+            allow_weekends = bool(allow_sundays)
 
     prospect_now, tz_name = get_prospect_local_time(location)
     hour_decimal = prospect_now.hour + (prospect_now.minute / 60.0)
@@ -587,28 +601,31 @@ def evaluate_prospect_send_timing(
         except Exception:
             pass
 
-    # Strict Weekdays Only rule (Mon-Fri) unless explicitly opted-in via allow_sundays
-    if prospect_now.weekday() == 5 or (prospect_now.weekday() == 6 and not allow_sundays):
-        day_lbl = "Saturday" if prospect_now.weekday() == 5 else "Sunday"
+    in_peak = any(start <= hour_decimal < end for start, end in windows)
+    # Strict Weekdays Only rule (Mon-Fri) unless explicitly opted-in via allow_weekends / allow_sundays
+    is_sat = (prospect_now.weekday() == 5)
+    is_sun = (prospect_now.weekday() == 6)
+    if (is_sat and not allow_weekends) or (is_sun and not (allow_sundays or allow_weekends)):
+        day_lbl = "Saturday" if is_sat else "Sunday"
         return {
             "allowed": False, "is_peak": False, "tier": 0, "hour_decimal": hour_decimal,
             "minutes_to_next_peak": None, "windows": windows, "source": aud["source"],
             "reason": f"{day_lbl} in {tz_name} ({time_str}) - Weekdays only (5 AM - noon {tz_name})",
         }
-    if prospect_now.weekday() == 6 and allow_sundays:
-        if 5.0 <= hour_decimal < 12.0:
+    if is_sat or is_sun:
+        day_lbl = "Saturday" if is_sat else "Sunday"
+        wknd_open = in_peak if has_custom_override else (5.0 <= hour_decimal < 12.0)
+        if wknd_open:
             return {
                 "allowed": True, "is_peak": True, "tier": 2, "hour_decimal": hour_decimal,
                 "minutes_to_next_peak": 0, "windows": windows, "source": aud["source"],
-                "reason": f"Sunday {time_str} in {tz_name} (Override active 5 AM - noon)",
+                "reason": f"{day_lbl} {time_str} in {tz_name} (Weekend override active)",
             }
         return {
             "allowed": False, "is_peak": False, "tier": 0, "hour_decimal": hour_decimal,
             "minutes_to_next_peak": None, "windows": windows, "source": aud["source"],
-            "reason": f"Sunday {time_str} in {tz_name} (Outside 5 AM - noon window)",
+            "reason": f"{day_lbl} {time_str} in {tz_name} (Outside weekend send window)",
         }
-
-    in_peak = any(start <= hour_decimal < end for start, end in windows)
     upcoming = [int(round((start - hour_decimal) * 60.0)) for start, _ in windows if start > hour_decimal]
     mins_to_next = min(upcoming) if upcoming else None
 

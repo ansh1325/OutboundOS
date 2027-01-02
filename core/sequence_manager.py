@@ -884,7 +884,7 @@ class SequenceManager:
                 decision_maker=lead_rec.get("decision_maker") or "",
             ):
                 return False
-            if _is_generic_brand(lead_rec.get("company_name") or ""):
+            if (not prof_rec.get("strict_person_email_only")) and _is_generic_brand(lead_rec.get("company_name") or ""):
                 return False
             web_v = (lead_rec.get("website") or "").strip()
             if web_v and is_blocked_candidate_url(

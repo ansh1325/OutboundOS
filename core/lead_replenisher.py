@@ -1078,7 +1078,7 @@ def _is_generic_brand(name: str) -> bool:
         svc in low for svc in ("plumber", "plumbing", "contractor", "restoration", "mitigation", "water damage", "water outage", "mold removal", "reconstruction")
     ):
         return True
-    if re.match(r"^[a-z .'-]+,\s*[a-z]{2}$", low):
+    if re.match(r"^[a-z .'-]+,\s*[a-z]{2}$", low) and not re.search(r",\s*(?:pc|pa|lp)\s*$", low):
         return True
     if " " not in low and len(low) >= 14 and any(k in low for k in ("water", "flood", "mold", "restoration", "damage", "cleanup", "frenchdrain")):
         return True
@@ -3215,6 +3215,29 @@ class LeadReplenisher:
                         seen_batch_domains.add(dom)
                         candidate_meta[dom] = {"phone": bh.get("phone") or "", "source": "bbb_verified", "review_count": 0}
                         candidate_sites.append((href, dom, clean_name, bh.get("city") or bc, bh.get("state") or bs, bh.get("location") or bfl, ""))
+                if len(candidate_sites) < 20 and (not is_water_damage) and (not is_job_search):
+                    try:
+                        from scrapers.lead_discovery import search_qlever_businesses
+                        ql_rows = await search_qlever_businesses(
+                            limit=min(360, max(80, int(target_count) * 4)),
+                            allow_global=allow_global,
+                        )
+                        for ql in ql_rows or []:
+                            href = _sanitize_website_url(ql.get("website") or "")
+                            dom = urlparse(href).netloc.lower().removeprefix("www.")
+                            clean_name = _clean_brand(ql.get("company_name") or "", dom.split(".")[0] if dom else "")
+                            if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
+                                continue
+                            seen_batch_domains.add(dom)
+                            candidate_meta[dom] = {"phone": ql.get("phone") or "", "source": "osm_qlever", "review_count": 0}
+                            q_loc = ql.get("location") or "United States"
+                            q_city = q_loc.split(",")[0].strip() if "," in q_loc else ""
+                            q_state = q_loc.split(",", 1)[1].strip() if "," in q_loc else ""
+                            candidate_sites.append((href, dom, clean_name, q_city, q_state, q_loc, ""))
+                            if len(candidate_sites) >= max(45, int(target_count) * 2):
+                                break
+                    except Exception:
+                        pass
                 if len(candidate_sites) < 20:
                     try:
                         from scrapers.lead_discovery import search_osm_leads

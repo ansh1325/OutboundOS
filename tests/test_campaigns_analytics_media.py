@@ -1312,6 +1312,47 @@ class TestCampaignsAnalyticsAndMedia(unittest.TestCase):
             self.assertEqual(len(dispatched_alerts), 1)
             self.assertIn("Happy New Year 2027 to you too", dispatched_alerts[0]["prospect_reply"])
 
+    def test_weekend_override_pc_suffix_and_disable_peer_warmup(self):
+        """Ensure allow_weekends unlocks Sat/Sun, ', PC' firms pass _is_generic_brand, and disable_peer_warmup skips P2P warmup."""
+        with isolated_temp_db():
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            from core.lead_replenisher import _is_generic_brand
+            from core.timezone_helper import evaluate_prospect_send_timing
+            from core.auto_scheduler import AutoScheduler
+            from database import set_system_state
+
+            # 1. Legal suffixes ', PC' / ', PA' / ', LP' must not be skipped as 'City, ST'
+            self.assertFalse(_is_generic_brand("Borsberry Law Offices, PC"))
+            self.assertFalse(_is_generic_brand("Hillin and Company, PC"))
+            self.assertFalse(_is_generic_brand("Smith Consulting, PA"))
+
+            # 2. Saturday & Sunday unlocked when allow_weekends=True, blocked by default
+            sat_ny = datetime(2027, 1, 2, 11, 30, tzinfo=ZoneInfo("America/New_York"))
+            sun_ny = datetime(2027, 1, 3, 14, 15, tzinfo=ZoneInfo("America/New_York"))
+            strat_wknd = json.dumps({
+                "campaign_mode": "general_b2b",
+                "allow_weekends": True,
+                "allow_sundays": True,
+                "send_windows": [[5.0, 22.0]],
+                "not_before_local": "2027-01-01T00:00:00",
+            })
+            strat_wkday = json.dumps({"campaign_mode": "general_b2b", "allow_weekends": False, "allow_sundays": False})
+
+            with patch("core.timezone_helper.get_prospect_local_time", return_value=(sat_ny, "America/New_York")):
+                self.assertTrue(evaluate_prospect_send_timing("New York, NY", strategy_json=strat_wknd)["allowed"])
+                self.assertFalse(evaluate_prospect_send_timing("New York, NY", strategy_json=strat_wkday)["allowed"])
+            with patch("core.timezone_helper.get_prospect_local_time", return_value=(sun_ny, "America/New_York")):
+                self.assertTrue(evaluate_prospect_send_timing("New York, NY", strategy_json=strat_wknd)["allowed"])
+                self.assertFalse(evaluate_prospect_send_timing("New York, NY", strategy_json=strat_wkday)["allowed"])
+
+            # 3. disable_peer_warmup=1 suppresses peer warmup checks cleanly
+            sched = AutoScheduler()
+            self.assertFalse(sched._is_peer_warmup_disabled())
+            set_system_state("disable_peer_warmup", "1")
+            self.assertTrue(sched._is_peer_warmup_disabled())
+            self.assertFalse(asyncio.run(sched._maybe_send_warmup_report()))
+
 
 if __name__ == "__main__":
     unittest.main()

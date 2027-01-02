@@ -421,6 +421,7 @@ def extract_campaign_rules(strategy_json: Any) -> Dict[str, Any]:
         "daily_cap_override": daily_cap_override,
         "min_lead_score": min_lead_score,
         "allow_sundays": bool(strat.get("allow_sundays", strat.get("allow_weekends", preset["allow_sundays"]))),
+        "allow_weekends": bool(strat.get("allow_weekends", strat.get("allow_sundays", preset["allow_sundays"]))),
         "allow_career_roles": bool(strat.get("allow_career_roles", preset["allow_career_roles"])),
         "one_company_per_area": bool(strat.get("one_company_per_area", preset["one_company_per_area"])),
         "send_windows": send_windows,

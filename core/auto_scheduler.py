@@ -433,8 +433,19 @@ class AutoScheduler:
             print(f"[AutoScheduler] 12h report notice: {e}")
         return False
 
+    def _is_peer_warmup_disabled(self) -> bool:
+        try:
+            from config import settings
+            if getattr(settings, "AUTO_WARMUP_ENABLED", True) is False:
+                return True
+        except Exception:
+            pass
+        return (get_system_state("disable_peer_warmup", "0") or "").strip().lower() in ("1", "true", "yes")
+
     async def _maybe_send_warmup_report(self) -> bool:
-        """Sends a daily (once every 24h) Warmup report only when accounts are still warming."""
+        """Sends a daily (once every 24h) Warmup report only when warmup is enabled and accounts are warming."""
+        if self._is_peer_warmup_disabled():
+            return False
         if not self._elapsed_hours_since("last_warmup_report_run", min_hours=24.0):
             return False
         try:
@@ -513,8 +524,8 @@ class AutoScheduler:
             except Exception as e:
                 print(f"[AutoScheduler] Account self-healing notice: {e}")
 
-            # 1. Peer-to-peer warmup round (runs every 4h to build natural multi-touch engagement across inboxes)
-            if self._hours_since_state("last_warmup_run", min_hours=4.0):
+            # 1. Peer-to-peer warmup round (skipped cleanly when user disables warmup)
+            if (not self._is_peer_warmup_disabled()) and self._hours_since_state("last_warmup_run", min_hours=4.0):
                 from core.peer_warmup_engine import peer_warmup_engine
                 try:
                     warmup_res = await peer_warmup_engine.execute_p2p_warmup_round()
@@ -571,6 +582,30 @@ class AutoScheduler:
                 # Prospects waiting for audience-custom peak reply windows or US business hours
                 self._held_retry_until = datetime.now() + timedelta(minutes=8)
                 print(f"[AutoScheduler] {held_outside} prospect(s) held for audience peak reply windows (Remaining capacity: {remaining_after}). Retrying in 8 mins.")
+                try:
+                    pt_now_ev = datetime.now(PACIFIC_TZ)
+                    today_pt_ev = pt_now_ev.date().isoformat()
+                    tot_ev = int(res.get("total_sent_today", 0) or 0)
+                    if pt_now_ev.hour >= 19 and tot_ev > 0 and get_system_state("last_daily_complete_pt_date", "") != today_pt_ev:
+                        from core.notifier import notifier
+                        ev_msg = (
+                            f"✅ <b>Today's Work Done ({today_pt_ev})</b>\n\n"
+                            f"Sent <b>{tot_ev}</b> cold outreach email(s) across <b>{res.get('accounts_in_pool', 0)}</b> inbox(es) today "
+                            f"(remaining leads held until tomorrow's local window)."
+                        )
+                        if await notifier.send_telegram_alert(ev_msg):
+                            set_system_state("last_daily_complete_pt_date", today_pt_ev)
+                            set_system_state("last_daily_wrapup_pt_date", today_pt_ev)
+                    elif pt_now_ev.hour >= 20 and tot_ev == 0 and get_system_state("last_daily_idle_alert_pt_date", "") != today_pt_ev:
+                        from core.notifier import notifier
+                        idle_msg = (
+                            f"ℹ️ <b>Daily Status ({today_pt_ev})</b>\n\n"
+                            f"Sent <b>0</b> cold email(s) today — {held_outside} prospect(s) held outside send window (capacity: {remaining_after})."
+                        )
+                        if await notifier.send_telegram_alert(idle_msg):
+                            set_system_state("last_daily_idle_alert_pt_date", today_pt_ev)
+                except Exception as ev_err:
+                    print(f"[AutoScheduler] Evening summary notice: {ev_err}")
             elif remaining_after > 0:
                 # Capacity remains today (e.g. replenisher reservoir ran thin); check again promptly
                 self._held_retry_until = datetime.now() + timedelta(minutes=4)
@@ -583,9 +618,9 @@ class AutoScheduler:
                     if get_system_state("last_daily_complete_pt_date", "") != today_pt and res.get("total_sent_today", 0) > 0:
                         from core.notifier import notifier
                         done_msg = (
-                            f"✅ <b>Daily Quota 100% Completed ({today_pt})</b>\n\n"
-                            f"All <b>{res.get('total_sent_today', 0)}</b> outreach emails completed across "
-                            f"<b>{res.get('accounts_in_pool', 0)}</b> active inbox(es). Zero daily capacity left unused."
+                            f"✅ <b>Today's Work Done ({today_pt})</b>\n\n"
+                            f"Sent all <b>{res.get('total_sent_today', 0)}</b> cold outreach email(s) across "
+                            f"<b>{res.get('accounts_in_pool', 0)}</b> inbox(es). Daily quota 100% completed."
                         )
                         if await notifier.send_telegram_alert(done_msg):
                             set_system_state("last_daily_complete_pt_date", today_pt)
@@ -686,7 +721,7 @@ class AutoScheduler:
         if cp_bg["status"] in ("awaiting_decision", "shutdown_no", "shutdown_no_client") or (cp_bg["due_now"] and cp_bg["status"] == "active"):
             return
         if include_warmup_and_replenish:
-            if self._hours_since_state("last_warmup_run", min_hours=4.0):
+            if (not self._is_peer_warmup_disabled()) and self._hours_since_state("last_warmup_run", min_hours=4.0):
                 try:
                     from core.peer_warmup_engine import peer_warmup_engine
                     warmup_res = await peer_warmup_engine.execute_p2p_warmup_round()
@@ -889,8 +924,8 @@ class AutoScheduler:
                     except Exception as m_err:
                         print(f"[AutoScheduler] DB maintenance notice: {m_err}")
 
-                # Autonomous Deliverability Sweeper: guarantees 100% of peer warmup emails are read, starred, and replied
-                if self._hours_since_state("last_warmup_sweep_run", min_hours=2.0):
+                # Autonomous Deliverability Sweeper: runs only when peer warmup is active
+                if (not self._is_peer_warmup_disabled()) and self._hours_since_state("last_warmup_sweep_run", min_hours=2.0):
                     try:
                         from core.peer_warmup_engine import peer_warmup_engine
                         if not getattr(self, "_warmup_sweep_task", None) or self._warmup_sweep_task.done():
