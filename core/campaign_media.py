@@ -444,6 +444,7 @@ def extract_campaign_rules(strategy_json: Any) -> Dict[str, Any]:
         "max_body_words": max(80, min(280, int(strat.get("max_body_words") or (220 if strat.get("allow_long_copy") else 120)))) if str(strat.get("max_body_words") or "").isdigit() else (220 if strat.get("allow_long_copy") else 120),
         "preserve_subject_case": bool(strat.get("preserve_subject_case", False)),
         "new_year_2027": bool(strat.get("new_year_2027", False)),
+        "replenish_until_date": str(strat.get("replenish_until_date") or "").strip()[:10],
     }
 
 

@@ -3215,30 +3215,6 @@ class LeadReplenisher:
                         seen_batch_domains.add(dom)
                         candidate_meta[dom] = {"phone": bh.get("phone") or "", "source": "bbb_verified", "review_count": 0}
                         candidate_sites.append((href, dom, clean_name, bh.get("city") or bc, bh.get("state") or bs, bh.get("location") or bfl, ""))
-                if len(candidate_sites) < 20 and (not is_water_damage) and (not is_job_search):
-                    try:
-                        from scrapers.lead_discovery import search_qlever_businesses
-                        ql_rows = await search_qlever_businesses(
-                            limit=min(360, max(80, int(target_count) * 4)),
-                            allow_global=allow_global,
-                            offset=((metro_idx * 250) % 24000),
-                        )
-                        for ql in ql_rows or []:
-                            href = _sanitize_website_url(ql.get("website") or "")
-                            dom = urlparse(href).netloc.lower().removeprefix("www.")
-                            clean_name = _clean_brand(ql.get("company_name") or "", dom.split(".")[0] if dom else "")
-                            if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
-                                continue
-                            seen_batch_domains.add(dom)
-                            candidate_meta[dom] = {"phone": ql.get("phone") or "", "source": "osm_qlever", "review_count": 0}
-                            q_loc = ql.get("location") or "United States"
-                            q_city = q_loc.split(",")[0].strip() if "," in q_loc else ""
-                            q_state = q_loc.split(",", 1)[1].strip() if "," in q_loc else ""
-                            candidate_sites.append((href, dom, clean_name, q_city, q_state, q_loc, ""))
-                            if len(candidate_sites) >= max(45, int(target_count) * 2):
-                                break
-                    except Exception:
-                        pass
                 if len(candidate_sites) < 20:
                     try:
                         from scrapers.lead_discovery import search_osm_leads
@@ -3260,6 +3236,32 @@ class LeadReplenisher:
                                 candidate_sites.append((href, dom, clean_name, oc, os_st, ofl, ""))
                     except Exception:
                         pass
+
+            # 2b. Fast offline/API QLever B2B index backfill across US/UK/CA/AU even when allow_global=True
+            if (not is_water_damage) and (not is_job_search) and len(candidate_sites) < 25 and time.monotonic() < start_mono + (metro_budget_sec * 0.85):
+                try:
+                    from scrapers.lead_discovery import search_qlever_businesses
+                    ql_rows = await search_qlever_businesses(
+                        limit=min(360, max(80, int(target_count) * 4)),
+                        allow_global=allow_global,
+                        offset=((metro_idx * 250) % 24000),
+                    )
+                    for ql in ql_rows or []:
+                        href = _sanitize_website_url(ql.get("website") or "")
+                        dom = urlparse(href).netloc.lower().removeprefix("www.")
+                        clean_name = _clean_brand(ql.get("company_name") or "", dom.split(".")[0] if dom else "")
+                        if not dom or not href or not clean_name or dom in seen_batch_domains or dom in existing_domains:
+                            continue
+                        seen_batch_domains.add(dom)
+                        candidate_meta[dom] = {"phone": ql.get("phone") or "", "source": "osm_qlever", "review_count": 0}
+                        q_loc = ql.get("location") or "United States"
+                        q_city = q_loc.split(",")[0].strip() if "," in q_loc else ""
+                        q_state = q_loc.split(",", 1)[1].strip() if "," in q_loc else ""
+                        candidate_sites.append((href, dom, clean_name, q_city, q_state, q_loc, ""))
+                        if len(candidate_sites) >= max(45, int(target_count) * 2):
+                            break
+                except Exception:
+                    pass
 
             # 3. Only hit Yahoo/Bing HTML SERP when real directories aren't applicable or yielded < 8 candidates
             need_html_serp = (not use_maps) or (len(candidate_sites) < 8 and serp_dead_streak < 1)

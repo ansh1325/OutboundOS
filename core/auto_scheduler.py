@@ -404,8 +404,13 @@ class AutoScheduler:
             print(f"[AutoScheduler] Daily rollover wrap-up notice: {e}")
         return False
 
+    def _is_quiet_mode(self) -> bool:
+        return (get_system_state("quiet_mode", "0") or "").strip().lower() in ("1", "true", "yes")
+
     async def _maybe_send_periodic_report(self) -> bool:
-        """Sends a 12-hour progress summary on Telegram only when meaningful outreach/reply activity occurred."""
+        """Sends a 12-hour progress summary on Telegram unless quiet_mode is active."""
+        if self._is_quiet_mode():
+            return False
         if not self._elapsed_hours_since("last_6h_report_run", min_hours=12.0):
             return False
         try:
@@ -652,8 +657,12 @@ class AutoScheduler:
                 camp_plans = []
                 any_low = False
                 any_critical = False
+                today_pt_iso = datetime.now(PACIFIC_TZ).date().isoformat()
                 for cid in camp_ids:
                     prof = resolve_profile_for_lead({"campaign_id": cid}, campaign_id=cid)
+                    rep_until = str((prof.get("strategy") or {}).get("replenish_until_date") or "").strip()[:10]
+                    if rep_until and today_pt_iso > rep_until:
+                        continue
                     allow_shared = not bool(prof["strategy"].get("strict_inbox_isolation"))
                     scoped_sum = account_pool.get_pool_summary(
                         allowed_account_ids=prof["allowed_account_ids"],
@@ -793,6 +802,102 @@ class AutoScheduler:
             except Exception as e:
                 print(f"[AutoScheduler] Second Brain evolution notice: {e}")
 
+        await self._maybe_notify_campaign_milestones()
+
+    async def _maybe_notify_campaign_milestones(self) -> int:
+        """Notifies Telegram & alert email when a campaign finishes new-lead intake or completes all outreach & follow-ups."""
+        from core.campaign_profile import parse_strategy_dict
+        from core.campaign_media import extract_campaign_rules
+        from core.notifier import notifier
+        import html as _html
+
+        notified = 0
+        today_pt_iso = datetime.now(PACIFIC_TZ).date().isoformat()
+        conn = get_connection()
+        try:
+            camps = [dict(r) for r in conn.execute("SELECT * FROM campaigns WHERE status = 'active' ORDER BY id ASC").fetchall()]
+            for camp in camps:
+                cid = int(camp["id"])
+                strat = parse_strategy_dict(camp.get("strategy_json"))
+                rules = extract_campaign_rules(strat)
+                rep_until = str(strat.get("replenish_until_date") or "").strip()[:10]
+                max_touches = int(rules.get("max_cold_touches") or 5)
+
+                ready_cnt = int(conn.execute(
+                    "SELECT COUNT(*) FROM leads WHERE campaign_id = ? AND status IN ('ready_for_outreach', 'audited', 'discovered')",
+                    (cid,),
+                ).fetchone()[0] or 0)
+                pending_fu = int(conn.execute(
+                    """
+                    SELECT COUNT(*) FROM leads l
+                    WHERE l.campaign_id = ? AND l.status = 'contacted' AND COALESCE(l.human_handoff, 0) = 0
+                      AND LOWER(TRIM(COALESCE(l.email, ''))) NOT IN (SELECT LOWER(TRIM(email)) FROM suppression_list)
+                      AND NOT EXISTS (SELECT 1 FROM outreach ob WHERE ob.lead_id = l.id AND ob.status = 'bounced')
+                      AND COALESCE((SELECT MAX(o2.sequence_step) FROM outreach o2 WHERE o2.lead_id = l.id AND o2.status = 'sent' AND COALESCE(o2.is_warmup, 0) = 0), 0) < ?
+                    """,
+                    (cid, max_touches),
+                ).fetchone()[0] or 0)
+                stats_row = conn.execute(
+                    """
+                    SELECT
+                        SUM(CASE WHEN o.status = 'sent' AND COALESCE(o.is_warmup, 0) = 0 THEN 1 ELSE 0 END) AS sent_cnt,
+                        COUNT(DISTINCT CASE WHEN o.status = 'sent' AND COALESCE(o.is_warmup, 0) = 0 THEN o.lead_id END) AS reached_cnt
+                    FROM outreach o
+                    JOIN leads l ON l.id = o.lead_id
+                    WHERE l.campaign_id = ?
+                    """,
+                    (cid,),
+                ).fetchone()
+                sent_cnt = int((stats_row["sent_cnt"] if stats_row else 0) or 0)
+                reached_cnt = int((stats_row["reached_cnt"] if stats_row else 0) or 0)
+                replied_cnt = int(conn.execute(
+                    "SELECT COUNT(*) FROM leads WHERE campaign_id = ? AND status IN ('replied', 'hot_deal_in_progress', 'interested', 'meeting_booked', 'call_booked', 'trial_active', 'won')",
+                    (cid,),
+                ).fetchone()[0] or 0)
+                booked_cnt = int(conn.execute(
+                    "SELECT COUNT(*) FROM leads WHERE campaign_id = ? AND status IN ('meeting_booked', 'call_booked', 'trial_active', 'won')",
+                    (cid,),
+                ).fetchone()[0] or 0)
+
+                if rep_until and today_pt_iso > rep_until and sent_cnt > 0 and not get_system_state(f"camp_intake_done_{cid}", ""):
+                    intake_msg = (
+                        f"📅 <b>Campaign #{cid} New-Lead Window Complete ({rep_until})</b>\n\n"
+                        f"<b>{_html.escape(str(camp.get('name') or 'Campaign'))}</b> stopped seeding new Touch-1 leads after {rep_until}.\n"
+                        f"• Reached so far: <b>{reached_cnt}</b> owners ({sent_cnt} emails) | Replies: <b>{replied_cnt}</b> | Booked/Won: <b>{booked_cnt}</b>\n"
+                        f"• Remaining queue: {ready_cnt} queued + {pending_fu} active follow-up threads (finishing automatically)."
+                    )
+                    if await notifier.send_telegram_alert(intake_msg, dedup_key=f"camp_intake_done_{cid}", dedup_hours=168):
+                        set_system_state(f"camp_intake_done_{cid}", today_pt_iso)
+                        notified += 1
+
+                if sent_cnt > 0 and ready_cnt == 0 and pending_fu == 0 and ((not rep_until) or today_pt_iso > rep_until):
+                    if not get_system_state(f"camp_completed_{cid}", ""):
+                        done_msg = (
+                            f"🏁 <b>Campaign #{cid} Completed!</b>\n\n"
+                            f"<b>{_html.escape(str(camp.get('name') or 'Campaign'))}</b> finished all outreach and follow-ups.\n"
+                            f"• Unique Leads Reached: <b>{reached_cnt}</b>\n"
+                            f"• Total Cold Emails &amp; Follow-ups Sent: <b>{sent_cnt}</b>\n"
+                            f"• Replies: <b>{replied_cnt}</b> | Meetings / Trials / Won: <b>{booked_cnt}</b>"
+                        )
+                        tg_ok = await notifier.send_telegram_alert(done_msg, dedup_key=f"camp_completed_{cid}", dedup_hours=720)
+                        try:
+                            await notifier.send_personal_email_alert(
+                                f"Campaign #{cid} Completed: {camp.get('name') or 'Outreach Campaign'}",
+                                f"Campaign #{cid} ({camp.get('name')}) is 100% finished.\nUnique Leads Reached: {reached_cnt}\nTotal Emails Sent: {sent_cnt}\nReplies: {replied_cnt}\nBooked/Won: {booked_cnt}",
+                            )
+                        except Exception:
+                            pass
+                        from config import settings as _cfg_s
+                        has_tg = bool(getattr(_cfg_s, "TELEGRAM_BOT_TOKEN", "") and getattr(_cfg_s, "TELEGRAM_CHAT_ID", ""))
+                        if tg_ok or (not has_tg):
+                            conn.execute("UPDATE campaigns SET status = 'completed' WHERE id = ?", (cid,))
+                            conn.commit()
+                            set_system_state(f"camp_completed_{cid}", today_pt_iso)
+                            notified += 1
+        finally:
+            conn.close()
+        return notified
+
     async def _imap_loop(self):
         """Dedicated continuous 90-second inbox listener so reply closing & Telegram alerts never stall when laptop is open."""
         from core.imap_poller import imap_poller
@@ -850,7 +955,7 @@ class AutoScheduler:
                         await imap_poller.poll_all_accounts()
                     except Exception as poll_err:
                         print(f"[AutoScheduler] Wake inbox poll notice: {poll_err}")
-                    if elapsed_sleep > 960.0:
+                    if elapsed_sleep > 960.0 and not self._is_quiet_mode():
                         try:
                             from core.notifier import notifier
                             await notifier.send_wake_alert(asleep_minutes=max(15, asleep_mins))

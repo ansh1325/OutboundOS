@@ -1408,6 +1408,94 @@ class TestCampaignsAnalyticsAndMedia(unittest.TestCase):
             self.assertEqual(account_pool.calculate_effective_limit(account_pool.get_account_by_id(aid_hv)), 30)
             self.assertEqual(account_pool.calculate_effective_limit(account_pool.get_account_by_id(aid_lv)), 15)
 
+    def test_quiet_mode_global_qlever_and_campaign_completion_notification(self):
+        """Ensure quiet_mode silences 12h pings, global B2B invokes QLever, and finished campaigns trigger completion alerts."""
+        with isolated_temp_db():
+            from datetime import datetime, timedelta
+            from zoneinfo import ZoneInfo
+            from core.auto_scheduler import AutoScheduler, PACIFIC_TZ
+            from core.lead_replenisher import lead_replenisher
+            from database import add_email_account, get_connection, get_system_state, save_campaign, save_lead, save_outreach, set_system_state
+
+            # 1. Quiet mode silences periodic 12h Telegram check-ins without blocking completion alerts
+            sched = AutoScheduler()
+            set_system_state("quiet_mode", "1")
+            self.assertTrue(sched._is_quiet_mode())
+            self.assertFalse(asyncio.run(sched._maybe_send_periodic_report()))
+
+            # 2. Campaign past replenish_until_date stops auto-replenishment and fires completion alert once 0 ready & 0 pending followups remain
+            yesterday_pt = (datetime.now(PACIFIC_TZ).date() - timedelta(days=1)).isoformat()
+            cid = save_campaign(
+                offer="Custom AI",
+                icp="Independent Owners",
+                location="United States, UK, Canada, Australia",
+                name="2027 New Year AI Consulting",
+                strategy={"allow_global_tlds": True, "replenish_until_date": yesterday_pt, "followups_per_lead": 4},
+            )
+            acc_id = add_email_account("s1@gmail.com", "s1@gmail.com", "pw", daily_limit=30, is_warmup=0)
+            lid = save_lead(cid, {"company_name": "Alpha Law", "email": "john@alphalaw.com", "location": "Austin, TX"})
+            oid = save_outreach(lid, "email", "happy new year", "body", step=1, status="sent", account_id=acc_id, sent_at_now=True)
+            self.assertGreater(oid, 0)
+            conn = get_connection()
+            conn.execute("UPDATE leads SET status = 'completed_no_reply' WHERE id = ?", (lid,))
+            conn.commit()
+            conn.close()
+
+            # Past replenish_until_date -> replenisher must skip seeding new leads
+            rep_added = asyncio.run(sched._run_replenish_if_due(datetime.now().isoformat()))
+            self.assertEqual(rep_added, 0)
+
+            tg_alerts = []
+            email_alerts = []
+
+            async def _fake_tg(txt, dedup_key=None, dedup_hours=4.0):
+                tg_alerts.append((dedup_key, txt))
+                return True
+
+            async def _fake_em(subj, body):
+                email_alerts.append((subj, body))
+                return True
+
+            with patch("core.notifier.notifier.send_telegram_alert", side_effect=_fake_tg), \
+                 patch("core.notifier.notifier.send_personal_email_alert", side_effect=_fake_em):
+                n = asyncio.run(sched._maybe_notify_campaign_milestones())
+            self.assertEqual(n, 2)
+            self.assertEqual([k for k, _ in tg_alerts], [f"camp_intake_done_{cid}", f"camp_completed_{cid}"])
+            self.assertEqual(len(email_alerts), 1)
+            conn = get_connection()
+            c_stat = conn.execute("SELECT status FROM campaigns WHERE id = ?", (cid,)).fetchone()["status"]
+            conn.close()
+            self.assertEqual(c_stat, "completed")
+            self.assertEqual(get_system_state(f"camp_completed_{cid}", ""), datetime.now(PACIFIC_TZ).date().isoformat())
+
+            # 3. allow_global=True still invokes search_qlever_businesses inside replenish_leads
+            cid_gl = save_campaign(
+                offer="AI",
+                icp="Independent Owners",
+                location="United States, UK, Canada, Australia",
+                name="Global Owners",
+                strategy={"allow_global_tlds": True, "strict_person_email_only": True},
+            )
+            ql_calls = []
+
+            async def _fake_ql(**kwargs):
+                ql_calls.append(kwargs)
+                return []
+
+            async def _fake_empty(*args, **kwargs):
+                return []
+
+            with patch("scrapers.lead_discovery.search_qlever_businesses", side_effect=_fake_ql), \
+                 patch("scrapers.buying_signal_hunter.hunt_buying_signal_leads", side_effect=_fake_empty), \
+                 patch("scrapers.intent_hunter.hunt_hiring_intent_leads", side_effect=_fake_empty), \
+                 patch("scrapers.social_bio_hunter.hunt_social_bio_leads", side_effect=_fake_empty), \
+                 patch("core.blood_browser.find_blood_browser_binary", return_value=None), \
+                 patch("scrapers.lead_discovery.search_osm_leads", side_effect=_fake_empty), \
+                 patch("core.lead_replenisher._ddg_search", return_value=[]):
+                asyncio.run(lead_replenisher.replenish_leads(campaign_id=cid_gl, target_count=5))
+            self.assertGreaterEqual(len(ql_calls), 1)
+            self.assertTrue(ql_calls[0]["allow_global"])
+
 
 if __name__ == "__main__":
     unittest.main()
