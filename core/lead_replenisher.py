@@ -3221,6 +3221,7 @@ class LeadReplenisher:
                         ql_rows = await search_qlever_businesses(
                             limit=min(360, max(80, int(target_count) * 4)),
                             allow_global=allow_global,
+                            offset=((metro_idx * 250) % 24000),
                         )
                         for ql in ql_rows or []:
                             href = _sanitize_website_url(ql.get("website") or "")

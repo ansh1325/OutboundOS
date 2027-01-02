@@ -601,6 +601,7 @@ async def search_qlever_businesses(
     limit: int = 120,
     niche: str = "",
     allow_global: bool = False,
+    offset: int = 0,
 ) -> List[Dict[str, Any]]:
     """
     Query QLever OSM Planet SPARQL endpoint (~1-3s, no Overpass 429 rate-limit)
@@ -619,6 +620,7 @@ async def search_qlever_businesses(
         if safe_city:
             city_clause = f'FILTER(BOUND(?city) && LCASE(STR(?city)) = "{safe_city.lower()}")'
 
+    off_clause = f"OFFSET {max(0, int(offset))} " if int(offset or 0) > 0 else ""
     ql_sparql = (
         'PREFIX osmkey: <https://www.openstreetmap.org/wiki/Key:> '
         'SELECT ?name ?website ?office ?city ?state ?country WHERE { '
@@ -628,7 +630,7 @@ async def search_qlever_businesses(
         'OPTIONAL { ?e <https://www.openstreetmap.org/wiki/Key:addr:country> ?country } '
         'FILTER(?office IN ("lawyer","accountant","consulting","architect","financial","insurance","estate_agent","company","tax_advisor","it")) '
         f'{country_filter} {city_clause} '
-        f'}} LIMIT {min(cap * 2, 12000)}'
+        f'}} {off_clause}LIMIT {min(cap * 2, 12000)}'
     )
     results: List[Dict[str, Any]] = []
     seen_hosts = set()
