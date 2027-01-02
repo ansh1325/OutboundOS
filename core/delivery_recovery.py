@@ -242,11 +242,17 @@ def classify_delivery_failure(error_or_dsn_text: str, via_imap: bool = False) ->
             "should_rescue_alt_email": True,
         }
 
-    # 4b. Recipient-side firewall/forwarding/policy rejections (never retry with another inbox)
+    # 4b. Recipient-side firewall/forwarding/group/tenant policy rejections (never retry with another inbox)
     is_google_sender_69585 = "69585" in low or any(tok in low for tok in ("spf", "dkim", "dmarc", "sender reputation", "poor reputation"))
     is_recipient_policy_reject = any(
         tok in low
         for tok in (
+            "5.7.133",
+            "sendernotauthenticatedforgroup",
+            "not authenticated when sending to this group",
+            "5.4.300",
+            "no mail-enabled subscriptions",
+            "configured in a hosted tenant",
             "5.7.520",
             "external forwarding",
             "does not allow external forwarding",

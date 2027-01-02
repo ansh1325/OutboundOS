@@ -373,7 +373,7 @@ def parse_custom_send_windows(strategy_json: Optional[str]) -> List[Tuple[float,
         w = _parse_window_item(entry)
         if w:
             parsed.append(w)
-    return _merge_windows(parsed, max_end=20.5)
+    return _merge_windows(parsed, max_end=24.0)
 
 
 def learn_campaign_reply_windows(campaign_id: Optional[int] = None, min_replies: int = 4) -> List[Tuple[float, float]]:

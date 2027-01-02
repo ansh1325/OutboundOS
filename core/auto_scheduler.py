@@ -1015,11 +1015,13 @@ class AutoScheduler:
         camp_ids = self._get_active_campaign_ids()
         camp_id = camp_ids[0] if camp_ids else None
         ready_buf = sum(lead_replenisher.get_uncontacted_lead_count(cid) for cid in camp_ids)
-        waiting_hours = bool(self._held_retry_until and datetime.now() < self._held_retry_until)
+        waiting_hours = bool(self._held_retry_until and datetime.now() < self._held_retry_until and (remaining_cap > 0) and ("held_outside_hours" in str(last_stats)) and ("'new_leads_contacted': 0" in str(last_stats) and "'followups_sent': 0" in str(last_stats)))
         audience_windows_info: Dict[str, Any] = {}
+        active_allow_weekends = False
         if camp_id is not None:
             try:
                 from core.timezone_helper import resolve_audience_windows
+                from core.campaign_profile import resolve_campaign_profile
                 c_aud = get_connection()
                 try:
                     c_row = c_aud.execute(
@@ -1030,6 +1032,8 @@ class AutoScheduler:
                     c_aud.close()
                 if c_row:
                     ind_txt = f"{c_row['icp_description'] or ''} {c_row['name'] or ''}"
+                    prof_st = resolve_campaign_profile(campaign_id=camp_id, icp=ind_txt, strategy_json=c_row["strategy_json"])
+                    active_allow_weekends = bool(prof_st.get("allow_weekends") or prof_st.get("allow_sundays"))
                     aud = resolve_audience_windows(
                         industry=ind_txt,
                         campaign_id=camp_id,
@@ -1043,6 +1047,12 @@ class AutoScheduler:
             except Exception:
                 audience_windows_info = {}
 
+        if active_allow_weekends and audience_windows_info.get("windows_local"):
+            win_str = ", ".join(audience_windows_info["windows_local"])
+            send_window_label = f"All days (incl. weekends), {win_str} prospect local time"
+        else:
+            send_window_label = "Weekdays only (Mon-Fri), 5:00 AM - 12:00 PM prospect local time"
+
         return {
             "daemon_running": self._is_active,
             "last_run": last_run,
@@ -1055,7 +1065,7 @@ class AutoScheduler:
             "total_accounts": total_accs,
             "max_emails_per_inbox_per_day": 30,
             "per_inbox_interval_seconds": 600,
-            "send_window_rule": "Weekdays only (Mon-Fri), 5:00 AM - 12:00 PM prospect local time",
+            "send_window_rule": send_window_label,
             "plain_text_only": True,
             "zero_links_first_email": True,
             "open_tracking_enabled": False,

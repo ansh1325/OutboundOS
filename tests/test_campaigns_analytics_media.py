@@ -1353,6 +1353,61 @@ class TestCampaignsAnalyticsAndMedia(unittest.TestCase):
             self.assertTrue(sched._is_peer_warmup_disabled())
             self.assertFalse(asyncio.run(sched._maybe_send_warmup_report()))
 
+    def test_exchange_policy_healthgate_30_cap_and_custom_window_end(self):
+        """Ensure Exchange group/tenant rejects don't penalize senders, high-volume single blocks keep 30/d, and custom 22:00 windows aren't clipped to 20:30."""
+        with isolated_temp_db():
+            from core.account_pool import account_pool
+            from core.delivery_recovery import classify_delivery_failure
+            from core.timezone_helper import parse_custom_send_windows
+            from database import add_email_account, get_connection, save_campaign, save_lead
+
+            grp = classify_delivery_failure(
+                "Diagnostic-Code: smtp;550 5.7.133 RESOLVER.RST.SenderNotAuthenticatedForGroup; authentication required; Delivery restriction check failed",
+                via_imap=True,
+            )
+            self.assertEqual(grp["category"], "recipient_hard_bounce")
+            self.assertFalse(grp["should_rescue_alt_email"])
+
+            unlic = classify_delivery_failure(
+                "Diagnostic-Code: smtp;550 5.4.300 Message expired -> 451 4.4.4 Mail received as unauthenticated, incoming to a recipient domain configured in a hosted tenant which has no mail-enabled subscriptions",
+                via_imap=True,
+            )
+            self.assertEqual(unlic["category"], "recipient_hard_bounce")
+            self.assertFalse(unlic["should_rescue_alt_email"])
+
+            self.assertEqual(parse_custom_send_windows(json.dumps({"send_windows": [[5.0, 22.0]]})), [(5.0, 22.0)])
+
+            cid = save_campaign("Test Co", "Offer", "ICP", "Austin, TX")
+            lid = save_lead(cid, {"company_name": "Acme", "email": "owner@acme.com", "location": "Austin, TX"})
+            aid_hv = add_email_account("hv@gmail.com", "hv@gmail.com", "pw", daily_limit=30, is_warmup=0)
+            aid_lv = add_email_account("lv@gmail.com", "lv@gmail.com", "pw", daily_limit=30, is_warmup=0)
+            conn = get_connection()
+            conn.execute("UPDATE email_accounts SET created_at = datetime('now', '-30 days') WHERE id IN (?, ?)", (aid_hv, aid_lv))
+            for _ in range(80):
+                conn.execute(
+                    "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 'q', 'b', 1, 'sent', datetime('now', '-1 days'))",
+                    (lid, aid_hv),
+                )
+            conn.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, error_message, sent_at) VALUES (?, ?, 'email', 'q', 'b', 1, 'blocked', '550 5.7.1 blocked', datetime('now', '-10 hours'))",
+                (lid, aid_hv),
+            )
+            for _ in range(10):
+                conn.execute(
+                    "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, sent_at) VALUES (?, ?, 'email', 'q', 'b', 1, 'sent', datetime('now', '-1 days'))",
+                    (lid, aid_lv),
+                )
+            conn.execute(
+                "INSERT INTO outreach (lead_id, account_id, channel, subject, body, sequence_step, status, error_message, sent_at) VALUES (?, ?, 'email', 'q', 'b', 1, 'blocked', '550 5.7.1 blocked', datetime('now', '-2 hours'))",
+                (lid, aid_lv),
+            )
+            conn.commit()
+            conn.close()
+
+            account_pool.invalidate_cache()
+            self.assertEqual(account_pool.calculate_effective_limit(account_pool.get_account_by_id(aid_hv)), 30)
+            self.assertEqual(account_pool.calculate_effective_limit(account_pool.get_account_by_id(aid_lv)), 15)
+
 
 if __name__ == "__main__":
     unittest.main()

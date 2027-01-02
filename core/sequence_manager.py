@@ -1139,7 +1139,7 @@ class SequenceManager:
                 if wait_sec is None:
                     exhausted_pools.add(pool_key)
                     continue
-                if pool_key in waited_pools or wait_sec > 35:
+                if pool_key in waited_pools or wait_sec > 45:
                     held_cooldown += 1
                     held_pools.add(pool_key)
                     continue

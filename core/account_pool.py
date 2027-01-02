@@ -513,9 +513,18 @@ class AccountPoolManager:
         else:
             bounce_tier = "healthy"
 
+        block_rate_7d = (blocks / total_sent) if total_sent > 0 else 0.0
+        edge_block = (
+            (
+                blocks == 1
+                and health.get("blocks_48h", 0) > 0
+                and ((total_sent < 35) or (block_rate_7d >= 0.02))
+            )
+            or (blocks_rolling >= 4)
+        )
         repeat_block_offender = (blocks_rolling >= 4) and ((health.get("blocks_48h", 0) > 0) or blocks >= 1)
         is_critical = (blocks >= 2) or cooked_bounce or repeat_block_offender
-        is_warning = (not is_critical) and (cut_1_per_day or edge_bounce or blocks == 1 or blocks_rolling >= 4)
+        is_warning = (not is_critical) and (cut_1_per_day or edge_bounce or edge_block)
 
         tripped_cooldown = False
         if is_critical and account.get("status") not in ("warmup_only", "backup"):
