@@ -1417,11 +1417,21 @@ class TestCampaignsAnalyticsAndMedia(unittest.TestCase):
             from core.lead_replenisher import lead_replenisher
             from database import add_email_account, get_connection, get_system_state, save_campaign, save_lead, save_outreach, set_system_state
 
-            # 1. Quiet mode silences periodic 12h Telegram check-ins without blocking completion alerts
+            # 1. Quiet mode silences periodic 12h Telegram check-ins & disable_peer_warmup removes warmup lines from summaries
             sched = AutoScheduler()
             set_system_state("quiet_mode", "1")
+            set_system_state("disable_peer_warmup", "1")
             self.assertTrue(sched._is_quiet_mode())
             self.assertFalse(asyncio.run(sched._maybe_send_periodic_report()))
+            from core.notifier import notifier
+            digest_msgs = []
+            async def _cap_dg(txt, **kw):
+                digest_msgs.append(txt)
+                return True
+            with patch("core.notifier.notifier.send_telegram_alert", side_effect=_cap_dg):
+                asyncio.run(notifier.send_daily_digest({"window_hours": 12, "emails_sent_window": 10, "warmups_window": 0, "warmups_today": 0}))
+            self.assertEqual(len(digest_msgs), 1)
+            self.assertNotIn("Warmup", digest_msgs[0])
 
             # 2. Campaign past replenish_until_date stops auto-replenishment and fires completion alert once 0 ready & 0 pending followups remain
             yesterday_pt = (datetime.now(PACIFIC_TZ).date() - timedelta(days=1)).isoformat()

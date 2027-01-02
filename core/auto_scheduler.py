@@ -390,10 +390,11 @@ class AutoScheduler:
 
         try:
             from core.notifier import notifier
+            warmup_note = f" (+ <b>{warmup_sent}</b> warmup sends)" if (warmup_sent > 0 and not self._is_peer_warmup_disabled()) else ""
             wrap_msg = (
                 f"📊 <b>Daily Work Summary ({prev_pt})</b>\n\n"
-                f"Completed <b>{cold_sent}</b> outreach email(s) across <b>{active_inboxes}</b> inbox(es) "
-                f"(+ <b>{warmup_sent}</b> warmup sends) before Pacific midnight rollover."
+                f"Completed <b>{cold_sent}</b> outreach email(s) across <b>{active_inboxes}</b> inbox(es)"
+                f"{warmup_note} before Pacific midnight rollover."
             )
             if await notifier.send_telegram_alert(wrap_msg):
                 set_system_state("last_daily_wrapup_pt_date", prev_pt)

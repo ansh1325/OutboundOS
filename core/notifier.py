@@ -180,9 +180,10 @@ class RemoteNotifier:
             f"• <b>Cold Emails Sent ({window_h}h):</b> {sent_win} ({new_win} new + {fu_win} follow-ups)",
             f"• <b>Autonomous Replies Sent:</b> {replies_win}",
             f"• <b>New Leads Added:</b> +{leads_win}",
-            f"• <b>P2P Warmup Emails:</b> {warmups_win}",
-            f"• <b>Bounces Caught:</b> {bounces_win}",
         ]
+        if warmups_win > 0:
+            lines.append(f"• <b>P2P Warmup Emails:</b> {warmups_win}")
+        lines.append(f"• <b>Bounces Caught:</b> {bounces_win}")
         if rerouted_win or rescued_win:
             lines.append(
                 f"• <b>Delivery Recovery ({window_h}h):</b> {rerouted_win} re-routed | {rescued_win} alt emails rescued"
@@ -195,7 +196,11 @@ class RemoteNotifier:
             f"• <b>Total Contacted Leads:</b> {total_contacted}",
             f"• <b>Ready Lead Buffer:</b> {discovered_ready}",
             f"• <b>Engaged Replies:</b> {replied} ({rep_pct}%) | <b>Human Conversations:</b> {active_handoffs} | <b>Calendly Booked:</b> {meetings} | <b>Won:</b> {won_deals}",
-            f"• <b>Warmups Today:</b> {warmups_today} | <b>Active Inboxes:</b> {active_accounts}" + (f" | <b>Paused (Auth Needed):</b> {auth_retrying}" if auth_retrying else ""),
+            (
+                f"• <b>Warmups Today:</b> {warmups_today} | "
+                if warmups_today > 0
+                else "• "
+            ) + f"<b>Active Inboxes:</b> {active_accounts}" + (f" | <b>Paused (Auth Needed):</b> {auth_retrying}" if auth_retrying else ""),
         ])
 
         hot_leads = summary.get("hot_pipeline_leads") or []
